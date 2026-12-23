@@ -990,8 +990,11 @@ impl Music {
             },
             _ => None,
         };
+        let label = label.into();
         div()
             .id(id)
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
             .keyboard_control_on(self.theme, self.theme.panel)
             .w_full()
             .h(px(48.))
@@ -1007,7 +1010,7 @@ impl Music {
                     .mx(px(8.))
                     .child(icon(glyph, 18., rgb(0xf1f1f1).into()))
             }))
-            .child(div().mx(px(8.)).flex_1().min_w_0().child(label.into()))
+            .child(div().mx(px(8.)).flex_1().min_w_0().child(label))
             .on_click(
                 cx.listener(move |view, _, window, cx| view.choose_menu_item(&action, window, cx)),
             )
@@ -1108,6 +1111,10 @@ impl Music {
     fn overlay_close_button(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         button(id, "close", "Close or remove", self.theme)
             .on_click(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
+            .on_a11y_action(
+                AccessibleAction::Click,
+                assistive_press(cx, Self::close_overlay),
+            )
     }
 
     fn dialog_dismiss(&self, id: &'static str, color: Hsla, cx: &Context<Self>) -> Stateful<Div> {
@@ -1134,7 +1141,12 @@ impl Music {
 
     /// Dims the page, and the video with it, with music.youtube.com's 30% black dialog
     /// backdrop.
-    pub(in crate::app) fn backdrop(&self, body: AnyElement, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::app) fn backdrop(
+        &self,
+        name: impl Into<SharedString>,
+        body: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let covers = self.covers_video();
         let dimmed = self.player_page.video_dimmed.clone();
         self.dismiss_layer(Self::close_overlay, cx)
@@ -1145,6 +1157,8 @@ impl Music {
                 covers(bounds, window, cx);
             })
             .id("dialog-focus")
+            .role(Role::Dialog)
+            .aria_label(name)
             .bg(gpui::black().opacity(0.3))
             .flex()
             .items_center()
@@ -1200,7 +1214,7 @@ impl Music {
                             .child(error.clone()),
                     );
                 }
-                self.backdrop(body.into_any_element(), cx)
+                self.backdrop("Playlist details", body.into_any_element(), cx)
             }
             Overlay::Description { text, links } => {
                 self.description_dialog(text, links, window, cx)
@@ -1316,6 +1330,8 @@ impl Music {
         };
         let body = self
             .overlay_frame()
+            .role(Role::Menu)
+            .aria_label(title.to_owned())
             .w(px(MENU_WIDTH))
             .py(px(16.))
             .rounded(px(2.))
@@ -1481,7 +1497,7 @@ impl Music {
                             .child(ring),
                     ),
             );
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop("Description", body.into_any_element(), cx)
     }
 
     fn chapters_dialog(&self, track: &Track, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -1493,7 +1509,7 @@ impl Music {
                 .child(track.title.clone()),
         );
         let Some(episode) = &track.details.episode else {
-            return self.backdrop(body.into_any_element(), cx);
+            return self.backdrop("Chapters", body.into_any_element(), cx);
         };
         let selected = Rc::new(track.clone());
         let chapters = episode.chapters.iter().enumerate().map(|(index, chapter)| {
@@ -1501,6 +1517,8 @@ impl Music {
             let seconds = chapter.start_seconds;
             div()
                 .id(("chapter", index))
+                .role(Role::Button)
+                .aria_label(format!("{} {}", clock(seconds as f64), chapter.title))
                 .keyboard_control_on(self.theme, self.theme.panel)
                 .py(px(12.))
                 .px(px(8.))
@@ -1523,7 +1541,7 @@ impl Music {
                     view.play_from_timestamp(Some((*selected).clone()), seconds as f64, cx);
                 }))
         });
-        self.backdrop(body.children(chapters).into_any_element(), cx)
+        self.backdrop("Chapters", body.children(chapters).into_any_element(), cx)
     }
 
     fn no_keyring_dialog(
@@ -1556,7 +1574,7 @@ impl Music {
             },
         ));
         let body = body.child(self.dismiss_action("not-now-keyring", "Not now", cx));
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop("No keyring found", body.into_any_element(), cx)
     }
 
     fn delete_playlist_dialog(
@@ -1585,7 +1603,7 @@ impl Music {
             ))
             .child(self.dismiss_action("cancel-delete", "Cancel", cx))
             .children(self.error.as_deref().map(dialog_error));
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop("Delete playlist?", body.into_any_element(), cx)
     }
 
     fn collection_menu_actions(
@@ -1844,6 +1862,8 @@ impl Music {
                     };
                     div()
                         .id(id)
+                        .role(Role::Button)
+                        .aria_label(choice.title.clone())
                         .keyboard_control_on(theme, theme.panel)
                         .w(px(PICKER_RECENT_COVER))
                         .flex_shrink_0()
@@ -1978,6 +1998,8 @@ impl Music {
                                                 ElementId::from("save-liked-music")
                                             }
                                         })
+                                        .role(Role::Button)
+                                        .aria_label(choice.title.clone())
                                         .keyboard_control_on(view.theme, view.theme.panel)
                                         .track_focus(
                                             &view.picker_focus.handle(destination.clone(), cx),
@@ -2091,6 +2113,8 @@ impl Music {
         body = body.child(
             div()
                 .id("create-from-picker")
+                .role(Role::Button)
+                .aria_label("New playlist")
                 .keyboard_control(theme)
                 .absolute()
                 .bottom(px(17.))
@@ -2118,7 +2142,7 @@ impl Music {
                     view.playlist_form(false, video_ids, window, cx);
                 })),
         );
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop("Save to playlist", body.into_any_element(), cx)
     }
 }
 
@@ -2177,7 +2201,15 @@ impl Toast {
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(div().flex_1().min_w_0().child(self.text.clone()))
+            .child(
+                div()
+                    .id("toast-message")
+                    .role(Role::Status)
+                    .aria_label(self.text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.text.clone()),
+            )
             .when(has_action, |toast| {
                 toast.child(
                     div()
@@ -2188,6 +2220,8 @@ impl Toast {
                         .child(
                             div()
                                 .id("toast-action")
+                                .role(Role::Button)
+                                .aria_label("Add anyway")
                                 .when(!closing, |btn| btn.keyboard_control_on(theme, surface))
                                 .px(px(6.))
                                 .py(px(4.))
@@ -2211,6 +2245,7 @@ impl Toast {
                             div()
                                 .id("toast-close")
                                 .when(!closing, |btn| btn.keyboard_control_on(theme, surface))
+                                .role(Role::Button)
                                 .aria_label("Dismiss")
                                 .size(px(28.))
                                 .rounded_full()

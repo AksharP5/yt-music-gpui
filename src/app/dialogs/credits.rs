@@ -122,6 +122,6 @@ impl Music {
                 );
             }
         }
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop(title.to_owned(), body.into_any_element(), cx)
     }
 }

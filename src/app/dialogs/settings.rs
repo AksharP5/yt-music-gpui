@@ -57,7 +57,7 @@ fn labeled_toggle(label: &'static str, toggle: Stateful<Div>) -> Div {
         .justify_between()
         .gap(px(20.))
         .child(div().flex_1().min_w_0().text_size(px(16.)).child(label))
-        .child(toggle)
+        .child(toggle.aria_label(label))
 }
 
 fn about_row(title: &'static str, summary: impl Into<SharedString>) -> Div {
@@ -78,6 +78,8 @@ fn about_row(title: &'static str, summary: impl Into<SharedString>) -> Div {
 fn toggle_switch(id: &'static str, checked: bool, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Switch)
+        .aria_toggled(checked.into())
         .keyboard_control_on(theme, rgb(DIALOG_SURFACE))
         .w(px(36.))
         .h(px(24.))
@@ -515,6 +517,25 @@ impl Music {
             SettingMenu::SleepTimer => self.sleep_label(),
             _ => self.setting_label(&self.current_setting(kind)),
         };
+        let open_choices = Rc::new(
+            move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(overlay) = &mut view.overlay {
+                    overlay.kind =
+                        Overlay::SettingChoices(kind, window.focused(cx), field_bounds.clone());
+                }
+                view.menu_scroll = ScrollHandle::new();
+                if kind == SettingMenu::AudioDevice {
+                    view.player_command(Player::watch_audio_devices);
+                }
+                if let Some(index) = view.setting_index(kind) {
+                    view.menu_scroll.scroll_to_item(index);
+                    window.focus(&view.settings_selection_focus, cx);
+                } else {
+                    window.focus(&view.settings_focus, cx);
+                }
+                cx.notify();
+            },
+        );
         settings_row()
             .flex()
             .items_center()
@@ -524,6 +545,10 @@ impl Music {
             .child(
                 div()
                     .id(("setting-value", kind as usize))
+                    .role(Role::ComboBox)
+                    .aria_label(title)
+                    .aria_value(value.clone())
+                    .aria_expanded(open)
                     .tab_index(0)
                     // The value and chevron touch the field's edges, so the usual ring sits
                     // 2px outside it instead of straddling the edge and covering them.
@@ -565,26 +590,19 @@ impl Music {
                     .child(icon("back", 18., self.theme.muted).with_transformation(
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(overlay) = &mut view.overlay {
-                            overlay.kind = Overlay::SettingChoices(
-                                kind,
-                                window.focused(cx),
-                                field_bounds.clone(),
-                            );
-                        }
-                        view.menu_scroll = ScrollHandle::new();
-                        if kind == SettingMenu::AudioDevice {
-                            view.player_command(Player::watch_audio_devices);
-                        }
-                        if let Some(index) = view.setting_index(kind) {
-                            view.menu_scroll.scroll_to_item(index);
-                            window.focus(&view.settings_selection_focus, cx);
-                        } else {
-                            window.focus(&view.settings_focus, cx);
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener({
+                        let open = open_choices.clone();
+                        move |view, _, window, cx| open(view, window, cx)
+                    }))
+                    // Windows offers a list box's button as Expand and Collapse, not Invoke.
+                    .on_a11y_action(
+                        AccessibleAction::Expand,
+                        assistive_press(cx, move |view, window, cx| open_choices(view, window, cx)),
+                    )
+                    .on_a11y_action(
+                        AccessibleAction::Collapse,
+                        assistive_press(cx, Self::close_settings_menu),
+                    ),
             )
             .into_any_element()
     }
@@ -605,6 +623,9 @@ impl Music {
             categories = categories.child(
                 div()
                     .id(("settings-category", section as usize))
+                    .role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(selected)
                     .track_focus(&self.settings_categories[section as usize])
                     // The web marks a focused category with a fill and no ring, and leaves
                     // the selected one as it is.
@@ -765,6 +786,8 @@ impl Music {
                 let busy = matches!(update_action, AboutUpdateAction::Busy);
                 let action = div()
                     .id("update-action")
+                    .role(Role::Button)
+                    .aria_label(action_label)
                     .track_focus(&self.about_controls[0])
                     .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                     .flex_shrink_0()
@@ -828,67 +851,45 @@ impl Music {
                             .child(action),
                     )
                     .child(
-                        settings_row()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(20.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(16.))
-                                    .child("Check for updates automatically"),
+                        settings_row().child(labeled_toggle(
+                            "Check for updates automatically",
+                            toggle_switch(
+                                "auto-check-updates-setting",
+                                self.library.check_updates,
+                                self.theme,
                             )
-                            .child(
-                                toggle_switch(
-                                    "auto-check-updates-setting",
-                                    self.library.check_updates,
-                                    self.theme,
-                                )
-                                .track_focus(&self.about_controls[1])
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        view.set_check_updates(!view.library.check_updates, cx)
-                                    },
-                                )),
-                            ),
+                            .track_focus(&self.about_controls[1])
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.set_check_updates(!view.library.check_updates, cx)
+                            })),
+                        )),
                     )
                     .when(self_update, |content| {
                         content.child(
-                            settings_row()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(20.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(16.))
-                                        .child("Install updates automatically"),
+                            settings_row().child(labeled_toggle(
+                                "Install updates automatically",
+                                toggle_switch(
+                                    "auto-install-updates-setting",
+                                    self.library.auto_install_updates,
+                                    self.theme,
                                 )
-                                .child(
-                                    toggle_switch(
-                                        "auto-install-updates-setting",
-                                        self.library.auto_install_updates,
-                                        self.theme,
-                                    )
-                                    .track_focus(&self.about_controls[2])
-                                    .on_click(cx.listener(
-                                        |view, _, _, cx| {
-                                            view.set_auto_install_updates(
-                                                !view.library.auto_install_updates,
-                                                cx,
-                                            )
-                                        },
-                                    )),
-                                ),
+                                .track_focus(&self.about_controls[2])
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.set_auto_install_updates(
+                                            !view.library.auto_install_updates,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )),
                         )
                     })
                     .child(
                         about_row("Project website", "github.com/AksharP5/yt-music-gpui")
                             .id("music-project")
+                            .role(Role::Link)
+                            .aria_label("Project website")
                             .track_focus(&self.about_controls[3])
                             .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
                             .cursor_pointer()
@@ -968,10 +969,11 @@ impl Music {
                     .when(!phone || listed, |body| body.child(categories))
                     .when(!listed, |body| body.child(content))
             });
-        let mut overlay = div()
-            .absolute()
-            .inset_0()
-            .child(self.backdrop(body.into_any_element(), cx));
+        let mut overlay = div().absolute().inset_0().child(self.backdrop(
+            "Settings",
+            body.into_any_element(),
+            cx,
+        ));
         if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay_kind() {
             let kind = *kind;
             let field = field.get();
@@ -980,6 +982,7 @@ impl Music {
             let margin = px(24.);
             let menu = div()
                 .id("settings-options")
+                .role(Role::ListBox)
                 .track_focus(&self.settings_focus)
                 .tab_group()
                 .tab_stop(false)
@@ -1003,6 +1006,9 @@ impl Music {
                     let label = self.setting_label(&choice);
                     div()
                         .id(("setting-option", index))
+                        .role(Role::ListBoxOption)
+                        .aria_label(label.clone())
+                        .aria_selected(selected == Some(index))
                         .tab_index(0)
                         // The web fills the focused option, the current one when the list
                         // opens by mouse or key, and leaves a hovered one clear.

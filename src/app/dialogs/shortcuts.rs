@@ -125,6 +125,6 @@ impl Music {
                     .child("Keyboard shortcuts"),
             )
             .child(columns);
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop("Keyboard shortcuts", body.into_any_element(), cx)
     }
 }

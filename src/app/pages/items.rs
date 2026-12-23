@@ -37,6 +37,23 @@ impl Item {
         }
     }
 
+    /// What pressing this item's row or card does for assistive technology: a song plays,
+    /// anything else opens its page.
+    pub(in crate::app) fn role(&self) -> Role {
+        match self {
+            Self::Track(_) => Role::Button,
+            _ => Role::Link,
+        }
+    }
+
+    /// What assistive technology calls this item's row or card: its title, and a song's artist.
+    pub(in crate::app) fn spoken_name(&self) -> SharedString {
+        match self.track() {
+            Some(track) => spoken_track_name(track),
+            None => self.title().to_owned().into(),
+        }
+    }
+
     pub(super) fn artwork_shape(&self) -> ArtworkShape {
         match self {
             Self::Collection(collection) if collection.id.starts_with("UC") => ArtworkShape::Circle,
@@ -136,6 +153,8 @@ impl RenderOnce for CardSubtitle {
             .map(|(index, (link, handle))| {
                 let link = link.clone();
                 let follow = follow.clone();
+                // It takes no room, so assistive technology presses it directly.
+                let (pressed, press) = (link.clone(), follow.clone());
                 div()
                     .id(("card-subtitle-link", index))
                     .role(Role::Link)
@@ -144,6 +163,9 @@ impl RenderOnce for CardSubtitle {
                     .absolute()
                     .size(px(0.))
                     .on_click(move |_, window, cx| follow(&link, window, cx))
+                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                        press(&pressed, window, cx)
+                    })
             })
             .collect();
         #[cfg(all(test, unix))]
@@ -614,6 +636,8 @@ impl Music {
         // color is a child's border that fills the whole button.
         div()
             .id(("mood", id))
+            .role(Role::Link)
+            .aria_label(link.title.clone())
             .tab_index(0)
             .w(px(width))
             .h(px(48.))
@@ -693,7 +717,8 @@ impl Music {
         index: usize,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        row.cursor_default()
+        row.role(Role::ListItem)
+            .cursor_default()
             .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
                 if !click.is_keyboard() {
                     return;
@@ -843,6 +868,7 @@ impl Music {
             _ if let Some(route) = title_route => div()
                 .id(("chart-title", index))
                 .role(Role::Link)
+                .aria_label(item.title().to_owned())
                 .tab_index(0)
                 .focus_visible(|style| style.underline())
                 .hover(|style| style.underline())
@@ -944,6 +970,7 @@ impl Music {
     ) -> (Stateful<Div>, Stateful<Div>) {
         let liked = self.is_liked(track);
         let like_track = track.clone();
+        let assisted_like = track.clone();
         let like = button(
             ("like", index),
             if liked { "thumb-up-filled" } else { "thumb-up" },
@@ -958,9 +985,14 @@ impl Music {
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             view.toggle_like(&like_track, cx);
-        }));
+        }))
+        .on_a11y_action(
+            AccessibleAction::Click,
+            assistive_press(cx, move |view, _, cx| view.toggle_like(&assisted_like, cx)),
+        );
         let disliked = is_disliked(&self.ratings, track);
         let dislike_track = track.clone();
+        let assisted_dislike = track.clone();
         let dislike = button(
             ("dislike", index),
             if disliked {
@@ -996,7 +1028,13 @@ impl Music {
                     key.bounds.bottom(),
                 )));
             }
-        }));
+        }))
+        .on_a11y_action(
+            AccessibleAction::Click,
+            assistive_press(cx, move |view, window, cx| {
+                view.toggle_dislike(&assisted_dislike, window, cx)
+            }),
+        );
         (like, dislike)
     }
 
@@ -1120,6 +1158,8 @@ impl Music {
                 self.current_song_button(art, true, cx)
             } else if song {
                 self.song_play_target("song-art", id, art, cx)
+                    .role(Role::Button)
+                    .aria_label(format!("Play {}", item.title()))
                     .into_any_element()
             } else if let Some(play) = play {
                 div()
@@ -1188,6 +1228,7 @@ impl Music {
                 .item_row(
                     div()
                         .id(("quick-pick", id))
+                        .aria_label(item.spoken_name())
                         .when_some(focus.as_ref(), |row, focus| row.track_focus(focus)),
                     group,
                     id,
@@ -1207,6 +1248,7 @@ impl Music {
                 return self.song_row_click(row, id, cx).into_any_element();
             }
             return row
+                .role(Role::Link)
                 .page_link(self.row_route(id), cx)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
@@ -1215,6 +1257,8 @@ impl Music {
                 .into_any_element();
         }
         let title = item.title().to_owned();
+        let spoken_name = item.spoken_name();
+        let role = item.role();
         let card_size = ShelfSize::new(width, text_size, layout, &self.route);
         let subtitle = match &item {
             Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
@@ -1419,6 +1463,8 @@ impl Music {
             art = art.child(
                 div()
                     .id(("card-creator", id))
+                    .role(Role::Link)
+                    .aria_label(owner.title.clone())
                     .track_focus(&creator_focus)
                     .keyboard_focus_style(self.theme, |style| style)
                     .absolute()
@@ -1468,12 +1514,13 @@ impl Music {
             .max_h(px(text_size * 1.2 * 2.))
             .overflow_hidden()
             .when(artist, |title| title.text_center())
-            .child(left_to_right(title));
+            .child(left_to_right(title.clone()));
         let heading = if controls.is_some() {
             let open = open.clone();
             heading
                 .id(("card-title", id))
                 .role(Role::Link)
+                .aria_label(title)
                 .tab_index(0)
                 .focus_visible(|style| {
                     style.shadow(vec![
@@ -1492,6 +1539,10 @@ impl Music {
         };
         div()
             .id(("card", id))
+            // A playable collection's card leaves its play button and title link to speak.
+            .when(controls.is_none(), |card| {
+                card.role(role).aria_label(spoken_name)
+            })
             .track_focus(&focus)
             .keyboard_focus_style(self.theme, |style| style)
             .group("music-card")
@@ -1702,7 +1753,10 @@ impl Music {
             } else {
                 "song-art"
             };
-            self.song_play_target(id, index, art, cx).into_any_element()
+            self.song_play_target(id, index, art, cx)
+                .role(Role::Button)
+                .aria_label(format!("Play {}", item.title()))
+                .into_any_element()
         };
         let art = self.ranked(art, item.rank(), text_size);
         let title = item.title().to_owned();
@@ -1746,7 +1800,10 @@ impl Music {
         let selecting = selectable && !self.selected_songs.is_empty();
         let mut row = self
             .item_row(
-                div().id(("song", index)).track_focus(focus),
+                div()
+                    .id(("song", index))
+                    .aria_label(item.spoken_name())
+                    .track_focus(focus),
                 group,
                 index,
                 cx,
@@ -1777,7 +1834,8 @@ impl Music {
         row = if song {
             self.song_row_click(row, index, cx)
         } else {
-            row.page_link(self.row_route(index), cx)
+            row.role(Role::Link)
+                .page_link(self.row_route(index), cx)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     window.focus(&view.focus, cx);
                     view.play_item(index, cx);
@@ -1852,6 +1910,8 @@ impl Music {
                 let link = BrowseLink::new(format!("MPED{}", episode.id), title.clone());
                 div()
                     .id(("search-episode-title", index))
+                    .role(Role::Link)
+                    .aria_label(title.clone())
                     .keyboard_control(self.theme)
                     .truncate()
                     .cursor_pointer()
@@ -1982,8 +2042,16 @@ impl Music {
             // while any song is selected.
             let checkbox = selectable.then(|| {
                 let song = track.clone();
+                let assisted = track.clone();
                 div()
                     .id(("select-song", index))
+                    .role(Role::CheckBox)
+                    .aria_label(format!("Select {}", track.title))
+                    .aria_toggled(selected.into())
+                    .on_a11y_action(
+                        AccessibleAction::Click,
+                        assistive_press(cx, move |view, _, cx| view.toggle_selected(&assisted, cx)),
+                    )
                     .keyboard_control(self.theme)
                     .absolute()
                     .top_0()
@@ -2259,6 +2327,13 @@ fn track_controls(
     }
 }
 
+/// A song as assistive technology names it: its title, and its artist when it has one.
+pub(in crate::app) fn spoken_track_name(track: &Track) -> SharedString {
+    if track.artist.is_empty() {
+        return track.title.clone().into();
+    }
+    format!("{}, {}", track.title, track.artist).into()
+}
 #[cfg(test)]
 mod tests {
     use super::{RowStyle, TrackControls, track_controls};

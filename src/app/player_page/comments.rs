@@ -945,6 +945,8 @@ impl Music {
                     .child(
                         div()
                             .id("retry-comments")
+                            .role(Role::Button)
+                            .aria_label("Retry")
                             .keyboard_control(self.theme)
                             .cursor_pointer()
                             .py(px(8.))
@@ -1035,6 +1037,8 @@ impl Music {
                             .child(
                                 div()
                                     .id("comments-sort-menu")
+                                    .role(Role::Menu)
+                                    .aria_label("Sort comments")
                                     .track_focus(&self.overlay_focus)
                                     .tab_group()
                                     .tab_stop(false)
@@ -1048,6 +1052,9 @@ impl Music {
                                         |(index, label, selected, subtitle)| {
                                             div()
                                                 .id(("comment-sort-option", index))
+                                                .role(Role::MenuItemRadio)
+                                                .aria_label(label.clone())
+                                                .aria_toggled(selected.into())
                                                 .track_focus(&option_focus[index])
                                                 .cursor_pointer()
                                                 .min_h(row_height)
@@ -1174,6 +1181,8 @@ impl Music {
                         header.child(
                             div()
                                 .id("comment-sort")
+                                .role(Role::Button)
+                                .aria_label("Sort comments")
                                 .track_focus(&sort_focus)
                                 .keyboard_control(self.theme)
                                 .cursor_pointer()
@@ -1347,17 +1356,19 @@ impl Music {
                         )
                         .into_any_element();
                 }
+                let status: SharedString = error
+                    .as_ref()
+                    .map(|error| format!("{}  Retry", pages::error_summary(error)))
+                    .unwrap_or_else(|| "Loading…".into())
+                    .into();
                 row.id(("comments-more", index))
+                    .role(Role::Button)
+                    .aria_label(status.clone())
                     .track_focus(&focus)
                     .keyboard_control(self.theme)
                     .cursor_pointer()
                     .py(px(16.))
-                    .child(
-                        error
-                            .as_ref()
-                            .map(|error| format!("{}  Retry", pages::error_summary(error)))
-                            .unwrap_or_else(|| "Loading…".into()),
-                    )
+                    .child(status)
                     .on_click(click)
                     .into_any_element()
             }
@@ -1454,6 +1465,8 @@ impl Music {
     ) -> Stateful<Div> {
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
             .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(36.))
@@ -1646,6 +1659,8 @@ impl Music {
                         body.child(
                             div()
                                 .id(("comment-expand", index))
+                                .role(Role::Button)
+                                .aria_label(if expanded { "Show less" } else { "Read more" })
                                 .when_some(read_focus, |body, focus| body.track_focus(&focus))
                                 .keyboard_control(self.theme)
                                 .cursor_pointer()

@@ -838,6 +838,8 @@ impl Music {
                     .child(
                         div()
                             .id("age-check-sign-in")
+                            .role(Role::Button)
+                            .aria_label("Sign in")
                             .keyboard_control(self.theme)
                             .ml(px(12.))
                             .h(px(36.))
@@ -900,6 +902,9 @@ impl Music {
             let selected = video == mode;
             div()
                 .id(id)
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_toggled(selected.into())
                 .keyboard_control(theme)
                 .h(px(28.))
                 .px(px(16.))
@@ -995,6 +1000,7 @@ impl Music {
         let selected = self.player_page.tab;
         let tabs = div()
             .id("player-tabs")
+            .role(Role::TabList)
             // The tabs are one Tab stop, as on the web: Left and Right move focus round
             // them without selecting, and Up and Down select the focused tab.
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
@@ -1043,8 +1049,13 @@ impl Music {
                 // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
                 div()
                     .id(tab.label())
-                    .when(enabled, |tab| {
-                        tab.track_focus(&focus).inset_keyboard_control(self.theme)
+                    .when(enabled, |control| {
+                        control
+                            .role(Role::Tab)
+                            .aria_label(tab.mobile_label())
+                            .aria_selected(active)
+                            .track_focus(&focus)
+                            .inset_keyboard_control(self.theme)
                     })
                     .flex_auto()
                     .flex_shrink_0()
@@ -1222,6 +1233,8 @@ impl Music {
                     .child(
                         div()
                             .id("retry-song-text")
+                            .role(Role::Button)
+                            .aria_label("Retry")
                             .keyboard_control(self.theme)
                             .cursor_pointer()
                             .py(px(8.))
@@ -1441,6 +1454,8 @@ impl Music {
                                     let theme = view.theme;
                                     return div()
                                         .id(("lyric-line", index))
+                                        .role(Role::Button)
+                                        .aria_label(text.clone())
                                         .text_size(px(20.))
                                         .line_height(px(28.))
                                         .font_weight(FontWeight::BOLD)
@@ -1492,6 +1507,8 @@ impl Music {
                 wrapper.child(
                     div()
                         .id("sync-lyrics")
+                        .role(Role::Button)
+                        .aria_label("Sync lyrics")
                         .keyboard_control(theme)
                         .absolute()
                         .right(px(16.))
@@ -1811,6 +1828,8 @@ impl Music {
         let row_id = id.0 * 1000 + id.1;
         div()
             .id(("related-song", row_id))
+            .role(item.role())
+            .aria_label(item.spoken_name())
             .group("related-row")
             .track_focus(focus)
             .keyboard_control(self.theme)
@@ -2000,9 +2019,20 @@ impl Music {
             });
         if playable {
             let play_target = item.clone();
+            let press = Rc::new(move |view: &mut Self, cx: &mut Context<Self>| match &play {
+                Some(query) => view.start_queue(query.clone(), cx),
+                None => view.open_related(&play_target, cx),
+            });
+            let assisted = press.clone();
             hover = hover.child(
                 div()
                     .id(("related-card-play", card_id))
+                    .role(Role::Button)
+                    .aria_label(format!("Play {}", item.title()))
+                    .on_a11y_action(
+                        AccessibleAction::Click,
+                        assistive_press(cx, move |view, _, cx| assisted(view, cx)),
+                    )
                     .absolute()
                     .right(px(12.))
                     .bottom(px(12.))
@@ -2024,10 +2054,7 @@ impl Music {
                     .on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);
-                        match &play {
-                            Some(query) => view.start_queue(query.clone(), cx),
-                            None => view.open_related(&play_target, cx),
-                        }
+                        press(view, cx);
                     })),
             );
         }
@@ -2057,6 +2084,8 @@ impl Music {
         let menu_target = item.clone();
         div()
             .id(("related-card", card_id))
+            .role(item.role())
+            .aria_label(item.spoken_name())
             .group("related-card")
             .track_focus(focus)
             .keyboard_control(self.theme)

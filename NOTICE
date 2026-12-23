@@ -25,18 +25,14 @@ Icons in assets/icons from Google Material Icons, Copyright Google LLC,
 licensed under Apache License 2.0 (LICENSE-APACHE).
 Source: https://github.com/google/material-design-icons
   Unmodified: description, playlist-add and playlist-pin ("push_pin").
-  Adapted: menu, thumb-up and thumb-up-filled (Material "thumb_up"),
+  Adapted: thumb-up and thumb-up-filled (Material "thumb_up"),
   and thumb-down (thumb-up rotated).
 
 Icons in assets/icons from Google Material Icons, Copyright Google LLC,
 licensed under Apache License 2.0 (LICENSE-APACHE).
 Source: https://github.com/google/material-design-icons
-  Unmodified: home-filled ("home"), home-outlined (outlined "home"),
-  explore-filled ("explore") and explore-outlined (outlined "explore").
-  Also unmodified: explicit, new-releases (outlined "new_releases"),
-  trending-up ("trending_up") and mood (outlined "mood").
-  From Material Symbols, unmodified: podcasts ("podcasts") and mix
-  ("sensors").
+  Unmodified: explicit.
+  From Material Symbols, unmodified: podcasts ("podcasts").
 
 Icons in assets/icons adapted from Feather, Copyright 2013-2023 Cole Bemis,
 licensed under the MIT License (LICENSE-FEATHER).
@@ -53,10 +49,6 @@ Source: https://github.com/lucide-icons/lucide
 
 The remaining icons in assets/icons were drawn for this project and are
 covered by its MIT license (LICENSE).
-
-assets/icons/bookmark.svg and bookmark-filled.svg are unmodified Google Material
-Icons (bookmark_border and bookmark), Copyright Google LLC, Apache License 2.0.
-Source: https://github.com/google/material-design-icons/tree/master/src/action
 
 assets/icons/thumb-down-filled.svg is adapted from Google Material Icons
 ("thumb_up", rotated), Copyright Google LLC, Apache License 2.0.

@@ -666,6 +666,19 @@ impl Music {
     }
 }
 
+/// Embeds `view` laid out at `style`, cached until it changes. While assistive technology
+/// listens it is drawn afresh each frame instead, because GPUI leaves a reused view's
+/// controls out of the accessibility tree.
+fn embed(view: impl Into<AnyView>, style: StyleRefinement, window: &Window) -> AnyElement {
+    let view = view.into();
+    if !window.is_a11y_active() {
+        return view.cached(style).into_any_element();
+    }
+    let mut frame = div().child(view);
+    frame.style().refine(&style);
+    frame.into_any_element()
+}
+
 pub(super) fn player_bar_height(width: f32, fullscreen_overlay: bool) -> f32 {
     let height = if width < 936. { 64. } else { 72. };
     height + if fullscreen_overlay { 16. } else { 0. }
@@ -802,17 +815,18 @@ impl Render for Music {
         let hide_chrome = (player_page && self.library.video && window.is_fullscreen())
             || (player_page && mobile);
         let content = if hide_chrome {
-            self.content_view
-                .clone()
-                .cached(StyleRefinement {
+            embed(
+                self.content_view.clone(),
+                StyleRefinement {
                     size: SizeRefinement {
                         width: Some(px(width).into()),
                         height: Some(px(content_height).into()),
                     },
                     flex_shrink: Some(0.),
                     ..Default::default()
-                })
-                .into_any_element()
+                },
+                window,
+            )
         } else {
             let compact = self.sidebar_compact(width);
             let sidebar_width = self.sidebar_width(width);
@@ -829,37 +843,49 @@ impl Render for Music {
                 .w(px(width))
                 .h(px(HEADER_HEIGHT))
                 .flex_shrink_0()
-                .child(header_view.cached(StyleRefinement {
-                    size: SizeRefinement {
-                        width: Some(px(width).into()),
-                        height: Some(px(HEADER_HEIGHT).into()),
+                .child(embed(
+                    header_view,
+                    StyleRefinement {
+                        size: SizeRefinement {
+                            width: Some(px(width).into()),
+                            height: Some(px(HEADER_HEIGHT).into()),
+                        },
+                        flex_shrink: Some(0.),
+                        ..Default::default()
                     },
-                    flex_shrink: Some(0.),
-                    ..Default::default()
-                }));
+                    window,
+                ));
             let sidebar = (sidebar_width > 0.).then(|| {
                 div()
                     .id(("sidebar-cache", usize::from(solid)))
                     .w(px(sidebar_width))
                     .h(px(body_height))
                     .flex_shrink_0()
-                    .child(sidebar_view.cached(StyleRefinement {
-                        size: SizeRefinement {
-                            width: Some(px(sidebar_width).into()),
-                            height: Some(px(body_height).into()),
+                    .child(embed(
+                        sidebar_view,
+                        StyleRefinement {
+                            size: SizeRefinement {
+                                width: Some(px(sidebar_width).into()),
+                                height: Some(px(body_height).into()),
+                            },
+                            flex_shrink: Some(0.),
+                            ..Default::default()
                         },
-                        flex_shrink: Some(0.),
-                        ..Default::default()
-                    }))
+                        window,
+                    ))
             });
-            let page = self.content_view.clone().cached(StyleRefinement {
-                size: SizeRefinement {
-                    width: Some(px(body_width).into()),
-                    height: Some(px(body_height).into()),
+            let page = embed(
+                self.content_view.clone(),
+                StyleRefinement {
+                    size: SizeRefinement {
+                        width: Some(px(body_width).into()),
+                        height: Some(px(body_height).into()),
+                    },
+                    flex_shrink: Some(0.),
+                    ..Default::default()
                 },
-                flex_shrink: Some(0.),
-                ..Default::default()
-            });
+                window,
+            );
             let rule = self.guide_rule(sidebar_width);
             let divider = self.header_divider();
             div()
@@ -910,14 +936,18 @@ impl Render for Music {
                     view.absolute().left_0().right_0().bottom(px(banner_height))
                 })
                 .when(!fullscreen, |view| view.relative().top(px(-banner_height)))
-                .child(self.player_bar.clone().cached(StyleRefinement {
-                    size: SizeRefinement {
-                        width: Some(relative(1.).into()),
-                        height: Some(px(player_height).into()),
+                .child(embed(
+                    self.player_bar.clone(),
+                    StyleRefinement {
+                        size: SizeRefinement {
+                            width: Some(relative(1.).into()),
+                            height: Some(px(player_height).into()),
+                        },
+                        flex_shrink: Some(0.),
+                        ..Default::default()
                     },
-                    flex_shrink: Some(0.),
-                    ..Default::default()
-                }))
+                    window,
+                ))
         });
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));

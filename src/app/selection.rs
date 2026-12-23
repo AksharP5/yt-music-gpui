@@ -153,9 +153,12 @@ impl Music {
                 .size(px(40.))
                 .flex_shrink_0()
         };
+        let count: SharedString = format!("{} selected", self.selected_songs.len()).into();
         Some(
             div()
                 .id("selection-bar")
+                .role(Role::Toolbar)
+                .aria_label(count.clone())
                 .absolute()
                 .bottom(px(bottom + 32.))
                 .left(px(left))
@@ -197,7 +200,7 @@ impl Music {
                                 .truncate()
                                 .text_size(px(16.))
                                 .line_height(px(22.))
-                                .child(format!("{} selected", self.selected_songs.len())),
+                                .child(count),
                         )
                         .child(
                             action("selection-save", "playlist-add", "Save to playlist")

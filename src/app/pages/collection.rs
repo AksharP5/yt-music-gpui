@@ -269,6 +269,8 @@ impl Music {
             let input = find.input.clone();
             div()
                 .id("playlist-find-clear")
+                .role(Role::Button)
+                .aria_label("Clear")
                 .keyboard_control(self.theme)
                 .size(px(24.))
                 .flex_shrink_0()
@@ -308,6 +310,8 @@ impl Music {
                 .child(
                     div()
                         .id("playlist-find-cancel")
+                        .role(Role::Button)
+                        .aria_label("Cancel")
                         .keyboard_control(self.theme)
                         .h(px(24.))
                         .px(px(8.))
@@ -584,6 +588,8 @@ impl Music {
                 match artist {
                     HeaderArtist::Link(link) => strapline
                         .id("collection-artist")
+                        .role(Role::Link)
+                        .aria_label(link.title.clone())
                         .keyboard_control(self.theme)
                         .cursor_pointer()
                         .child(left_to_right(link.title.clone()))
@@ -662,6 +668,10 @@ impl Music {
             let title_lines = if podcast_page { 4 } else { 2 };
             heading = heading.child(
                 div()
+                    .id("collection-title")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(title.clone())
                     .w(relative(
                         1. + 0.08 * self.roboto_share(&title, title_size, window),
                     ))
@@ -726,6 +736,8 @@ impl Music {
         if episode.is_none() && !self.page.description.is_empty() {
             let description = div()
                 .id("page-description")
+                .role(Role::Button)
+                .aria_label(self.page.description.clone())
                 .keyboard_control(self.theme)
                 .flex_1()
                 .min_w_0()
@@ -796,6 +808,7 @@ impl Music {
             actions = actions.child(self.play_all_button(true, cx)).child(
                 icon_button("playlist-shuffle", icon("shuffle", 24., ink), None, theme)
                     .aria_label("Shuffle")
+                    .aria_toggled(shuffled.into())
                     .bg(background)
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(shuffled) = view
@@ -845,14 +858,17 @@ impl Music {
                 };
                 actions =
                     actions.child(
-                        tinted_button_with_hover(
+                        icon_button(
                             "save-collection",
-                            if saved { "bookmark-filled" } else { "bookmark" },
-                            if podcast { label } else { "" },
-                            foreground,
+                            icon(
+                                if saved { "bookmark-filled" } else { "bookmark" },
+                                if podcast { 24. } else { 20. },
+                                foreground,
+                            ),
                             hover,
                             self.theme,
                         )
+                        .when(podcast, |button| button.hint(label, self.theme))
                         .aria_label(label)
                         .bg(background)
                         .text_color(foreground)
@@ -989,6 +1005,8 @@ impl Music {
             actions = actions.child(
                 div()
                     .id("page-chapters")
+                    .role(Role::Button)
+                    .aria_label("Chapters")
                     .keyboard_control(self.theme)
                     .px(px(12.))
                     .py(px(10.))
@@ -1090,6 +1108,8 @@ impl Music {
         // The web darkens the whole 48px square around the 16:9 thumbnail on hover.
         let play = div()
             .id(("show-episode-play", index))
+            .role(Role::Button)
+            .aria_label(format!("Play {}", track.title))
             .keyboard_control(self.theme)
             .track_focus(&play_focus)
             .relative()
@@ -1107,6 +1127,8 @@ impl Music {
         let link = BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
         let title = div()
             .id(("show-episode-title", index))
+            .role(Role::Link)
+            .aria_label(track.title.clone())
             .keyboard_control(self.theme)
             .track_focus(&title_focus)
             .flex_1()
@@ -1278,6 +1300,7 @@ impl Music {
         };
         div()
             .id("play-all")
+            .role(Role::Button)
             .keyboard_control(self.theme)
             .size(px(edge))
             .rounded_full()
@@ -1343,6 +1366,9 @@ impl Music {
                 // The web's title is a Tab stop as wide as the page.
                 div()
                     .id("page-title")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(self.page.title.clone())
                     .keyboard_control(self.theme)
                     .self_stretch()
                     .text_size(px(28.))
@@ -1410,6 +1436,8 @@ impl Music {
         } else {
             div()
                 .id("playlist-sort")
+                .role(Role::Button)
+                .aria_label("Sort")
                 .keyboard_control(theme)
                 .h(px(24.))
                 .flex()
@@ -1440,6 +1468,7 @@ impl Music {
                             chip.selected,
                             theme,
                         )
+                        .aria_toggled(chip.selected.into())
                         .h(px(32.))
                         .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
                         .on_click(cx.listener(move |view, _, _, cx| {

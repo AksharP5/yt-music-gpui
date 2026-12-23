@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::player_bar::hover_fill;
+use gpui::accesskit::ActionData;
 use std::cell::{OnceCell, RefCell};
 
 pub(in crate::app) fn text_link_hover(
@@ -88,6 +89,19 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
 }
 
 impl<T: InteractiveElement> PageLink for T {}
+
+/// An action that assistive technology requests on a control, such as a press or a slider
+/// step. GPUI presses a control by clicking its middle, which misses one that takes no room or
+/// stays clipped until hovered, so such a control takes its press here too.
+pub(in crate::app) fn assistive_press(
+    cx: &Context<Music>,
+    press: impl Fn(&mut Music, &mut Window, &mut Context<Music>) + 'static,
+) -> impl FnMut(Option<&ActionData>, &mut Window, &mut App) + 'static {
+    let music = cx.weak_entity();
+    move |_, window, cx| {
+        music.update(cx, |view, cx| press(view, window, cx)).ok();
+    }
+}
 
 pub(crate) trait KeyboardControl: StatefulInteractiveElement + Styled + Sized {
     fn keyboard_control(self, theme: Theme) -> Self {
@@ -694,6 +708,7 @@ pub(crate) trait Hinted: Sized {
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
 
     /// Show `text` as this control's tooltip, updated whenever the control renders new text.
+    /// It also names the control for assistive technology.
     fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self;
 }
 
@@ -703,11 +718,16 @@ impl Hinted for Stateful<Div> {
     }
 
     fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self {
-        measured_tooltip(self, Some(text.into()), move |anchor, label| Hint {
-            label,
-            theme,
-            anchor,
-        })
+        let text = text.into();
+        measured_tooltip(
+            self.aria_label(text.clone()),
+            Some(text),
+            move |anchor, label| Hint {
+                label,
+                theme,
+                anchor,
+            },
+        )
     }
 }
 
@@ -994,6 +1014,7 @@ pub(in crate::app) fn round_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Button)
         .icon_keyboard_control()
         .relative()
         .size(px(40.))
@@ -1223,7 +1244,22 @@ impl Music {
         };
         let measured = bounds.clone();
         let music = cx.entity_id();
-        shape_button(id.clone(), icon("more", 24., dots), hover, self.theme)
+        let press = Rc::new({
+            let id = id.clone();
+            move |view: &mut Self, by_pointer: bool, window: &mut Window, cx: &mut Context<Self>| {
+                open(view, window, cx);
+                if let Some(overlay) = &mut view.overlay {
+                    overlay.placement =
+                        Some(OverlayPlacement::MoreButton(id.clone(), bounds.clone()));
+                    overlay.opened_by_click = by_pointer;
+                }
+            }
+        });
+        let clicked = press.clone();
+        let expanded = press.clone();
+        shape_button(id, icon("more", 24., dots), hover, self.theme)
+            .aria_label("More options")
+            .aria_expanded(menu_open)
             .child(
                 canvas(
                     move |rect, _, cx| {
@@ -1243,13 +1279,23 @@ impl Music {
             })
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                open(view, window, cx);
-                if let Some(overlay) = &mut view.overlay {
-                    overlay.placement =
-                        Some(OverlayPlacement::MoreButton(id.clone(), bounds.clone()));
-                    overlay.opened_by_click = !matches!(event, ClickEvent::Keyboard(_));
-                }
+                press(view, !matches!(event, ClickEvent::Keyboard(_)), window, cx);
             }))
+            // Windows offers a button that opens a menu as Expand and Collapse, not Invoke.
+            .on_a11y_action(
+                AccessibleAction::Click,
+                assistive_press(cx, move |view, window, cx| clicked(view, false, window, cx)),
+            )
+            .on_a11y_action(
+                AccessibleAction::Expand,
+                assistive_press(cx, move |view, window, cx| {
+                    expanded(view, false, window, cx)
+                }),
+            )
+            .on_a11y_action(
+                AccessibleAction::Collapse,
+                assistive_press(cx, Self::close_overlay),
+            )
     }
 }
 
@@ -1276,8 +1322,11 @@ pub(in crate::app) fn filter_chip(
     selected: bool,
     theme: Theme,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .keyboard_control(theme)
         .h(px(36.))
         .px(CHIP_PADDING)
@@ -1301,7 +1350,7 @@ pub(in crate::app) fn filter_chip(
             })
         })
         .active(move |style| style.bg(chip_pressed(selected)))
-        .child(label.into())
+        .child(label)
 }
 /// While held, the web lightens a chip to 30% white, or darkens a selected one by a fifth.
 pub(in crate::app) fn chip_pressed(selected: bool) -> Hsla {
@@ -1318,8 +1367,11 @@ pub(in crate::app) fn menu_chip(
     label: impl Into<SharedString>,
     theme: Theme,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .keyboard_control(theme)
         .h(px(38.))
         .pl(px(16.))
@@ -1335,7 +1387,7 @@ pub(in crate::app) fn menu_chip(
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .child(label.into())
+        .child(label)
         .child(icon("expand-more", 18., theme.text))
 }
 

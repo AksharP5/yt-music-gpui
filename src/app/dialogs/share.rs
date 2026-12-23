@@ -220,6 +220,8 @@ impl Music {
             .child(
                 div()
                     .id("share-copy")
+                    .role(Role::Button)
+                    .aria_label("Copy")
                     .keyboard_control_on(theme, field)
                     .h(px(36.))
                     .px(px(15.))
@@ -320,6 +322,9 @@ impl Music {
                 .child(
                     div()
                         .id("share-start-at")
+                        .role(Role::CheckBox)
+                        .aria_label("Start at")
+                        .aria_toggled(share.start_at.into())
                         .track_focus(&share.start_toggle)
                         .tab_index(0)
                         .flex()
@@ -370,7 +375,7 @@ impl Music {
             )
             .child(link)
             .children(start_at);
-        self.backdrop(body.into_any_element(), cx)
+        self.backdrop("Share", body.into_any_element(), cx)
     }
 }
 

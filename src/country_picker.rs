@@ -104,6 +104,9 @@ impl Render for CountryPicker {
                 .map(|(index, (choice, focus))| {
                     let row = div()
                         .id(("country", index))
+                        .role(Role::ListBoxOption)
+                        .aria_label(choice.label.clone())
+                        .aria_selected(choice.selected)
                         .track_focus(focus)
                         .h(px(ROW))
                         .pl(px(7.))
@@ -162,6 +165,8 @@ impl Render for CountryPicker {
             .child(
                 div()
                     .id("country-choices")
+                    .role(Role::ListBox)
+                    .aria_label("Select a country")
                     .max_h(px(LIST_HEIGHT))
                     .py(px(8.))
                     .overflow_y_scroll()

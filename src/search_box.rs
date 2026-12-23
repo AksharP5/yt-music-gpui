@@ -607,6 +607,8 @@ impl SearchBox {
         let actions = hovered || self.selected == Some(index);
         let row = div()
             .id(("suggestion", index))
+            .role(Role::ListBoxOption)
+            .aria_selected(self.selected == Some(index))
             .w_full()
             .flex()
             .items_center()
@@ -660,6 +662,7 @@ impl SearchBox {
                         )
                     }));
                 row.h(px(48.))
+                    .aria_label(label.clone())
                     .child(
                         div()
                             .w(px(50.))
@@ -685,12 +688,12 @@ impl SearchBox {
                     )
                     .when_some(remove, |row, token| {
                         row.pr(px(12.)).child(
-                            row_action("suggestion-remove", "close", index).on_click(cx.listener(
-                                move |view, _, _, cx| {
+                            row_action("suggestion-remove", "close", "Remove", index).on_click(
+                                cx.listener(move |view, _, _, cx| {
                                     cx.stop_propagation();
                                     view.remove_history(index, token.clone(), cx);
-                                },
-                            )),
+                                }),
+                            ),
                         )
                     })
             }
@@ -772,6 +775,7 @@ impl SearchBox {
                 let byline =
                     columns.map(|columns| self.byline_columns(&columns, text_size, window, cx));
                 row.h(px(56.))
+                    .aria_label(title.clone())
                     .pl(px(12.))
                     // The web's hidden menu keeps its 16px margin inside the row's 12px.
                     .pr(px(if actions { 12. } else { 28. }))
@@ -901,7 +905,7 @@ impl SearchBox {
 
     /// The web's row actions: Like and Dislike for songs and videos, then a menu.
     fn row_actions(&self, index: usize, item: Item, cx: &mut Context<Self>) -> Div {
-        let action = |id, icon| row_action(id, icon, index);
+        let action = |id, icon, label| row_action(id, icon, label, index);
         let rated = match (&item, &self.rating) {
             (Item::Track(track), Some(rating)) => Some((track.clone(), rating(track, cx))),
             _ => None,
@@ -927,27 +931,33 @@ impl SearchBox {
                     div()
                         .flex()
                         .gap(px(2.))
-                        .child(action("suggestion-like", like).on_click(cx.listener(
-                            move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(SearchBoxEvent::Like(Box::new(track.clone())));
-                                cx.notify();
-                            },
-                        )))
-                        .child(action("suggestion-dislike", dislike).on_click(cx.listener(
-                            move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(SearchBoxEvent::Dislike(Box::new(disliked.clone())));
-                                cx.notify();
-                            },
-                        ))),
+                        .child(
+                            action("suggestion-like", like, "Like")
+                                .aria_toggled((rating == Rating::Like).into())
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(SearchBoxEvent::Like(Box::new(track.clone())));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            action("suggestion-dislike", dislike, "Dislike")
+                                .aria_toggled((rating == Rating::Dislike).into())
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(SearchBoxEvent::Dislike(Box::new(disliked.clone())));
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .child(
-                action("suggestion-menu", "more").on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(SearchBoxEvent::Menu(Box::new(item.clone())));
-                })),
+                action("suggestion-menu", "more", "More options").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(SearchBoxEvent::Menu(Box::new(item.clone())));
+                    },
+                )),
             )
     }
 
@@ -1038,6 +1048,8 @@ impl Render for SearchBox {
                 view.child(
                     div()
                         .id("search-button")
+                        .role(Role::Button)
+                        .aria_label("Search")
                         .track_focus(&self.search_focus)
                         .size(px(32.))
                         .mx(px(-6.))
@@ -1066,6 +1078,7 @@ impl Render for SearchBox {
                 view.pl(px(10.)).child(
                     div()
                         .id("search-back")
+                        .role(Role::Button)
                         .icon_keyboard_control()
                         .size(px(32.))
                         .mr(px(-5.))
@@ -1099,6 +1112,7 @@ impl Render for SearchBox {
                 view.child(
                     div()
                         .id("search-clear")
+                        .role(Role::Button)
                         .track_focus(&self.clear_focus)
                         .size(px(32.))
                         .flex_shrink_0()
@@ -1128,6 +1142,8 @@ impl Render for SearchBox {
                 .filter(|error| !crate::app::is_offline(error));
             let dropdown = div()
                 .id("search-suggestions")
+                .role(Role::ListBox)
+                .aria_label("Suggestions")
                 .absolute()
                 .top(px(HEIGHT - 3.))
                 .left(px(-1.))
@@ -1160,9 +1176,16 @@ impl Render for SearchBox {
 }
 
 /// A round icon button at the end of a dropdown row. Pressing it leaves the row alone.
-fn row_action(id: &'static str, icon: &'static str, index: usize) -> Stateful<Div> {
+fn row_action(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    index: usize,
+) -> Stateful<Div> {
     div()
         .id((id, index))
+        .role(Role::Button)
+        .aria_label(label)
         .size(px(36.))
         .flex_shrink_0()
         .rounded_full()
