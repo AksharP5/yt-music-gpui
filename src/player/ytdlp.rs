@@ -574,7 +574,7 @@ pub(crate) fn private_tool(name: &str) -> Option<PathBuf> {
 /// Whoever can change that folder can change the app, so only links are refused.
 #[cfg(windows)]
 pub(crate) fn private_tool(name: &str) -> Option<PathBuf> {
-    bundled_tool(&std::env::current_exe().ok()?, name)
+    bundled_tool(&crate::os::app_exe().ok()?, name)
 }
 
 #[cfg(windows)]

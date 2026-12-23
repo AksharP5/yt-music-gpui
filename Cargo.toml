@@ -65,6 +65,7 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["ring
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+dunce = "1"
 flate2 = "1"
 libloading = "0.8"
 ring = "0.17"

@@ -34,6 +34,9 @@ impl<T: AsFd> AsWaitable for T {
     }
 }
 
+/// The running executable, which the app's own files are found from.
+pub use std::env::current_exe as app_exe;
+
 /// Where mpv listens for the player: a socket in the private runtime directory.
 pub fn ipc_path(runtime: &Path) -> Result<PathBuf> {
     Ok(runtime.join("mpv.sock"))

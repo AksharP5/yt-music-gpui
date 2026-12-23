@@ -116,7 +116,7 @@ pub enum InstallKind {
 
 impl InstallKind {
     pub fn detect() -> Self {
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = crate::os::app_exe() else {
             return Self::Other;
         };
         #[cfg(windows)]
@@ -359,7 +359,7 @@ pub fn restart_binary() -> Option<PathBuf> {
     }
     #[cfg(windows)]
     {
-        std::env::current_exe().ok()
+        crate::os::app_exe().ok()
     }
     #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
     {
