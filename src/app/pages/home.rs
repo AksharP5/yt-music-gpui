@@ -36,6 +36,7 @@ impl Music {
                             selected,
                             self.theme,
                         )
+                        .aria_toggled(selected.into())
                         .w(relative(f32::from(width) / layout.column.max(1.)))
                         .whitespace_nowrap()
                         .active(move |style| {
@@ -91,6 +92,8 @@ impl Music {
                     Some(
                         div()
                             .id(("discovery-link", shelf * 1000 + item))
+                            .role(Role::Link)
+                            .aria_label(link.title.clone())
                             .tab_index(0)
                             .focus_visible(|style| {
                                 style.bg(rgb(0x212121)).shadow(vec![

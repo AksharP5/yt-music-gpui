@@ -203,6 +203,8 @@ impl Music {
     ) -> Stateful<Div> {
         div()
             .id(id)
+            .role(Role::Link)
+            .aria_label(link.title.clone())
             .keyboard_control(self.theme)
             .flex()
             .items_center()
@@ -642,7 +644,7 @@ impl Music {
                 .text_size(px(heading_size))
                 .line_height(relative(1.2))
                 .font_weight(FontWeight::BOLD)
-                .child(left_to_right(title));
+                .child(left_to_right(title.clone()));
             if let Some(link) = title_link {
                 div()
                     .flex()
@@ -650,6 +652,7 @@ impl Music {
                     .child(
                         text.id(("shelf-title", index))
                             .role(Role::Link)
+                            .aria_label(title)
                             .tab_index(0)
                             .focus_visible(|style| style.underline())
                             .cursor_pointer()
@@ -662,7 +665,11 @@ impl Music {
                     )
                     .into_any_element()
             } else {
-                text.into_any_element()
+                text.id(("shelf-title", index))
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(title)
+                    .into_any_element()
             }
         };
         let element = div()
@@ -733,6 +740,8 @@ impl Music {
                             .children(more.map(|more| {
                                 div()
                                     .id(("carousel-more", index))
+                                    .role(Role::Button)
+                                    .aria_label(more.title().to_owned())
                                     .keyboard_control(self.theme)
                                     .relative()
                                     .mr(px(if small_arrows { 0. } else { 8. }))
@@ -1047,6 +1056,10 @@ impl Music {
             .when(!title.is_empty(), |grid| {
                 grid.child(
                     div()
+                        .id("grid-title")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(title.clone())
                         .mb(px(24.))
                         .text_size(px(if narrow { 20. } else { 24. }))
                         .line_height(relative(1.2))
@@ -1167,6 +1180,7 @@ impl Music {
                 .id(("episode-row-title", id))
                 .keyboard_control(self.theme)
                 .role(Role::Link)
+                .aria_label(track.title.clone())
                 .cursor_pointer()
                 .hover(|title| title.underline())
                 .page_link(Route::Browse(link.clone()), cx)

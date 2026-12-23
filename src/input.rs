@@ -8,9 +8,9 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
-    Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
-    prelude::*, px, relative, size,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ScrollEvent, ShapedLine,
+    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
+    div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -1571,8 +1571,18 @@ impl Element for TextElement {
 }
 
 impl Render for SearchInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("text-field")
+            .role(if self.multiline {
+                Role::MultilineTextInput
+            } else {
+                Role::TextInput
+            })
+            .aria_label(self.placeholder.clone())
+            .when(window.is_a11y_active(), |field| {
+                field.aria_value(self.content.clone())
+            })
             .flex()
             .key_context(if self.multiline {
                 "SearchInput multiline"

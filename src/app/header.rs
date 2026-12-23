@@ -269,6 +269,7 @@ impl Music {
                                 header.child(
                                     div()
                                         .id("search-open")
+                                        .role(Role::Button)
                                         .icon_keyboard_control()
                                         .rounded_full()
                                         .w(px(52.))
@@ -321,6 +322,8 @@ impl Music {
                                 header.child(
                                     div()
                                         .id("account-menu")
+                                        .role(Role::Button)
+                                        .aria_label("Account")
                                         .track_focus(&self.header_account_focus)
                                         .when(transparent, |button| {
                                             button.relative().child(header_focus_ring(
@@ -358,6 +361,7 @@ impl Music {
                                                 header.child(
                                                     div()
                                                         .id("guest-history")
+                                                        .role(Role::Button)
                                                         .group("guest-history")
                                                         .icon_keyboard_control()
                                                         .w(px(40.))
@@ -411,6 +415,8 @@ impl Music {
                                         .child(
                                             div()
                                                 .id("sign-in")
+                                                .role(Role::Button)
+                                                .aria_label("Sign in")
                                                 .track_focus(&self.header_account_focus)
                                                 .focus(sign_in_focus_style)
                                                 .relative()
@@ -487,6 +493,8 @@ impl Music {
     pub(in crate::app) fn brand_home(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         div()
             .id(id)
+            .role(Role::Link)
+            .aria_label("Home")
             // The focus shadow supplies the ring without a 1px layout inset.
             .border_0()
             .flex_shrink_0()

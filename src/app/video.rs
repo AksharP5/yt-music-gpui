@@ -220,6 +220,7 @@ impl Music {
                     .child(
                         div()
                             .id("video-fullscreen")
+                            .role(Role::Button)
                             .keyboard_control(self.theme)
                             .absolute()
                             .top(FULLSCREEN_INSET)
@@ -274,6 +275,8 @@ impl Music {
                         body.child(
                             div()
                                 .id("retry-video")
+                                .role(Role::Button)
+                                .aria_label("Retry video")
                                 .keyboard_control(self.theme)
                                 .px(px(16.))
                                 .py(px(10.))
