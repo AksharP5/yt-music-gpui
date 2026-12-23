@@ -1658,7 +1658,9 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
         Mutation::RemoveHistory { .. } => {
             sections.push(Section::History);
         }
-        Mutation::CreatePlaylist { .. } | Mutation::RemoveSearchHistory { .. } => {}
+        Mutation::CreatePlaylist { .. }
+        | Mutation::RemoveSearchHistory { .. }
+        | Mutation::VoteComment { .. } => {}
     }
     MutationCacheTargets {
         sections,

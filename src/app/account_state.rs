@@ -1214,6 +1214,11 @@ impl Music {
                 if session_rejected {
                     self.refresh_session(true, cx);
                 }
+                // A vote changes nothing outside the comments, so saved pages stay usable.
+                if matches!(*mutation, Mutation::VoteComment { .. }) {
+                    self.comment_vote_applied(*mutation, result, cx);
+                    return;
+                }
                 let disk_usable = self.disk_cache_usable();
                 self.account_generation = self.account_generation.wrapping_add(1);
                 let mutation = *mutation;

@@ -1,7 +1,10 @@
 //! Comments UI. Only the song-details worker can perform its read continuations.
 
 use super::*;
-use crate::comments::{CommentImage, CommentLink, Page, Sort, Thread};
+use crate::app::player_bar::hover_fill;
+use crate::comments::{
+    Comment, CommentAction, CommentImage, CommentLink, Composer, Page, Sort, Thread, Vote,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Load {
@@ -15,7 +18,11 @@ enum Load {
 enum Control {
     Sort,
     SortOption(usize),
+    Compose,
     Read(usize),
+    Like(usize),
+    Dislike(usize),
+    Reply(usize),
     Toggle(usize),
     More,
     Replies(usize),
@@ -238,6 +245,7 @@ pub(super) struct State {
     loaded: bool,
     sorting: Option<usize>,
     count: String,
+    composer: Option<Composer>,
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
     image_timer_fired: Rc<Cell<bool>>,
@@ -268,6 +276,7 @@ impl State {
             loaded: false,
             sorting: None,
             count: "Comments".into(),
+            composer: None,
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
             image_timer_fired: Rc::new(Cell::new(false)),
@@ -309,11 +318,28 @@ impl State {
                     if !self.sorts.is_empty() {
                         self.controls.push((row, Control::Sort));
                     }
+                    if self
+                        .composer
+                        .as_ref()
+                        .is_some_and(|composer| composer.submit == CommentAction::SignIn)
+                    {
+                        self.controls.push((row, Control::Compose));
+                    }
                 }
                 Row::Comment(index) => {
                     let entry = &self.entries[index];
+                    let toolbar = &entry.thread.comment.toolbar;
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
+                    }
+                    if toolbar.like.is_some() {
+                        self.controls.push((row, Control::Like(index)));
+                    }
+                    if toolbar.dislike.is_some() {
+                        self.controls.push((row, Control::Dislike(index)));
+                    }
+                    if toolbar.reply == Some(CommentAction::SignIn) {
+                        self.controls.push((row, Control::Reply(index)));
                     }
                     if !entry.replies_open && entry.has_replies() {
                         self.controls.push((row, Control::Toggle(index)));
@@ -612,6 +638,18 @@ impl State {
         Some(event.session_rejected)
     }
 
+    /// Every copy of the comment shows `vote`, while the list still belongs to `video_id`.
+    fn set_vote(&mut self, video_id: &str, comment_id: &str, vote: Vote) {
+        if self.track != video_id {
+            return;
+        }
+        for entry in &mut self.entries {
+            if entry.thread.comment.id == comment_id {
+                entry.thread.comment.vote = vote;
+            }
+        }
+    }
+
     fn insert(&mut self, mut thread: Thread, parent: Option<usize>) -> usize {
         let depth = parent.map_or(0, |parent| self.entries[parent].depth + 1);
         let children = std::mem::take(&mut thread.children);
@@ -663,6 +701,7 @@ impl State {
             self.count.clone(),
             self.message.clone(),
             !self.sorts.is_empty(),
+            self.composer.is_some(),
         );
         if load == Load::Initial {
             self.generation = Rc::new(());
@@ -672,6 +711,9 @@ impl State {
         }
         if let Some(count) = page.count {
             self.count = count;
+        }
+        if page.composer.is_some() {
+            self.composer = page.composer;
         }
         if !page.sorts.is_empty() {
             self.sorts = page.sorts;
@@ -702,7 +744,8 @@ impl State {
         let header_changed = !reset
             && (previous_header.0 != self.count
                 || previous_header.1 != self.message
-                || previous_header.2 != !self.sorts.is_empty());
+                || previous_header.2 != !self.sorts.is_empty()
+                || previous_header.3 != self.composer.is_some());
         self.rebuild_with(reset, header_changed, |row| matches!(row, Row::More));
     }
 }
@@ -719,6 +762,9 @@ impl Music {
         page.continuation = None;
         for thread in &mut page.comments {
             thread.comment.avatar = None;
+        }
+        if let Some(composer) = &mut page.composer {
+            composer.avatar = None;
         }
         self.player_page.comments = State::new();
         self.player_page.comments.track = self.library.queue.current().unwrap().id.clone();
@@ -850,6 +896,88 @@ impl Music {
         state.focus_control(control, window, cx);
         cx.notify();
         true
+    }
+
+    /// Like or Dislike on a comment: guests go to sign-in, as on the web; an account's
+    /// vote shows at once and goes back if YouTube does not confirm it.
+    fn press_comment_vote(
+        &mut self,
+        index: usize,
+        like: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.player_page.comments;
+        let Some(entry) = state.entries.get(index) else {
+            return;
+        };
+        let comment = &entry.thread.comment;
+        let Some((action, vote)) = comment.toolbar.press(like, comment.vote) else {
+            return;
+        };
+        let session = self.account.as_ref().map(|account| &account.session);
+        match action {
+            CommentAction::SignIn if session.is_none() => self.connect_account(window, cx),
+            CommentAction::Send(token)
+                if session.is_some() && same_session(state.session.as_ref(), session) =>
+            {
+                let video_id = state.track.clone();
+                let comment_id = comment.id.clone();
+                let mutation = Mutation::VoteComment {
+                    video_id: video_id.clone(),
+                    comment_id: comment_id.clone(),
+                    action: token.clone(),
+                    previous: comment.vote,
+                };
+                if self.mutate(mutation, cx) {
+                    self.player_page
+                        .comments
+                        .set_vote(&video_id, &comment_id, vote);
+                }
+            }
+            // The list belongs to another account and reloads for this one.
+            _ => {}
+        }
+    }
+
+    /// YouTube applies votes on one comment in the order they arrive. A refused vote
+    /// takes its comment back to the vote it replaced and drops the ones queued after it.
+    pub(in crate::app) fn comment_vote_applied(
+        &mut self,
+        mutation: Mutation,
+        result: Result<Effect, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = mutation.key();
+        let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();
+        let Mutation::VoteComment {
+            video_id,
+            comment_id,
+            previous,
+            ..
+        } = mutation
+        else {
+            return;
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+            self.player_page
+                .comments
+                .set_vote(&video_id, &comment_id, previous);
+        } else if let Some(next) = waiting.pop_front() {
+            let previous = match &next {
+                Mutation::VoteComment { previous, .. } => *previous,
+                _ => previous,
+            };
+            if self.mutate(next, cx) {
+                self.pending_mutations.insert(key, waiting);
+            } else {
+                self.player_page
+                    .comments
+                    .set_vote(&video_id, &comment_id, previous);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn load_comments(&mut self, cx: &mut Context<Self>) {
@@ -1160,12 +1288,17 @@ impl Music {
         let message = state.message.clone().or_else(|| {
             (state.entries.is_empty() && state.sorting.is_none()).then(|| "No comments yet".into())
         });
+        let composer = state
+            .composer
+            .clone()
+            .filter(|composer| composer.submit == CommentAction::SignIn);
         let sort_focus = self.player_page.comments.handle(Control::Sort, cx);
+        let composer = composer.map(|composer| self.comment_composer(composer, cx));
         div()
             .child(
                 div()
                     .pt(px(24.))
-                    .pb(px(32.))
+                    .pb(px(if composer.is_some() { 24. } else { 32. }))
                     .flex()
                     .items_center()
                     .gap(px(32.))
@@ -1220,6 +1353,7 @@ impl Music {
                         )
                     }),
             )
+            .children(composer)
             .when_some(message, |header, message| {
                 header.child(
                     div()
@@ -1229,6 +1363,42 @@ impl Music {
                         .child(message),
                 )
             })
+            .into_any_element()
+    }
+
+    /// The web's "Add a comment..." row. A guest's opens sign-in.
+    fn comment_composer(&mut self, composer: Composer, cx: &mut Context<Self>) -> AnyElement {
+        let focus = self.player_page.comments.handle(Control::Compose, cx);
+        let avatar = self.art(composer.avatar.as_deref(), 24., ArtworkShape::Circle);
+        let sign_in = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            view.connect_account(window, cx)
+        };
+        div()
+            .id("comment-composer")
+            .role(Role::Button)
+            .aria_label(composer.placeholder.clone())
+            .track_focus(&focus)
+            .keyboard_control(self.theme)
+            .cursor_text()
+            .mb(px(32.))
+            .mr(px(COMMENT_END))
+            .flex()
+            .gap(px(12.))
+            .child(avatar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pb(px(4.))
+                    .border_b_1()
+                    .border_color(gpui::white().opacity(0.2))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(rgb(0xaaaaaa))
+                    .child(composer.placeholder),
+            )
+            .on_click(cx.listener(move |view, _, window, cx| sign_in(view, window, cx)))
+            .on_a11y_action(AccessibleAction::Click, assistive_press(cx, sign_in))
             .into_any_element()
     }
 
@@ -1583,6 +1753,7 @@ impl Music {
                     })
                 })
         });
+        let toolbar = self.comment_toolbar(index, &comment, cx);
         let guides = self.comment_guides(Row::Comment(index));
         let text = self.comment_text(index, comment.text, comment.links, window, cx);
         let art = self.art(
@@ -1678,46 +1849,104 @@ impl Music {
                         )
                     })
                     .children(image)
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .child(
-                                div()
-                                    .min_w(px(24.))
-                                    .flex()
-                                    .items_center()
-                                    .child(icon(
-                                        if comment.liked {
-                                            "thumb-up-filled"
-                                        } else {
-                                            "thumb-up"
-                                        },
-                                        16.,
-                                        rgb(0xf1f1f1).into(),
-                                    ))
-                                    .when(!comment.likes.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .ml(px(8.))
-                                                .text_color(rgb(0xaaaaaa))
-                                                .child(comment.likes),
-                                        )
-                                    }),
-                            )
-                            .child(div().ml(px(16.)).child(icon(
-                                "thumb-down",
-                                16.,
-                                rgb(0xf1f1f1).into(),
-                            ))),
-                    )
+                    .child(toolbar)
                     .children(toggle),
             )
             .into_any_element()
+    }
+
+    /// Like, the count, Dislike and Reply, each only where YouTube sent its command.
+    fn comment_toolbar(&mut self, index: usize, comment: &Comment, cx: &mut Context<Self>) -> Div {
+        let state = &mut self.player_page.comments;
+        let toolbar = &comment.toolbar;
+        let vote = comment.vote;
+        let likes = if vote == Vote::Like {
+            &comment.likes_liked
+        } else {
+            &comment.likes
+        };
+        let like = toolbar
+            .like
+            .is_some()
+            .then(|| (state.handle(Control::Like(index), cx), vote == Vote::Like));
+        let dislike = toolbar.dislike.is_some().then(|| {
+            (
+                state.handle(Control::Dislike(index), cx),
+                vote == Vote::Dislike,
+            )
+        });
+        let reply = (toolbar.reply == Some(CommentAction::SignIn))
+            .then(|| state.handle(Control::Reply(index), cx));
+        let generation = state.generation.clone();
+        let theme = self.theme;
+        let thumb = |like: bool, focus: FocusHandle, active: bool| {
+            let generation = generation.clone();
+            let press = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if Rc::ptr_eq(&view.player_page.comments.generation, &generation) {
+                    view.press_comment_vote(index, like, window, cx);
+                }
+            };
+            let (id, label, glyph) = match (like, active) {
+                (true, false) => ("comment-like", "Like", "thumb-up"),
+                (true, true) => ("comment-like", "Like", "thumb-up-filled"),
+                (false, false) => ("comment-dislike", "Dislike", "thumb-down"),
+                (false, true) => ("comment-dislike", "Dislike", "thumb-down-filled"),
+            };
+            shape_button(
+                (id, index),
+                icon(glyph, 16., rgb(0xf1f1f1).into()),
+                hover_fill(),
+                theme,
+            )
+            .size(px(32.))
+            .track_focus(&focus)
+            .hint(label, theme)
+            .aria_toggled(active.into())
+            .on_a11y_action(AccessibleAction::Click, assistive_press(cx, press.clone()))
+            .on_click(cx.listener(move |view, _, window, cx| press(view, window, cx)))
+        };
+        div()
+            .mt(px(4.))
+            .ml(px(-8.))
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .children(like.map(|(focus, active)| thumb(true, focus, active)))
+            .when(!likes.is_empty(), |row| {
+                row.child(
+                    div()
+                        .mr(px(8.))
+                        .text_color(rgb(0xaaaaaa))
+                        .child(likes.clone()),
+                )
+            })
+            .children(dislike.map(|(focus, active)| thumb(false, focus, active)))
+            .children(reply.map(|focus| {
+                let sign_in = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    view.connect_account(window, cx)
+                };
+                div()
+                    .id(("comment-reply", index))
+                    .role(Role::Button)
+                    .aria_label("Reply")
+                    .track_focus(&focus)
+                    .icon_keyboard_control()
+                    .ml(px(8.))
+                    .h(px(32.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0xf1f1f1))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(hover_fill()))
+                    .child("Reply")
+                    .on_click(cx.listener(move |view, _, window, cx| sign_in(view, window, cx)))
+                    .on_a11y_action(AccessibleAction::Click, assistive_press(cx, sign_in))
+            }))
     }
 
     fn comment_image(
@@ -2403,8 +2632,10 @@ mod tests {
                 })
                 .unwrap();
             wait_for_presented_frame(window, cx).await;
-            key(window, cx, "tab").await;
-            key(window, cx, "enter").await;
+            // From Sort, past the comment box, to the retry.
+            for k in ["tab", "tab", "enter"] {
+                key(window, cx, k).await;
+            }
             requested("new-sort");
         })
     }
@@ -2451,6 +2682,92 @@ mod tests {
                 panic!("Expected replies")
             };
             assert_eq!(page.token(), "reply-tail");
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native window; synthetic account and fixture comments"]
+    fn native_account_votes_show_at_once_and_go_back_when_youtube_refuses() -> Result<()> {
+        use crate::comments::{CommentAction, Toolbar, Vote};
+        check_comment_window(async |window, cx| {
+            let (sender, commands) = async_channel::unbounded();
+            window
+                .update(cx, |music, window, cx| {
+                    let account = session("voter");
+                    music.account = Some(crate::account::Connection {
+                        account: crate::catalog::Account {
+                            name: "Synthetic account".into(),
+                            handle: String::new(),
+                            thumbnail: None,
+                        },
+                        session: account.clone(),
+                    });
+                    music.account_commands = sender;
+                    music.seed_comments_for_render();
+                    music.select_player_tab(PlayerTab::Comments, cx);
+                    let state = &mut music.player_page.comments;
+                    state.session = Some(account);
+                    let send = |token: &str| Some(CommentAction::Send(token.into()));
+                    for entry in &mut state.entries {
+                        entry.thread.comment.toolbar = Toolbar {
+                            like: send("like"),
+                            unlike: send("unlike"),
+                            dislike: send("dislike"),
+                            undislike: send("undislike"),
+                            reply: None,
+                        };
+                    }
+                    state.rebuild(true);
+                    state.focus_control(Control::Like(1), window, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "enter").await;
+            let vote = window
+                .update(cx, |music, window, _| {
+                    let comment = &music.player_page.comments.entries[1].thread.comment;
+                    assert_eq!(
+                        comment.vote,
+                        Vote::Like,
+                        "the like shows before YouTube answers"
+                    );
+                    capture_panel(music, window, "account-liked");
+                    let Ok(crate::account::Command::Apply { mutation, session }) =
+                        commands.try_recv()
+                    else {
+                        panic!("Expected the vote to be sent");
+                    };
+                    assert!(matches!(
+                        &*mutation,
+                        crate::account::Mutation::VoteComment { action, previous: Vote::None, .. }
+                            if action == "like"
+                    ));
+                    (mutation, session)
+                })
+                .unwrap();
+            window
+                .update(cx, |music, window, cx| {
+                    music.account_event(
+                        crate::account::Event::Applied {
+                            session: vote.1,
+                            mutation: vote.0,
+                            result: Err("YouTube did not confirm your vote on the comment".into()),
+                            session_rejected: false,
+                        },
+                        Some(window),
+                        cx,
+                    );
+                    let comment = &music.player_page.comments.entries[1].thread.comment;
+                    assert_eq!(comment.vote, Vote::None, "a refused like goes back");
+                    assert!(
+                        music
+                            .error
+                            .as_deref()
+                            .is_some_and(|error| error.contains("vote"))
+                    );
+                })
+                .unwrap();
         })
     }
 
