@@ -512,6 +512,10 @@ impl Music {
                     cx.notify();
                     return;
                 }
+                if self.stats_open {
+                    self.toggle_stats(cx);
+                    return;
+                }
                 if self.guide_drawer {
                     self.close_guide_drawer(window, cx);
                     return;
