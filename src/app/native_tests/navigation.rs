@@ -4669,6 +4669,8 @@ impl ScreenReaderBus {
         let bus = Self(
             std::process::Command::new(launcher)
                 .arg("--launch-immediately")
+                // The private session bus cannot start the dconf service.
+                .env("GSETTINGS_BACKEND", "memory")
                 .spawn()?,
         );
         for _ in 0..100 {
