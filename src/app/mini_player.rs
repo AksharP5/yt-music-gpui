@@ -284,6 +284,8 @@ impl Music {
             .child(
                 div()
                     .id("mini-player-expand")
+                    .role(Role::Button)
+                    .aria_label("Exit mini player")
                     .size(px(HEIGHT))
                     .flex_shrink_0()
                     .overflow_hidden()
@@ -297,30 +299,39 @@ impl Music {
             )
             .child(text)
             // The window has no room for tooltips.
-            .child(transport_control(
-                "previous",
-                "",
-                transport.can_go_previous,
-                theme,
-                cx,
-                Music::previous,
-            ))
-            .child(transport_control(
-                if playing { "pause" } else { "play" },
-                "",
-                true,
-                theme,
-                cx,
-                Music::toggle_play,
-            ))
-            .child(transport_control(
-                "next",
-                "",
-                transport.can_go_next,
-                theme,
-                cx,
-                Music::skip_next,
-            ))
+            .child(
+                transport_control(
+                    "previous",
+                    "",
+                    transport.can_go_previous,
+                    theme,
+                    cx,
+                    Music::previous,
+                )
+                .aria_label("Previous"),
+            )
+            .child(
+                transport_control(
+                    if playing { "pause" } else { "play" },
+                    "",
+                    true,
+                    theme,
+                    cx,
+                    Music::toggle_play,
+                )
+                .aria_label(if playing { "Pause" } else { "Play" }),
+            )
+            .child(
+                transport_control(
+                    "next",
+                    "",
+                    transport.can_go_next,
+                    theme,
+                    cx,
+                    Music::skip_next,
+                )
+                .aria_label("Next"),
+            )
             .child(
                 icon_button(
                     "mini-player-close",
@@ -328,6 +339,7 @@ impl Music {
                     player_bar::hover_fill(),
                     theme,
                 )
+                .aria_label("Close")
                 .size(px(32.))
                 .mr(px(4.))
                 .on_click(|_, window, _| window.remove_window()),

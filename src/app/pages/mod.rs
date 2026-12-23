@@ -86,11 +86,14 @@ pub(super) fn error_summary(error: &str) -> String {
 
 pub(super) fn error_message(error: &str, theme: Theme) -> Stateful<Div> {
     let detail = SharedString::from(error.to_owned());
+    let summary = SharedString::from(error_summary(error));
     div()
         .id("error-message")
+        .role(Role::Alert)
+        .aria_label(summary.clone())
         .min_w_0()
         .whitespace_normal()
-        .child(error_summary(error))
+        .child(summary)
         .anchored_tooltip(move |anchor| ErrorDetails {
             text: detail.clone(),
             theme,
@@ -806,6 +809,9 @@ impl Music {
             let selected = choice.selected;
             div()
                 .id((option_id, index))
+                .role(Role::MenuItemRadio)
+                .aria_label(choice.label.clone())
+                .aria_toggled(selected.into())
                 .keyboard_control_on(theme, surface)
                 .h(px(48.))
                 .px(px(16.))
@@ -838,6 +844,7 @@ impl Music {
         });
         let menu = div()
             .id(menu_id)
+            .role(Role::Menu)
             .track_focus(&self.overlay_focus)
             .tab_group()
             .tab_stop(false)
@@ -1114,6 +1121,8 @@ impl Music {
                         empty.child(
                             div()
                                 .id("podcast-clear-filters")
+                                .role(Role::Link)
+                                .aria_label("Clear filters")
                                 .keyboard_control(self.theme)
                                 .h(px(36.))
                                 .px(px(15.))
@@ -1142,6 +1151,10 @@ impl Music {
                 .items_center()
                 .text_size(px(28.))
                 .font_weight(FontWeight::BOLD)
+                .id("suggestions-heading")
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label("Suggestions")
                 .child("Suggestions")
                 .into_any_element(),
             ListRow::Suggestion(index) => self.suggestion_row(index, inset, cx),
@@ -1161,6 +1174,8 @@ impl Music {
                     .child(
                         div()
                             .id(("shelf-more", index))
+                            .role(Role::Link)
+                            .aria_label(link.title.clone())
                             .keyboard_control(self.theme)
                             .h(px(36.))
                             .px(px(15.))
@@ -1354,6 +1369,8 @@ impl Music {
                             .child(
                                 div()
                                     .id("retry-page")
+                                    .role(Role::Button)
+                                    .aria_label("Retry")
                                     .keyboard_control(theme)
                                     .mt(px(24.))
                                     .h(px(36.))
@@ -1469,12 +1486,21 @@ impl Music {
                     .gap(px(16.))
                     .text_size(px(14.))
                     .text_color(self.theme.text)
-                    .child(div().flex_1().child(text))
+                    .child(
+                        div()
+                            .id("update-message")
+                            .role(Role::Status)
+                            .aria_label(text.clone())
+                            .flex_1()
+                            .child(text),
+                    )
                     .when_some(action, |row, (label, action)| {
                         let busy = matches!(action, BannerAction::Busy);
                         row.child(
                             div()
                                 .id("open-update-release")
+                                .role(Role::Button)
+                                .aria_label(label)
                                 .keyboard_control(self.theme)
                                 .flex_shrink_0()
                                 .px(px(8.))
