@@ -19,6 +19,8 @@ use std::sync::Weak;
 pub(super) struct QueueMenuEntry {
     pub(super) index: usize,
     pub(super) tracks: Weak<Vec<Track>>,
+    /// Opened from the player bar or the player page, not from Up next.
+    pub(super) player: bool,
 }
 
 impl QueueMenuEntry {
@@ -985,6 +987,7 @@ impl Music {
                 "menu-credits" => Some("menu-credits"),
                 "menu-share" => Some("menu-share"),
                 "menu-sleep" => Some("menu-sleep"),
+                "menu-stats" => Some("menu-stats"),
                 "menu-episode" | "menu-chapters" => Some("description"),
                 _ => None,
             },

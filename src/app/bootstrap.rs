@@ -432,6 +432,7 @@ impl Music {
         let network_banner = cx.new(|cx| NetworkBanner::new(music.clone(), cx));
         let page_progress = cx.new(|cx| PageProgress::new(music.clone(), cx));
         let toast_view = cx.new(|cx| ToastView::new(music.clone(), cx));
+        let stats_view = cx.new(|_| stats::StatsView::new(music.downgrade()));
         let scrollbars = cx.new(|_| Scrollbars::new(music.downgrade()));
         let mut view = Self {
             #[cfg(test)]
@@ -448,6 +449,7 @@ impl Music {
             network_banner,
             page_progress,
             toast_view,
+            stats_view,
             scrollbars,
             theme: Theme::load(),
             session,
@@ -510,6 +512,7 @@ impl Music {
             notice: None,
             toast: None,
             autoplay_notice_open: false,
+            stats_open: false,
             network: Network::Online,
             network_recheck: None,
             catalog_requests,

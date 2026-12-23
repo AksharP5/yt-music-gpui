@@ -1202,6 +1202,10 @@ impl Music {
                 self.audio_devices = devices;
                 self.sync_audio_device();
             }
+            PlayerEvent::Stats(stats) => {
+                self.show_stats(stats, cx);
+                return;
+            }
             PlayerEvent::Error {
                 track_id,
                 mut message,

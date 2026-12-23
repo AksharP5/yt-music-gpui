@@ -159,6 +159,7 @@ impl Music {
                 .absolute()
                 .size_full(),
             )
+            .children(self.stats_picture())
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 view.player_page.video_hovered = *hovered;
                 cx.notify();

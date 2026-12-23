@@ -761,12 +761,8 @@ impl Music {
                                 "current-song-menu",
                                 hover_fill(),
                                 cx,
-                                |view, window, cx| {
-                                    // As on the web, the playing song can be removed from the queue.
-                                    if let Some(playing) = view.library.queue.index {
-                                        view.open_queue_menu(playing, window, cx);
-                                    }
-                                },
+                                // As on the web, the playing song can be removed from the queue.
+                                |view, window, cx| view.open_player_menu(window, cx),
                             )
                             .size(px(36.))
                             .ml(px(13.))

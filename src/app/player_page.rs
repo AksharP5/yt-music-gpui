@@ -128,6 +128,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) grab: Point<Pixels>,
     pub(in crate::app) autoscrolling: bool,
     pub(in crate::app) video_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The video or artwork, as the page last laid it out, while Stats for nerds is open.
+    pub(in crate::app) stats_picture: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The dialogs, menus and tooltips drawn over the page this frame.
     pub(in crate::app) video_covers: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     /// Whether a dialog's backdrop dims the window this frame, set by `Music::backdrop`.
@@ -214,6 +216,7 @@ impl PlayerPage {
             grab: Point::default(),
             autoscrolling: false,
             video_bounds: Rc::new(Cell::new(None)),
+            stats_picture: Rc::default(),
             video_covers: Rc::default(),
             video_dimmed: Rc::default(),
             video_covered: Default::default(),
@@ -538,6 +541,7 @@ impl Music {
         // Positions redraw timed lyrics, several times a second, only while a frame shows them.
         // Syncing after each frame starts that as soon as they appear and stops it once hidden.
         self.player_page.lyrics_shown = false;
+        self.player_page.stats_picture.set(None);
         let page = self.player_page_layout(width, sidebar, height, window, cx);
         self.sync_high_res_position();
         page
@@ -887,6 +891,7 @@ impl Music {
                 ),
                 None => art.child(icon("music", 64., self.theme.muted)),
             })
+            .children(self.stats_picture())
             .into_any_element()
     }
 

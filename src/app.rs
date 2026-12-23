@@ -60,6 +60,7 @@ mod queue_panel;
 mod scrolling;
 mod selection;
 mod sidebar;
+mod stats;
 mod suggestions;
 mod sync;
 mod video;
@@ -136,6 +137,7 @@ pub struct Music {
     network_banner: Entity<NetworkBanner>,
     page_progress: Entity<PageProgress>,
     toast_view: Entity<ToastView>,
+    stats_view: Entity<stats::StatsView>,
     scrollbars: Entity<Scrollbars>,
     theme: Theme,
     session: SharedSession,
@@ -214,6 +216,7 @@ pub struct Music {
     notice: Option<String>,
     toast: Option<Toast>,
     autoplay_notice_open: bool,
+    stats_open: bool,
     network: Network,
     /// While offline, the check that clears the banner once YouTube Music answers again.
     network_recheck: Option<Task<()>>,

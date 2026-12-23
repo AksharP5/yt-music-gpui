@@ -1434,7 +1434,8 @@ fn song_menu_tracks_the_player_bar_and_stays_usable_when_it_folds() -> anyhow::R
             assert!(menu.size.height >= px(300.) && menu.bottom() <= px(480.));
         });
         ui.key("end").await;
-        // Sleep timer is the last item, below Share.
+        // Stats for nerds is the last item, below Sleep timer and Share.
+        ui.key("up").await;
         ui.key("up").await;
         ui.key("enter").await;
         ui.update(|view, _, cx| {

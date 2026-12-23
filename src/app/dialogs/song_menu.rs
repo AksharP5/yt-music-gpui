@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// One row of a song menu. The web also lists Download, Report and Stats for
-/// nerds, and Remove from playlist for a mix; the app can't do those, so it
-/// leaves them out.
+/// One row of a song menu. The web also lists Download and Report, and Remove
+/// from playlist for a mix; the app can't do those, so it leaves them out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SongAction {
     Episode,
@@ -26,6 +25,7 @@ pub(in crate::app) enum SongAction {
     Credits,
     Share,
     SleepTimer,
+    StatsForNerds,
 }
 
 /// Where the menu opened, beyond the song itself.
@@ -42,6 +42,8 @@ pub(in crate::app) struct MenuPlace<'a> {
     pub queued: bool,
     /// The song is the queue's current one, so its menu also controls playback.
     pub current: bool,
+    /// The player bar's or player page's menu, which also shows the player's state.
+    pub player: bool,
     /// A row of a playlist the account can edit, and which ways it can move.
     pub editable: bool,
     pub move_up: bool,
@@ -118,6 +120,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         (!details.unavailable && track.credits_id().is_some()).then_some(Credits),
         playable(true, Share),
         place.current.then_some(SleepTimer),
+        (place.current && place.player).then_some(StatsForNerds),
     ]
     .into_iter()
     .flatten()
@@ -151,6 +154,7 @@ impl SongAction {
             Self::Credits => ("menu-credits", "View song credits"),
             Self::Share => ("menu-share", "Share"),
             Self::SleepTimer => ("menu-sleep", "Sleep timer"),
+            Self::StatsForNerds => ("menu-stats", "Stats for nerds"),
         }
     }
 }
@@ -294,6 +298,7 @@ impl SongMenu {
                 view.settings_section = SettingsSection::Playback;
                 view.settings_listed = false;
             }
+            StatsForNerds => view.toggle_stats(cx),
         }
     }
 }
@@ -369,6 +374,7 @@ impl Music {
                     .as_ref()
                     .is_some_and(|entry| Some(entry.index) == self.library.queue.index),
                 queued: queued.is_some(),
+                player: queued.as_ref().is_some_and(|entry| entry.player),
                 editable: playlist.is_some(),
                 move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
                 move_down: playlist.as_ref().is_some_and(|row| row.moves[1].is_some()),
@@ -412,12 +418,12 @@ mod tests {
     }
 
     /// Each expectation is the menu the signed-out web showed for the same
-    /// kind of row, minus Download, Report and Stats for nerds.
+    /// kind of row, minus Download and Report.
     #[test]
     fn guest_menus_follow_the_webs_order() {
         let mut levitating = song("TUVcZfQe-Kw");
         levitating.details.artist_id = Some("UCartist".into());
-        // The player bar and Up next.
+        // Up next.
         assert_eq!(
             song_actions(
                 &levitating,
@@ -448,6 +454,20 @@ mod tests {
             },
         );
         assert_eq!(playing.last(), Some(&SleepTimer));
+        // The player bar's menu ends with Stats for nerds, after Share as on the web.
+        let player = song_actions(
+            &levitating,
+            MenuPlace {
+                current: true,
+                queued: true,
+                player: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            player[player.len() - 3..],
+            [Share, SleepTimer, StatsForNerds]
+        );
         // A Future Nostalgia track on its album page offers its library toggle instead of Like.
         // Played from there, the bar still offers Like.
         let mut track = levitating.clone();

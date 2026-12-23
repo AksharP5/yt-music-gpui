@@ -977,6 +977,16 @@ impl Render for Music {
         let autoplay_notice = self
             .autoplay_notice_open
             .then(|| self.autoplay_notice(overlay_bottom, width, cx));
+        let stats = self.stats_open.then(|| {
+            let page_origin = if hide_chrome {
+                Point::default()
+            } else {
+                point(px(self.sidebar_width(width)), px(HEADER_HEIGHT))
+            };
+            self.stats_view
+                .update(cx, |view, _| view.page_origin = page_origin);
+            self.stats_view.clone()
+        });
         let show_page_progress = self.page_loading() || self.page_progress.read(cx).is_active();
         let show_network_banner = banner > 0. || banner_moving;
         let show_scrollbars = !(fullscreen && self.overlay.is_none());
@@ -1059,6 +1069,7 @@ impl Render for Music {
             .children(drawer)
             .children(selection)
             .children(autoplay_notice)
+            .children(stats)
             .children(overlay)
             .child(self.toast_view.clone())
             .when(show_scrollbars, |view| view.child(self.scrollbars.clone()))
