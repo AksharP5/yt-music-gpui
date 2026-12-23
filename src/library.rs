@@ -1,4 +1,4 @@
-use crate::catalog::{Collection, Track};
+use crate::catalog::{Collection, ContentSettings, Track};
 use crate::player::{AudioDevice, AudioQuality, Equalizer, PlaybackSpeed, VideoQuality};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub struct Library {
     /// Whether captions show over videos that have them, as the web's CC button sets.
     pub captions: bool,
     pub discord_presence: bool,
+    /// Asks YouTube to hide songs and videos with potentially mature content.
+    pub restricted_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discord_application_id: Option<std::num::NonZeroU64>,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
@@ -92,6 +94,7 @@ impl Default for Library {
             video_quality: VideoQuality::default(),
             captions: false,
             discord_presence: false,
+            restricted_mode: false,
             discord_application_id: None,
             check_updates: true,
             auto_install_updates: false,
@@ -107,6 +110,13 @@ impl Library {
             ..Default::default()
         }
     }
+
+    pub(crate) fn content_settings(&self) -> ContentSettings {
+        ContentSettings {
+            restricted: self.restricted_mode,
+        }
+    }
+
     pub fn effective_volume(&self) -> f64 {
         if self.muted { 0. } else { self.volume }
     }
@@ -529,6 +539,7 @@ struct Preferences {
     video_quality: VideoQuality,
     captions: bool,
     discord_presence: bool,
+    restricted_mode: bool,
     discord_application_id: Option<std::num::NonZeroU64>,
     check_updates: bool,
     auto_install_updates: bool,
@@ -551,6 +562,7 @@ impl From<&Library> for Preferences {
             video_quality: library.video_quality,
             captions: library.captions,
             discord_presence: library.discord_presence,
+            restricted_mode: library.restricted_mode,
             discord_application_id: library.discord_application_id,
             check_updates: library.check_updates,
             auto_install_updates: library.auto_install_updates,
@@ -574,6 +586,7 @@ impl Preferences {
         library.video_quality = self.video_quality;
         library.captions = self.captions;
         library.discord_presence = self.discord_presence;
+        library.restricted_mode = self.restricted_mode;
         library.discord_application_id = self.discord_application_id;
         library.check_updates = self.check_updates;
         library.auto_install_updates = self.auto_install_updates;
@@ -1844,6 +1857,21 @@ mod tests {
         let (_, saved) = Store::open(path).unwrap();
         assert!(saved.discord_presence);
         assert_eq!(saved.discord_application_id, library.discord_application_id);
+    }
+
+    #[test]
+    fn content_settings_default_off_and_persist_through_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        fs::write(&path, "{}").unwrap();
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        assert_eq!(library.content_settings(), ContentSettings::default());
+        library.restricted_mode = true;
+        let (writer, _) = LibraryWriter::new(store);
+        writer.save_preferences(&library);
+        drop(writer);
+        let (_, saved) = Store::open(path).unwrap();
+        assert!(saved.content_settings().restricted);
     }
 
     #[test]

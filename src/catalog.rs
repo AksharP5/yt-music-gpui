@@ -14,8 +14,9 @@ mod types;
 pub use browse::parse_page;
 pub use client::Catalog;
 pub(crate) use client::{
-    ORIGIN, SUGGESTIONS_ENDPOINT, client_builder, confirm_feedback, guest_visitor, page_visitor,
-    reachable, read_response, shared_client,
+    ContentSettings, ORIGIN, PLAYER_ENDPOINT, SUGGESTIONS_ENDPOINT, client_builder,
+    confirm_feedback, content_settings, guest_visitor, page_visitor, reachable, read_response,
+    set_content_settings, shared_client,
 };
 pub(crate) use credits::{CreditRun, Credits};
 #[cfg(test)]

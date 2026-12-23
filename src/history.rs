@@ -1,7 +1,7 @@
 use crate::{
     account::require_current_session,
     auth::{ORIGIN, Session, SharedSession},
-    catalog::{Catalog, valid_video_id},
+    catalog::{Catalog, PLAYER_ENDPOINT, valid_video_id},
 };
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, Url};
@@ -115,7 +115,7 @@ impl Catalog {
             current,
             expected,
             video_id,
-            || self.request("player", player_request(video_id)?),
+            || self.request(PLAYER_ENDPOINT, player_request(video_id)?),
             |response| expected.verify_account_identity(response, &self.client),
             |url, cpn| {
                 self.send_stats(
