@@ -333,6 +333,7 @@ struct CachedPageHeader(
     String,
     Option<Value>,
     Option<Value>,
+    #[serde(default)] Option<String>,
 );
 
 /// Header Shuffle and Radio destinations are public watch endpoints, kept so a cached
@@ -360,6 +361,7 @@ impl CachedPageHeader {
             header.about_views.clone(),
             header.shuffle.as_ref().map(|target| target.request()),
             header.mix.as_ref().map(|target| target.request()),
+            header.banner.clone(),
         )
     }
 
@@ -369,6 +371,7 @@ impl CachedPageHeader {
             thumbnail: self.1,
             wide_thumbnail: (self.2 & 1) != 0,
             profile: (self.2 & 2) != 0,
+            banner: self.15,
             artist: self.3,
             artist_thumbnail: self.4,
             owner: self.5,
@@ -1956,6 +1959,7 @@ mod tests {
                 thumbnail: Some("https://www.gstatic.com/youtube/media/ytm/liked.png".into()),
                 wide_thumbnail: false,
                 profile: false,
+                banner: None,
                 artist: Some(HeaderArtist::Text("Auto playlist".into())),
                 artist_thumbnail: None,
                 owner: "You".into(),
