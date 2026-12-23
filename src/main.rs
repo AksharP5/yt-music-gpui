@@ -247,6 +247,7 @@ fn main() {
             cx.quit();
         }
     });
+    shutdown::finished();
     #[cfg(windows)]
     updates::finish_staged_update();
     drop(_library_lock);

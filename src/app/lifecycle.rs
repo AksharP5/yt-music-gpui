@@ -5,6 +5,7 @@
 //! icon in the notification area, which opens the window again.
 
 use super::*;
+use crate::shutdown;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -14,6 +15,9 @@ use std::{fs, path::Path};
 const IDLE_QUIT: Duration = Duration::from_secs(30 * 60);
 #[cfg(test)]
 pub(in crate::app) const IDLE_QUIT: Duration = Duration::from_secs(2);
+
+/// How long quitting waits for the player to stop. The library saves in the meantime.
+const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
 /// Holds Music while it has no window. Released on quit so its destructor saves the position.
 struct Running(Entity<Music>);
@@ -120,6 +124,23 @@ pub(in crate::app) fn open(
 ) -> anyhow::Result<WindowHandle<Music>> {
     // The close rules below decide when to quit, on every platform.
     cx.set_quit_mode(QuitMode::Explicit);
+    // Registered before the player's own quit handler, which waits for the video to stop.
+    cx.on_app_quit(|cx| {
+        if let Some(Running(music)) = cx.try_global::<Running>() {
+            let music = music.clone();
+            music.update(cx, |music, _| music.finish_listening(false));
+            if let Some(window) = music.read(cx).window_handle {
+                let bounds = music.read(cx).window_bounds;
+                let _ = window.update(cx, |_, window, cx| {
+                    save_window(window, restorable_bounds(window, bounds), cx)
+                });
+            }
+            cx.remove_global::<Running>();
+        }
+        shutdown::limit_quitting(QUIT_LIMIT);
+        async {}
+    })
+    .detach();
     let (display_id, bounds) = placement(cx);
     let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
         #[cfg(windows)]
@@ -131,21 +152,6 @@ pub(in crate::app) fn open(
         })
     })?;
     cx.set_global(Running(window.entity(cx)?));
-    cx.on_app_quit(|cx| {
-        if let Some(Running(music)) = cx.try_global::<Running>()
-            && let Some(window) = music.read(cx).window_handle
-        {
-            let bounds = music.read(cx).window_bounds;
-            let _ = window.update(cx, |_, window, cx| {
-                save_window(window, restorable_bounds(window, bounds), cx)
-            });
-        }
-        if cx.has_global::<Running>() {
-            cx.remove_global::<Running>();
-        }
-        async {}
-    })
-    .detach();
     cx.on_window_closed(|cx, id| {
         let Some(Running(music)) = cx.try_global::<Running>() else {
             return;
