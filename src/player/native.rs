@@ -15,11 +15,17 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 pub(super) const BUDGET: Duration = Duration::from_secs(5);
 const COOLDOWN: Duration = Duration::from_secs(600);
 const STALL_COOLDOWN: Duration = Duration::from_secs(60);
+/// YouTube serves some guest sessions only the start of most songs, and answers 403 to the
+/// rest. About one session in four got that in December 2026, so three rarely all do.
+const SESSIONS: usize = 3;
+const SERVES_TIMEOUT: Duration = Duration::from_secs(1);
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 #[derive(Default)]
 struct Visitor {
     data: Option<String>,
+    /// Whether YouTube served this visitor a whole stream.
+    served: bool,
     paused_until: Option<Instant>,
     // Bumped by reset(). A lookup from an earlier account session may still
     // be running; it must not write its visitor ID or pause into this one.
@@ -33,6 +39,9 @@ pub(super) struct Lookup {
     homepage: String,
     player: String,
     prefer_h264: Arc<OnceLock<bool>>,
+    /// The local server that stands in for googlevideo.com.
+    #[cfg(test)]
+    media: Option<String>,
 }
 
 /// Macs before the M3 decode H.264 but not AV1 in hardware. There H.264 plays
@@ -63,6 +72,8 @@ impl Lookup {
             homepage: "https://music.youtube.com/".into(),
             player: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false".into(),
             prefer_h264: Arc::new(OnceLock::new()),
+            #[cfg(test)]
+            media: None,
         })
     }
 
@@ -95,9 +106,7 @@ impl Lookup {
     ) -> Result<Selection> {
         let deadline = Instant::now() + BUDGET;
         let epoch = self.epoch()?;
-        let result = self
-            .player_response(video_id, deadline, epoch)
-            .and_then(|player| select(&player, audio, video, self.prefer_h264()));
+        let result = self.selection(video_id, audio, video, deadline, epoch);
         if result.as_ref().err().is_some_and(|error| {
             Instant::now() >= deadline
                 || error.chain().any(|cause| {
@@ -122,7 +131,7 @@ impl Lookup {
         let empty = reqwest::Url::parse(&self.player)?.join("/generate_204")?;
         let (visitor, preconnect) = std::thread::scope(|scope| {
             let preconnect = scope.spawn(|| self.send(client.head(empty), deadline).map(drop));
-            let visitor = self.visitor_data(false, deadline, epoch);
+            let visitor = self.visitor_data(None, deadline, epoch);
             let preconnect = preconnect
                 .join()
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Native preconnect thread panicked")));
@@ -175,6 +184,13 @@ impl Lookup {
             .is_some_and(|until| Instant::now() < until)
     }
 
+    /// Start the next lookup with a new guest session, after a stream failed to open.
+    pub(super) fn replace_visitor(&self) {
+        let mut visitor = self.visitor.lock().unwrap_or_else(PoisonError::into_inner);
+        visitor.data = None;
+        visitor.served = false;
+    }
+
     /// Forget the guest visitor ID and any pause, so a new account session
     /// cannot be linked to the previous one through cookie-free lookups.
     pub(super) fn reset(&self) {
@@ -198,14 +214,16 @@ impl Lookup {
             .error_for_status()?)
     }
 
-    fn visitor_data(&self, refresh: bool, deadline: Instant, epoch: u64) -> Result<String> {
-        if !refresh
-            && let Some(data) = self
-                .visitor
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .data
-                .clone()
+    /// The guest visitor ID, or a new one if that is the one YouTube refused.
+    fn visitor_data(&self, refused: Option<&str>, deadline: Instant, epoch: u64) -> Result<String> {
+        let current = self
+            .visitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .data
+            .clone();
+        if let Some(data) = current
+            && Some(data.as_str()) != refused
         {
             return Ok(data);
         }
@@ -220,6 +238,7 @@ impl Lookup {
                 let mut visitor = self.visitor.lock().unwrap_or_else(PoisonError::into_inner);
                 if visitor.epoch == epoch {
                     visitor.data = Some(data.clone());
+                    visitor.served = false;
                 }
                 Ok(data)
             }
@@ -234,53 +253,118 @@ impl Lookup {
         }
     }
 
-    fn player_response(&self, video_id: &str, deadline: Instant, epoch: u64) -> Result<Value> {
-        let client = self.client()?;
-        let mut visitor = self.visitor_data(false, deadline, epoch)?;
-        for attempt in 0..2 {
-            let response = self.send(
-                client.post(&self.player)
-                    .header("X-YouTube-Client-Name", "101")
-                    .header("X-YouTube-Client-Version", "1.02")
-                    .header("X-Goog-Visitor-Id", &visitor)
-                    .header("Origin", "https://www.youtube.com")
-                    .json(&json!({
-                        "context": {"client": {
-                            "clientName": "VISIONOS", "clientVersion": "1.02",
-                            "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
-                            "osName": "visionOS", "osVersion": "26.5.23O471",
-                            "userAgent": USER_AGENT,
-                            "hl": "en", "timeZone": "UTC", "utcOffsetMinutes": 0
-                        }},
-                        "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true,
-                        "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}}
-                    })), deadline)?;
-            let mut bytes = Vec::new();
-            response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() <= 4 * 1024 * 1024,
-                "Oversized native player response"
-            );
-            let player: Value = serde_json::from_slice(&bytes)?;
+    fn selection(
+        &self,
+        video_id: &str,
+        audio: AudioQuality,
+        video: Option<VideoQuality>,
+        deadline: Instant,
+        epoch: u64,
+    ) -> Result<Selection> {
+        let mut refused: Option<String> = None;
+        let mut bot_checked = false;
+        for _ in 0..SESSIONS {
+            let visitor = self.visitor_data(refused.as_deref(), deadline, epoch)?;
+            let player = self.player_response(video_id, &visitor, deadline)?;
             if player["playabilityStatus"]
                 .to_string()
                 .to_lowercase()
                 .contains("not a bot")
             {
-                if attempt == 0 {
-                    visitor = self.visitor_data(true, deadline, epoch)?;
-                    continue;
+                if bot_checked {
+                    self.pause(COOLDOWN, epoch);
+                    bail!("Native player requires a bot check");
                 }
-                self.pause(COOLDOWN, epoch);
-                bail!("Native player requires a bot check");
+                bot_checked = true;
+                refused = Some(visitor);
+                continue;
             }
             ensure!(
                 player["videoDetails"]["videoId"] == video_id,
                 "Native player returned another video"
             );
-            return Ok(player);
+            let selection = select(&player, audio, video, self.prefer_h264())?;
+            if !self.refuses(&selection, &visitor, deadline) {
+                return Ok(selection);
+            }
+            refused = Some(visitor);
         }
-        bail!("Native player requires a bot check")
+        bail!("YouTube refused this stream to every guest session")
+    }
+
+    fn player_response(&self, video_id: &str, visitor: &str, deadline: Instant) -> Result<Value> {
+        let response = self.send(
+            self.client()?
+                .post(&self.player)
+                .header("X-YouTube-Client-Name", "101")
+                .header("X-YouTube-Client-Version", "1.02")
+                .header("X-Goog-Visitor-Id", visitor)
+                .header("Origin", "https://www.youtube.com")
+                .json(&json!({
+                    "context": {"client": {
+                        "clientName": "VISIONOS", "clientVersion": "1.02",
+                        "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+                        "osName": "visionOS", "osVersion": "26.5.23O471",
+                        "userAgent": USER_AGENT,
+                        "hl": "en", "timeZone": "UTC", "utcOffsetMinutes": 0
+                    }},
+                    "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true,
+                    "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}}
+                })),
+            deadline,
+        )?;
+        let mut bytes = Vec::new();
+        response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= 4 * 1024 * 1024,
+            "Oversized native player response"
+        );
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Whether YouTube serves this visitor only the start of the stream. Asking for its last
+    /// byte tells, and one whole stream is enough to trust the visitor with the next ones.
+    fn refuses(&self, selection: &Selection, visitor: &str, deadline: Instant) -> bool {
+        let is_current = |current: &Visitor| current.data.as_deref() == Some(visitor);
+        {
+            let current = self.visitor.lock().unwrap_or_else(PoisonError::into_inner);
+            if is_current(&current) && current.served {
+                return false;
+            }
+        }
+        let Some((url, last)) = selection.urls.first().and_then(|url| {
+            let url = reqwest::Url::parse(url).ok()?;
+            let length = url
+                .query_pairs()
+                .find_map(|(name, value)| (name == "clen").then(|| value.parse::<u64>().ok())?)?;
+            Some((url, length.checked_sub(1)?))
+        }) else {
+            return false;
+        };
+        #[cfg(test)]
+        let url = match &self.media {
+            Some(media) => format!("{media}{}?{}", url.path(), url.query().unwrap()),
+            None => url.into(),
+        };
+        let Ok(client) = self.client() else {
+            return false;
+        };
+        let request = client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes={last}-{last}"));
+        match self.send(request, deadline.min(Instant::now() + SERVES_TIMEOUT)) {
+            Ok(_) => {
+                let mut current = self.visitor.lock().unwrap_or_else(PoisonError::into_inner);
+                if is_current(&current) {
+                    current.served = true;
+                }
+                false
+            }
+            // Any other failure is the player's to report.
+            Err(error) => error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|error| error.status() == Some(reqwest::StatusCode::FORBIDDEN)),
+        }
     }
 }
 
@@ -838,7 +922,11 @@ pub(super) mod tests {
             let mut body = vec![0; count];
             input.read_exact(&mut body).unwrap();
             let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nSet-Cookie: INVISIBLE_SECRET=value\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            let (status, response) = match response.strip_prefix("403") {
+                Some(rest) => ("403 Forbidden", rest),
+                None => ("200 OK", response.as_str()),
+            };
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nSet-Cookie: INVISIBLE_SECRET=value\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
             json!({"request": line, "headers": headers, "body": body})
         }).collect()
         });
@@ -1156,6 +1244,50 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_guest_session_youtube_refuses_streams_to_is_replaced() {
+        let homepage = |visitor| homepage().replace("SYNTHETIC_VISITOR", visitor);
+        let mut player = fixture();
+        for format in player["streamingData"]["adaptiveFormats"]
+            .as_array_mut()
+            .unwrap()
+        {
+            format["url"] = json!(format!("{}&clen=1000", format["url"].as_str().unwrap()));
+        }
+        let player = player.to_string();
+        let (mut lookup, server) = server(vec![
+            homepage("REFUSED"),
+            player.clone(),
+            "403".into(),
+            homepage("SERVED"),
+            player.clone(),
+            "x".into(),
+            // The next song trusts the session.
+            player.clone(),
+            // A stream that failed to open ends that trust.
+            homepage("REPLACED"),
+            player.clone(),
+            "x".into(),
+        ]);
+        lookup.media = Some(lookup.homepage.trim_end_matches('/').into());
+        let play = || lookup.lookup("abcdefghijk", AudioQuality::Normal, None);
+        play().unwrap();
+        play().unwrap();
+        lookup.replace_visitor();
+        play().unwrap();
+        let requests = server.join().unwrap();
+        let visitors: Vec<_> = requests
+            .iter()
+            .filter_map(|request| request["headers"]["x-goog-visitor-id"].as_str())
+            .collect();
+        assert_eq!(visitors, ["REFUSED", "SERVED", "SERVED", "REPLACED"]);
+        let ranges: Vec<_> = requests
+            .iter()
+            .filter_map(|request| request["headers"]["range"].as_str())
+            .collect();
+        assert_eq!(ranges, ["bytes=999-999"; 3]);
+    }
+
+    #[test]
     fn warm_up_caches_the_visitor_for_the_first_click_and_waits_out_a_pause() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let lookup = lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
@@ -1365,9 +1497,16 @@ print('27 selectors matched')
     #[ignore = "requires public YouTube endpoints and reviewed yt-dlp; no account"]
     fn live_native_formats_match_ytdlp_and_download() {
         let lookup = Lookup::new().unwrap();
+        // Settles on a guest session YouTube serves whole streams to.
+        lookup
+            .lookup("fJ9rUzIMcZQ", AudioQuality::Normal, None)
+            .unwrap();
+        let visitor = lookup
+            .visitor_data(None, Instant::now() + BUDGET, 0)
+            .unwrap();
         for id in ["dQw4w9WgXcQ", "csILUDfmtqM", "fJ9rUzIMcZQ", "jNQXAC9IVRw"] {
             let player = lookup
-                .player_response(id, Instant::now() + BUDGET, 0)
+                .player_response(id, &visitor, Instant::now() + BUDGET)
                 .unwrap();
             compare_ytdlp(&player);
             let mut checked = std::collections::HashSet::new();
