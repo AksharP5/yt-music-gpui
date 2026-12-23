@@ -1037,9 +1037,39 @@ impl Music {
         self.navigate_with_page(route, None, cx);
     }
 
+    pub(in crate::app) fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
+        // Like the web, a new query shows every category again.
+        let scope = match &self.route {
+            Route::Search(search) => search.scope,
+            _ => SearchScope::Catalog,
+        };
+        self.navigate(Route::Search(Search::new(query, scope)), cx);
+    }
+
+    /// Opens the page a pasted link leads to, or searches for the link's text without one.
+    pub(in crate::app) fn open_link(
+        &mut self,
+        link: PastedLink,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        let resolve = cx
+            .background_executor()
+            .spawn(async move { Catalog::with_session(session)?.resolve_link(&link) });
+        self.opening_link = Some(cx.spawn(async move |view, cx| {
+            let page = resolve.await;
+            let _ = view.update(cx, |view, cx| match page {
+                Ok(Some(page)) => view.navigate(Route::Browse(page), cx),
+                Ok(None) | Err(_) => view.search_for(query, cx),
+            });
+        }));
+    }
+
     /// Opens Home at once after an account change: the last account's page must not stay
     /// on screen, or reach Back, while Home loads.
     pub(in crate::app) fn open_account_home(&mut self, cx: &mut Context<Self>) {
+        self.opening_link = None;
         self.pending_navigation = None;
         self.leave_page(&Route::Home);
         self.back.clear();
@@ -1075,6 +1105,7 @@ impl Music {
         page: Option<Page>,
         cx: &mut Context<Self>,
     ) {
+        self.opening_link = None;
         self.close_narrow_search(cx);
         // Like the web's drawer, the guide closes once it has taken you somewhere.
         self.guide_drawer = false;
@@ -1668,6 +1699,7 @@ impl Music {
         direction: NavigationDirection,
         cx: &mut Context<Self>,
     ) {
+        self.opening_link = None;
         if direction == NavigationDirection::Back && self.player_open {
             self.focus_after_navigation(cx);
             self.close_player_page();
