@@ -212,6 +212,13 @@ pub struct PlayOptions {
     pub full_lookup: bool,
 }
 
+/// A sound output mpv can play to. mpv finds it again by `name`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
+}
+
 pub struct PlayerOptions {
     pub credentials: Option<PlaybackCredentials>,
     pub check_account_at_startup: bool,
@@ -220,6 +227,7 @@ pub struct PlayerOptions {
     pub volume: f64,
     pub speed: PlaybackSpeed,
     pub audio_output: Option<String>,
+    pub audio_device: Option<String>,
     pub captions: bool,
 }
 
@@ -233,6 +241,7 @@ impl Default for PlayerOptions {
             volume: 60.,
             speed: PlaybackSpeed::default(),
             audio_output: None,
+            audio_device: None,
             captions: false,
         }
     }
@@ -313,6 +322,8 @@ pub enum PlayerEvent {
         message: String,
     },
     Speed(PlaybackSpeed),
+    /// The outputs to choose from, now and whenever one comes or goes.
+    AudioDevices(Vec<AudioDevice>),
 }
 
 enum PlayerCommand {
@@ -370,6 +381,7 @@ pub struct Player {
     events: async_channel::Receiver<PlayerEvent>,
     next_id: AtomicU64,
     high_res_position: AtomicBool,
+    watching_audio_devices: AtomicBool,
     next: Mutex<Option<PreparedTarget>>,
     lookup: Option<native::Lookup>,
     worker: Option<thread::JoinHandle<()>>,
@@ -391,6 +403,7 @@ impl Player {
         ytdlp: PathBuf,
         lookup: Option<native::Lookup>,
     ) -> Result<Self> {
+        let watching_audio_devices = options.audio_device.is_some();
         let (commands, receiver) = command_channel()?;
         let wake = commands.wake.clone();
         let (events, event_receiver) = async_channel::unbounded();
@@ -420,6 +433,7 @@ impl Player {
             events: event_receiver,
             next_id: AtomicU64::new(1),
             high_res_position: AtomicBool::new(false),
+            watching_audio_devices: AtomicBool::new(watching_audio_devices),
             next: Mutex::new(None),
             lookup: warm_up,
             worker: Some(worker),
@@ -628,6 +642,22 @@ impl Player {
     }
     pub fn set_speed(&self, speed: PlaybackSpeed) -> Result<()> {
         self.command(json!(["set_property", "speed", f64::from(speed)]))
+    }
+    /// Report the sound outputs, now and on every change. A player that starts with a
+    /// chosen output already does.
+    pub fn watch_audio_devices(&self) -> Result<()> {
+        if self.watching_audio_devices.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.command(mpv::observe_audio_devices())
+    }
+    /// Play to the output named `name`, or to the system's default.
+    pub fn set_audio_device(&self, name: Option<&str>) -> Result<()> {
+        self.command(json!([
+            "set_property",
+            "audio-device",
+            name.unwrap_or("auto")
+        ]))
     }
     /// Create with the view, before paint/input callbacks borrow the platform window.
     pub fn video_attachment(&self, window: &mut Window, cx: &mut App) -> VideoAttachment {
@@ -968,6 +998,7 @@ pub(crate) mod tests {
             events,
             next_id: AtomicU64::new(first_id),
             high_res_position: AtomicBool::new(false),
+            watching_audio_devices: AtomicBool::new(false),
             next: Mutex::new(None),
             lookup: None,
             worker: None,
@@ -2122,7 +2153,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let path = ipc_path(directory)?;
         let options = silent_options();
         let core = MpvCore::new(&options, &path)?;
-        let socket = core.connect(&path)?;
+        let socket = core.connect(&path, false)?;
         Ok((core, socket))
     }
 

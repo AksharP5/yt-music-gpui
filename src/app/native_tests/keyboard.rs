@@ -335,25 +335,25 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
     type SelectedIndex = fn(&Music) -> usize;
     check_cache_window(async |mut ui| {
         let choices: [(_, _, _, _, SelectedIndex); 4] = [
-            ("Audio quality", 3, 1, 2, |view| {
+            ("Audio quality", 4, 1, 2, |view| {
                 AudioQuality::ALL
                     .iter()
                     .position(|choice| *choice == view.library.quality)
                     .unwrap()
             }),
-            ("Video quality", 4, 4, 7, |view| {
+            ("Video quality", 5, 4, 7, |view| {
                 VideoQuality::ALL
                     .iter()
                     .position(|choice| *choice == view.library.video_quality)
                     .unwrap()
             }),
-            ("Playback speed", 5, 3, 7, |view| {
+            ("Playback speed", 6, 3, 7, |view| {
                 PlaybackSpeed::ALL
                     .iter()
                     .position(|choice| *choice == view.library.speed)
                     .unwrap()
             }),
-            ("Sleep timer", 6, 0, 7, |view| {
+            ("Sleep timer", 7, 0, 7, |view| {
                 SleepChoice::ALL
                     .iter()
                     .position(|choice| *choice == view.sleep_choice())
@@ -418,7 +418,7 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
             view.settings_section = SettingsSection::Playback;
         });
         ui.frame().await;
-        for _ in 0..5 {
+        for _ in 0..6 {
             ui.key("tab").await;
         }
         ui.key("enter").await;

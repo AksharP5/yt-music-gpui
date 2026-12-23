@@ -478,3 +478,48 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
         });
     })
 }
+
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
+    use crate::player::AudioDevice;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let (player, commands) = crate::player::tests::record_mpv_commands();
+            super::isolate_playback(view);
+            view.player = Some(player);
+            let device = |name: &str| AudioDevice {
+                name: format!("pipewire/{name}"),
+                description: name.into(),
+            };
+            let outputs = || {
+                commands()
+                    .into_iter()
+                    .filter(|command| command[1] == "audio-device")
+                    .map(|command| command[2].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            let both = || PlayerEvent::AudioDevices(vec![device("speakers"), device("headset")]);
+            view.player_event(both(), cx);
+            assert!(outputs().is_empty());
+
+            view.set_audio_device(Some(device("headset")), cx);
+            assert_eq!(outputs(), ["pipewire/headset"]);
+            view.player_event(both(), cx);
+            assert!(
+                outputs().is_empty(),
+                "setting it again would interrupt the sound"
+            );
+
+            view.player_event(PlayerEvent::AudioDevices(vec![device("speakers")]), cx);
+            assert_eq!(outputs(), ["auto"]);
+            assert_eq!(view.library.audio_device, Some(device("headset")));
+            view.player_event(both(), cx);
+            assert_eq!(outputs(), ["pipewire/headset"]);
+
+            view.set_audio_device(None, cx);
+            assert_eq!(outputs(), ["auto"]);
+        });
+    })
+}

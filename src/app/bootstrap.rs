@@ -195,6 +195,10 @@ impl Music {
                 Startup::Connect => true,
                 Startup::Guest => false,
             };
+        let active_audio_device = library
+            .audio_device
+            .as_ref()
+            .map(|device| device.name.clone());
         let (player, player_startup_error) = match start_player(PlayerOptions {
             credentials: None,
             check_account_at_startup,
@@ -203,6 +207,7 @@ impl Music {
                 .then_some(library.video_quality),
             volume: library.effective_volume(),
             speed: library.speed,
+            audio_device: active_audio_device.clone(),
             captions: library.captions,
             ..Default::default()
         }) {
@@ -556,6 +561,8 @@ impl Music {
             active_id: None,
             interruption_retry: None,
             audio_output_reopen: None,
+            audio_devices: Vec::new(),
+            active_audio_device,
             sleep_timer: None,
             startup_settled: false,
             history_track: None,
