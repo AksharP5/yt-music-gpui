@@ -206,7 +206,7 @@ fn intercept_guest_requests(
 fn isolate_playback(view: &mut Music) {
     let (jobs, pending) = async_channel::bounded(1);
     view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
-    view.track_state = crate::track_state::Worker::idle();
+    view.track_state = crate::track_state::Worker::new();
     view.store = None;
     view.media_controls = None;
     view.video = None;

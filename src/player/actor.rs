@@ -528,10 +528,6 @@ impl Actor<'_> {
         title: String,
         options: PlayOptions,
     ) -> Result<()> {
-        let options = PlayOptions {
-            start: super::normalize_start(options.start),
-            ..options
-        };
         self.quality = options.quality;
         self.video_quality = options.video;
         let key = StreamKey {

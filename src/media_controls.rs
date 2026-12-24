@@ -39,15 +39,6 @@ mod smtc;
 #[cfg(windows)]
 use smtc::serve;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn serve(
-    _: Arc<Mutex<Published>>,
-    _: async_channel::Sender<Event>,
-    _: mpsc::Receiver<()>,
-) -> Result<()> {
-    Ok(())
-}
-
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Next,
@@ -344,11 +335,6 @@ impl MediaControls {
             events: receiver,
         };
         (controls, events, updates)
-    }
-
-    #[cfg(all(windows, test))]
-    fn set_waker(&mut self, waker: Arc<crate::os::Waker>) {
-        self.wake.event = Some(waker);
     }
 
     pub fn events(&self) -> async_channel::Receiver<Event> {

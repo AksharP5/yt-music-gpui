@@ -306,9 +306,9 @@ impl Music {
                             .when(avatar.is_some() && !search, |header| {
                                 header.child(
                                     button("history-nav", "history", "History", self.theme)
-                                        .on_hover(cx.listener(|view, &hovered, _, cx| {
+                                        .on_hover(cx.listener(|view, &hovered, _, _| {
                                             if hovered {
-                                                view.prefetch_history(cx);
+                                                view.prefetch_history();
                                             }
                                         }))
                                         .page_link(Route::Recent, cx)

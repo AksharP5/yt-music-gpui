@@ -1293,9 +1293,7 @@ fn record_read_outcome<T>(
             state.index_remove(key);
         }
         ReadOutcome::ScopeMismatch(actual) => {
-            if let Some(actual) = actual
-                && state.index_scope.as_deref() != Some(actual.as_str())
-            {
+            if state.index_scope.as_deref() != Some(actual.as_str()) {
                 state.index_scope = Some(actual.clone());
                 state.clear_index();
             }
@@ -1564,13 +1562,13 @@ enum ReadOutcome<T> {
     /// The payload and the entry's size on disk.
     Hit(T, u64),
     Miss,
-    ScopeMismatch(Option<String>),
+    ScopeMismatch(String),
 }
 
 enum RawEntry {
     Bytes(Vec<u8>),
     Miss,
-    ScopeMismatch(Option<String>),
+    ScopeMismatch(String),
 }
 
 fn read_entry_bytes(directory: &Path, expected_scope: &CacheScope, key: CacheKey) -> RawEntry {
@@ -1580,7 +1578,7 @@ fn read_entry_bytes(directory: &Path, expected_scope: &CacheScope, key: CacheKey
     if let Some(marker) = read_scope_marker(directory)
         && marker != expected_scope.as_str()
     {
-        return RawEntry::ScopeMismatch(Some(marker));
+        return RawEntry::ScopeMismatch(marker);
     }
     let path = directory.join(&*key.filename());
     match read_private_file(&path, MAX_ENTRY_BYTES) {
@@ -1614,7 +1612,7 @@ fn decode_entry<T: for<'de> Deserialize<'de>>(
         return ReadOutcome::Miss;
     }
     if envelope.scope != expected_scope.as_str() {
-        return ReadOutcome::ScopeMismatch(Some(envelope.scope));
+        return ReadOutcome::ScopeMismatch(envelope.scope);
     }
     let now = now_unix_secs();
     if envelope.saved_at_secs > now.saturating_add(MAX_FUTURE_SKEW_SECS)

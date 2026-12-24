@@ -99,15 +99,29 @@ impl Music {
     /// The web's centered empty library message.
     pub(in crate::app) fn library_empty(&self) -> Option<AnyElement> {
         let (title, detail) = self.page.library.as_ref()?.empty.clone()?;
-        Some(super::empty_state(
-            "music",
-            100.,
-            32.,
-            title,
-            None,
-            detail,
-            self.theme.muted,
-        ))
+        let muted = self.theme.muted;
+        Some(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .pb(px(96.))
+                .child(icon("music", 100., muted))
+                .child(
+                    div()
+                        .mt(px(32.))
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .when(!detail.is_empty(), |empty| {
+                    empty.child(div().text_size(px(14.)).text_color(muted).child(detail))
+                })
+                .into_any_element(),
+        )
     }
 
     /// Whether this empty page should show the web's signed-out sign-in prompt

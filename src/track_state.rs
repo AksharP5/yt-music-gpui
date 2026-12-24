@@ -14,7 +14,7 @@ pub type Worker = LatestWorker<(Track, Arc<Session>)>;
 
 impl Worker {
     pub fn start() -> (Self, async_channel::Receiver<Event>) {
-        Self::spawn("current-song", "start current song worker", || {
+        Self::spawn("current-song", || {
             let catalog = Catalog::new();
             move |(track, session): (Track, Arc<Session>)| {
                 catalog

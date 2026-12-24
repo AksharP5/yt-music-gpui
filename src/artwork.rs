@@ -124,11 +124,6 @@ impl LoadedArtwork {
     }
 }
 
-enum PushOutcome {
-    Enqueued { evicted: Option<ArtworkRequest> },
-    Closed,
-}
-
 struct RequestQueueState {
     items: VecDeque<ArtworkRequest>,
     closed: bool,
@@ -152,11 +147,9 @@ impl RequestQueue {
         }
     }
 
-    fn push(&self, request: ArtworkRequest) -> PushOutcome {
+    /// Returns the request it dropped to make room.
+    fn push(&self, request: ArtworkRequest) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.closed {
-            return PushOutcome::Closed;
-        }
         let evicted = if state.items.len() >= REQUEST_QUEUE_CAPACITY {
             state.items.pop_front()
         } else {
@@ -164,7 +157,7 @@ impl RequestQueue {
         };
         state.items.push_back(request);
         self.available.notify_one();
-        PushOutcome::Enqueued { evicted }
+        evicted
     }
 
     fn pop_blocking(&self, idle: &AtomicUsize) -> Option<ArtworkRequest> {
@@ -427,11 +420,8 @@ impl Artwork {
             url: url.to_owned(),
             resolution,
         };
-        if !self.pending.contains(&request)
-            && self.ensure_worker()
-            && let PushOutcome::Enqueued { evicted } = self.queue.push(request.clone())
-        {
-            if let Some(evicted) = evicted {
+        if !self.pending.contains(&request) && self.ensure_worker() {
+            if let Some(evicted) = self.queue.push(request.clone()) {
                 self.pending.remove(&evicted);
             }
             self.pending.insert(request);
@@ -1125,11 +1115,6 @@ impl DiskCache {
     }
 
     #[cfg(test)]
-    fn evict(&self, budget: u64) {
-        self.evict_to(budget, budget);
-    }
-
-    #[cfg(test)]
     fn evict_to(&self, high_water: u64, low_water: u64) {
         let evicted = self
             .index
@@ -1351,7 +1336,7 @@ mod tests {
         let disk = DiskCache::new(Some(directory.path().to_owned()));
         disk.wait_for_index();
         assert_eq!(disk.read(&a).unwrap(), b"first");
-        disk.evict(6);
+        disk.evict_to(6, 6);
         assert!(disk.read(&a).is_some());
         assert!(disk.read(&b).is_none());
         assert!(disk.index.lock().unwrap().bytes <= 6);

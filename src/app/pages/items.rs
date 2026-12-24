@@ -557,15 +557,12 @@ impl Music {
             .collect();
         // Like the web's one-line bylines, the text gives way from its end
         // and ellipsizes there.
-        let Some(line) = give_way_from_end(spans) else {
-            return String::new().into_any_element();
-        };
         div()
             .flex()
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .child(line)
+            .children(give_way_from_end(spans))
             .into_any_element()
     }
 
@@ -575,16 +572,11 @@ impl Music {
         runs: Vec<CreditRun>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if runs.iter().all(|r| r.link().is_none()) {
+        let Some(link) = runs.iter().find_map(CreditRun::link) else {
             return self.linked_text(runs, cx);
-        }
-        let key = runs
-            .iter()
-            .find_map(CreditRun::link)
-            .map(|link| SharedString::from(format!("credit-column-{}", link.id)))
-            .unwrap_or_default();
+        };
         CreditColumn {
-            key,
+            key: format!("credit-column-{}", link.id).into(),
             spans: self.run_spans(runs, cx),
         }
         .into_any_element()
@@ -1194,10 +1186,7 @@ impl Music {
                     cx,
                 ),
             };
-            let rated = item
-                .track()
-                .filter(|track| !track.details.unavailable)
-                .cloned();
+            let rated = item.track().filter(|_| song);
             let focus = rated.is_some().then(|| {
                 window
                     .use_keyed_state(("quick-pick-focus", id), cx, |_, cx| {
@@ -1212,7 +1201,7 @@ impl Music {
                     .as_ref()
                     .is_some_and(|focus| focus.contains_focused(window, cx));
             let controls = match rated {
-                Some(track) => self.song_row_controls(&track, id, keyboard_controls, cx),
+                Some(track) => self.song_row_controls(track, id, keyboard_controls, cx),
                 None if unavailable => div().into_any_element(),
                 // The web gives titles the menu's room until the row is hovered.
                 None => self
@@ -1285,7 +1274,6 @@ impl Music {
             }
             _ => None,
         };
-        let playable = play.is_some();
         let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
@@ -1384,15 +1372,12 @@ impl Music {
             .absolute()
             .inset_0()
             .rounded(px(radius));
-        if playable {
+        if let (Some(query), Some((play_focus, _))) = (play, &controls) {
             let play_button = div()
                 .id(("card-play", id))
-                .when_some(controls.as_ref(), |button, (play, _)| {
-                    button
-                        .track_focus(play)
-                        .role(Role::Button)
-                        .aria_label(format!("Play {title}"))
-                })
+                .track_focus(play_focus)
+                .role(Role::Button)
+                .aria_label(format!("Play {title}"))
                 .absolute()
                 .right(px(12.))
                 .bottom(px(12.))
@@ -1432,10 +1417,7 @@ impl Music {
                 play_button.on_click(cx.listener(move |view, _, window, cx| {
                     cx.stop_propagation();
                     window.focus(&view.focus, cx);
-                    match &play {
-                        Some(query) => view.start_queue(query.clone(), cx),
-                        None => view.play_item(id, cx),
-                    }
+                    view.start_queue(query.clone(), cx);
                 })),
             );
         }
@@ -1451,7 +1433,7 @@ impl Music {
                     .justify_center()
                     .child(icon("play", 48., self.theme.text)),
             );
-        } else if playable || !artist {
+        } else if controls.is_some() || !artist {
             art = art.child(hover);
         }
         if let Some((url, owner)) = collection
@@ -2013,7 +1995,7 @@ impl Music {
                     d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
                 })
         };
-        let Some(track) = track.cloned() else {
+        let Some(track) = track else {
             row = row.child(
                 self.item_row_menu("collection-menu", index, "music-row", cx)
                     .size(px(36.))
@@ -2160,7 +2142,7 @@ impl Music {
                         }
                     })
                     .size(px(36.));
-                let (like, dislike) = self.rating_buttons(&track, index, cx);
+                let (like, dislike) = self.rating_buttons(track, index, cx);
                 let like = like.track_focus(&like_focus);
                 if artist_table && !song_table {
                     // The table leaves the controls their own space at the row's end.

@@ -927,7 +927,7 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn prefetch_history(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn prefetch_history(&mut self) {
         if self.account.is_none()
             || self.account_operation.is_some()
             || self.route.is_history()
@@ -963,7 +963,6 @@ impl Music {
             self.history_generation,
             session,
         );
-        let _ = cx;
     }
 
     pub(in crate::app) fn request(&mut self, query: Query, cx: &mut Context<Self>) {
@@ -2109,7 +2108,7 @@ impl Music {
             {
                 player.warm_up();
             }
-            self.prefetch_history(cx);
+            self.prefetch_history();
             self.notify_playback(cx);
         }
         let mut append_first_shelf = None;

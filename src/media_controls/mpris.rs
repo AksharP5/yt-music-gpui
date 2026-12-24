@@ -143,7 +143,7 @@ pub(super) fn serve(
         if let Some((track_id, position)) = seeked
             && state.track_id == Some(track_id)
         {
-            emit_seeked(&connection, position)?;
+            connection.emit_signal(None::<&str>, PATH, PLAYER, "Seeked", &(position,))?;
         }
     }
     Ok(())
@@ -159,10 +159,6 @@ pub fn raise_running() -> Result<()> {
         &(),
     )?;
     Ok(())
-}
-
-fn emit_seeked(connection: &Connection, position: i64) -> zbus::Result<()> {
-    connection.emit_signal(None::<&str>, PATH, PLAYER, "Seeked", &(position,))
 }
 
 #[expect(
@@ -351,7 +347,6 @@ impl DesktopPlayer {
     fn metadata(&self) -> Properties {
         metadata_values(&self.published().state)
     }
-    // AppPlayer dispatches setters without zbus emitting the previous property value.
     #[zbus(property)]
     fn volume(&self) -> f64 {
         self.published().state.volume / 100.
@@ -447,7 +442,7 @@ impl DesktopPlayer {
 }
 
 // zbus automatically emits a property signal after each setter. These setters
-// only enqueue intent. Bypass that automatic emission so publish() remains the
+// only enqueue intent. Bypass that automatic emission so serve() remains the
 // single owner of confirmed, deduplicated signals, with truthful introspection.
 struct AppPlayer(DesktopPlayer);
 

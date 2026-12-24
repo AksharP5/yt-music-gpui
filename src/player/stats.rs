@@ -56,9 +56,6 @@ fn number(value: &Value) -> Option<f64> {
 /// and NTSC's reads "29.97".
 fn decimal(value: f64, places: usize) -> String {
     let text = format!("{value:.places$}");
-    if !text.contains('.') {
-        return text;
-    }
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 

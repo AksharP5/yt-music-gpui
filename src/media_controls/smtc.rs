@@ -48,10 +48,6 @@ struct Timeline {
 const TICKS_PER_MICROSECOND: i64 = 10;
 const TICKS_PER_SECOND: f64 = 10_000_000.;
 
-fn microseconds_to_ticks(microseconds: i64) -> i64 {
-    microseconds.max(0).saturating_mul(TICKS_PER_MICROSECOND)
-}
-
 fn capabilities(state: &State) -> Capabilities {
     let stop = state.playback != PlaybackStatus::Stopped || state.can_pause;
     let enabled = state.metadata.is_some()
@@ -94,8 +90,10 @@ fn effective_rate(state: &State) -> f64 {
 
 fn timeline(state: &State, position_us: i64) -> Option<Timeline> {
     let length_us = state.metadata.as_ref()?.length.filter(|&len| len > 0)?;
-    let end_ticks = microseconds_to_ticks(length_us);
-    let position_ticks = microseconds_to_ticks(position_us.clamp(0, length_us));
+    let end_ticks = length_us.saturating_mul(TICKS_PER_MICROSECOND);
+    let position_ticks = position_us
+        .clamp(0, length_us)
+        .saturating_mul(TICKS_PER_MICROSECOND);
     let max_seek_ticks = if state.can_seek { end_ticks } else { 0 };
     Some(Timeline {
         start_ticks: 0,
@@ -810,7 +808,7 @@ mod tests {
 
         let (mut controls, events, updates) = crate::media_controls::MediaControls::unserved();
         let waker = Arc::new(crate::os::Waker::new().unwrap());
-        controls.set_waker(waker.clone());
+        controls.wake.event = Some(waker.clone());
         let published = controls.published.clone();
         let worker = std::thread::spawn(move || serve(published, events, updates, waker));
 

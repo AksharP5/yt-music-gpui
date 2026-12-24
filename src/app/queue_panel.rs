@@ -776,7 +776,6 @@ impl Music {
         let stop = self.up_next_layout().autoplay_stop(index);
         let row_focus = self.queue_focus.handle(stop, cx);
         let context_track = track.clone();
-        let key_track = track.clone();
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         // The web keeps an autoplay song's duration on hover, with no menu button;
@@ -814,7 +813,7 @@ impl Music {
                 return;
             }
             cx.stop_propagation();
-            view.open_track_menu(key_track.clone(), None, window, cx);
+            view.open_track_menu(track.clone(), None, window, cx);
             if let Some(overlay) = &mut view.overlay {
                 // Under the row, as a menu button's menu opens under the button.
                 overlay.placement = Some(OverlayPlacement::Button(bounds.get()));

@@ -12,9 +12,8 @@ use std::sync::OnceLock;
 
 pub(crate) type SearchChips = OnceLock<Result<Vec<FilterChip>, RejectedSession>>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchFilter {
-    #[default]
     All,
     Songs,
     Videos,
@@ -86,9 +85,8 @@ impl SearchFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchScope {
-    #[default]
     Catalog,
     Library,
     Uploads,

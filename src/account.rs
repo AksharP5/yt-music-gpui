@@ -487,7 +487,7 @@ impl Worker {
 
 enum MutationOutcome {
     Ready(Effect),
-    WaitForPlaylist { id: String, created: bool },
+    WaitForPlaylist { id: String },
 }
 
 enum TelemetryCommand {
@@ -506,7 +506,6 @@ enum TelemetryCommand {
 struct PlaylistReadbackJob {
     session: Arc<Session>,
     id: String,
-    created: bool,
     mutation: Box<Mutation>,
 }
 
@@ -578,14 +577,13 @@ trait AccountBackend: Clone + Send + 'static {
         &self,
         expected: &Arc<Session>,
         id: &str,
-        created: bool,
         mutation: &Mutation,
         shared: &SharedSession,
         wake: &ReadbackWake,
     ) -> Result<Effect> {
         self.catalog()?
             .for_session(Some(expected.clone()))
-            .finish_playlist_readback(id, created, shared, mutation, wake)
+            .finish_playlist_readback(id, shared, mutation, wake)
     }
 
     fn report_playback(
@@ -755,7 +753,6 @@ impl ReadbackWorker {
                     let result = backend.finish_playlist_readback(
                         &job.session,
                         &job.id,
-                        job.created,
                         &job.mutation,
                         &session,
                         &worker_wake,
@@ -917,7 +914,7 @@ fn start_with_backend(
                                 result: Ok(effect),
                                 session_rejected: false,
                             },
-                            Ok(MutationOutcome::WaitForPlaylist { id, created }) => {
+                            Ok(MutationOutcome::WaitForPlaylist { id }) => {
                                 let worker = readback.get_or_insert_with(|| {
                                     ReadbackWorker::start(
                                         backend.clone(),
@@ -928,7 +925,6 @@ fn start_with_backend(
                                 let _ = worker.sender.send_blocking(PlaylistReadbackJob {
                                     session: expected,
                                     id,
-                                    created,
                                     mutation,
                                 });
                                 continue;
@@ -1138,12 +1134,10 @@ impl Catalog {
                 let id = created_playlist_id(&response)?;
                 Ok(MutationOutcome::WaitForPlaylist {
                     id: playlist_id(id).to_owned(),
-                    created: true,
                 })
             }
             Mutation::EditPlaylist { id, .. } => Ok(MutationOutcome::WaitForPlaylist {
                 id: playlist_id(id).to_owned(),
-                created: false,
             }),
             _ => Ok(MutationOutcome::Ready(mutation_effect(
                 mutation, &response,
@@ -1154,7 +1148,6 @@ impl Catalog {
     fn finish_playlist_readback(
         &self,
         id: &str,
-        created: bool,
         current: &SharedSession,
         mutation: &Mutation,
         wake: &ReadbackWake,
@@ -1164,7 +1157,7 @@ impl Catalog {
             .as_ref()
             .context("Connect your Google account first")?;
         let page = self.wait_for_playlist(id, current, expected, mutation, wake);
-        if created {
+        if matches!(mutation, Mutation::CreatePlaylist { .. }) {
             require_current_session(current, expected)?;
             Ok(Effect::CreatedPlaylist {
                 id: playlist_id(id).to_owned(),
@@ -1274,15 +1267,12 @@ impl Catalog {
                         json!({"channelIds":[subscription.channel_id]}),
                     )
                 } else {
-                    let canonical = collection.id.strip_prefix("VL").map(str::to_owned);
-                    let playlist = match canonical
-                        .as_ref()
-                        .or(collection.details.playlist_id.as_ref())
+                    let playlist = match collection
+                        .id
+                        .strip_prefix("VL")
+                        .or(collection.details.playlist_id.as_deref())
                     {
-                        Some(id) => id.clone(),
-                        None if collection.id.starts_with("VL") => {
-                            collection.id.trim_start_matches("VL").to_owned()
-                        }
+                        Some(id) => id.to_owned(),
                         None => {
                             let data = self.request("browse", json!({"browseId":collection.id}))?;
                             find(&data, "musicResponsiveHeaderRenderer")
@@ -3133,7 +3123,6 @@ mod tests {
                 match mutation {
                     Mutation::CreatePlaylist { .. } => Ok(MutationOutcome::WaitForPlaylist {
                         id: "PLcreated".into(),
-                        created: true,
                     }),
                     _ => Ok(MutationOutcome::Ready(Effect::Changed)),
                 }
@@ -3143,7 +3132,6 @@ mod tests {
                 &self,
                 expected: &Arc<Session>,
                 _id: &str,
-                _created: bool,
                 _mutation: &Mutation,
                 shared: &SharedSession,
                 wake: &ReadbackWake,

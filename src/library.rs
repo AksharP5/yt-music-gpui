@@ -791,17 +791,9 @@ impl LibraryWriter {
         });
     }
 
-    pub fn save_positions(&self, library: &Library) {
-        self.save_positions_with_durability(library, true);
-    }
-
-    /// Save periodic resume checkpoints without forcing an fsync on every tick.
-    /// Shutdown still syncs the file if no later durable write occurred.
-    pub fn save_checkpoint(&self, library: &Library) {
-        self.save_positions_with_durability(library, false);
-    }
-
-    fn save_positions_with_durability(&self, library: &Library, durable: bool) {
+    /// Periodic resume checkpoints are not `durable`, so they don't force an fsync on every
+    /// tick. Shutdown still syncs the file if no later durable write occurred.
+    pub fn save_positions(&self, library: &Library, durable: bool) {
         let positions = (library.positions.clone(), library.last_position.clone());
         self.enqueue(|request| {
             request.positions = Some(positions);
@@ -992,7 +984,7 @@ mod tests {
                 library
                     .positions
                     .set("guest", &episode, f64::from(seconds), 3600., false);
-                writer.save_positions(&library);
+                writer.save_positions(&library, true);
                 library.volume = f64::from(seconds % 100);
                 writer.save_preferences(&library);
             }
@@ -1094,7 +1086,7 @@ mod tests {
 
         // Periodic checkpoint writes without blocking on fsync.
         library.positions.set("guest", &episode, 120., 3600., false);
-        writer.save_checkpoint(&library);
+        writer.save_positions(&library, false);
         let (durable, index, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -1108,7 +1100,7 @@ mod tests {
             seconds: 125.,
             duration: Some(3600.),
         });
-        writer.save_positions(&library);
+        writer.save_positions(&library, true);
         library.queue.select(1);
         writer.save(&library);
         let (durable, index, last_position) = saved_rx
@@ -1126,7 +1118,7 @@ mod tests {
 
         // A pending non-durable checkpoint flushed by shutdown upgrades to durable.
         library.positions.set("guest", &episode, 130., 3600., false);
-        writer.save_checkpoint(&library);
+        writer.save_positions(&library, false);
         drop(writer);
         let (durable, _, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -1213,7 +1205,7 @@ mod tests {
                     seconds: f64::from(n),
                     duration: None,
                 });
-                writer.save_positions(&library);
+                writer.save_positions(&library, true);
             }
             drop(writer);
             assert!(errors.is_empty());
@@ -1256,7 +1248,7 @@ mod tests {
             library
                 .positions
                 .set("guest", &episode, f64::from(seconds), 3600., false);
-            writer.save_positions(&library);
+            writer.save_positions(&library, true);
         }
         let checkpoint = start.elapsed().as_secs_f64() * 1000. / 20.;
         drop(writer);
@@ -1356,7 +1348,7 @@ mod tests {
             seconds: 7.,
             duration: None,
         });
-        writer.save_positions(&library);
+        writer.save_positions(&library, true);
         library.volume = 17.;
         library.last_position = None;
         library

@@ -1279,7 +1279,11 @@ impl Music {
                             Effect::CommentPosted(_) => {}
                             Effect::AlreadyAdded => {
                                 if let Mutation::AddToPlaylist { id, tracks, .. } = mutation {
-                                    self.show_duplicate_toast(id, tracks, cx);
+                                    self.show_action_toast(
+                                        already_added_text(tracks.len()),
+                                        ToastAction::AddDuplicate { id, tracks },
+                                        cx,
+                                    );
                                 }
                             }
                             Effect::PlaylistAdded { additions, toast } => {

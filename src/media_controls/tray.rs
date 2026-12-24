@@ -98,15 +98,15 @@ async fn serve(
     let rule = format!(
         "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{WATCHER}'"
     );
-    let _ = call(
-        &bus,
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "AddMatch",
-        &rule,
-    )
-    .await;
+    let _ = bus
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "AddMatch",
+            &(rule.as_str(),),
+        )
+        .await;
     register(&bus, &name).await;
     let mut state = MenuState {
         controls,
@@ -169,29 +169,17 @@ async fn serve(
     }
 }
 
-async fn call(
-    bus: &zbus::Connection,
-    destination: Option<&str>,
-    path: &str,
-    interface: &str,
-    member: &str,
-    argument: &str,
-) -> zbus::Result<Message> {
-    bus.call_method(destination, path, Some(interface), member, &(argument,))
-        .await
-}
-
 async fn register(bus: &zbus::Connection, name: &WellKnownName<'_>) {
     // Fails when the desktop has no tray host, which leaves nothing to show.
-    let _ = call(
-        bus,
-        Some(WATCHER),
-        "/StatusNotifierWatcher",
-        WATCHER,
-        "RegisterStatusNotifierItem",
-        name,
-    )
-    .await;
+    let _ = bus
+        .call_method(
+            Some(WATCHER),
+            "/StatusNotifierWatcher",
+            Some(WATCHER),
+            "RegisterStatusNotifierItem",
+            &(name.as_str(),),
+        )
+        .await;
 }
 
 async fn answer(

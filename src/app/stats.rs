@@ -123,7 +123,6 @@ impl Render for StatsView {
             music.active_id,
             self.stats.as_ref(),
         );
-        let close = self.music.clone();
         div()
             .absolute()
             .left(origin.x + px(INSET))
@@ -169,8 +168,8 @@ impl Render for StatsView {
                             .right(px(6.))
                             .cursor_pointer()
                             .child("[X]")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                let _ = close.update(cx, |music, cx| music.toggle_stats(cx));
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                let _ = view.music.update(cx, |music, cx| music.toggle_stats(cx));
                             })),
                     ),
             )

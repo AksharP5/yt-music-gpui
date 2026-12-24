@@ -512,35 +512,32 @@ impl Worker {
         })
     }
 
-    #[expect(clippy::expect_used, reason = "the app cannot run without this worker")]
     fn spawn(
         mut load: impl FnMut(&mut Request) -> Result<QueuePage> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Event>) {
         let (events, completed) = async_channel::bounded(1);
         let requests = LatestWorker::new();
-        requests
-            .try_spawn_to("queue-source", events, move || {
-                move |id, (continuation, session)| {
-                    let mut request = Request {
-                        id,
-                        prefix_tokens: HashSet::new(),
-                        continuation,
-                        session,
-                    };
-                    let result = load(&mut request);
-                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    Event {
-                        id: request.id,
-                        prefix_tokens: request.prefix_tokens,
-                        retryable: !session_rejected
-                            && result.as_ref().is_err_and(transient_read_failure),
-                        result: result.map_err(|error| format!("{error:#}")),
-                        session_rejected,
-                        session: request.session,
-                    }
+        requests.register("queue-source", events, move || {
+            move |id, (continuation, session)| {
+                let mut request = Request {
+                    id,
+                    prefix_tokens: HashSet::new(),
+                    continuation,
+                    session,
+                };
+                let result = load(&mut request);
+                let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
+                Event {
+                    id: request.id,
+                    prefix_tokens: request.prefix_tokens,
+                    retryable: !session_rejected
+                        && result.as_ref().is_err_and(transient_read_failure),
+                    result: result.map_err(|error| format!("{error:#}")),
+                    session_rejected,
+                    session: request.session,
                 }
-            })
-            .expect("start queue source worker");
+            }
+        });
         (
             Self {
                 requests,

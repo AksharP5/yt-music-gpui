@@ -743,8 +743,6 @@ impl PlaybackState {
         self.stop_on_failure = false;
         if self.current != desired {
             self.loaded = false;
-            self.metadata_requested = false;
-            self.captions_added = false;
         }
     }
 
@@ -887,8 +885,6 @@ impl PlaybackState {
             self.current = None;
         }
         self.loaded = false;
-        self.metadata_requested = false;
-        self.captions_added = false;
         self.stop_on_failure = false;
         self.reset_telemetry();
     }
@@ -1050,8 +1046,6 @@ impl PlaybackState {
             Some("start-file") => {
                 self.file_active = true;
                 self.loaded = false;
-                self.metadata_requested = false;
-                self.captions_added = false;
                 self.seekable = false;
                 self.position = None;
                 self.duration = None;
@@ -1153,14 +1147,10 @@ impl PlaybackState {
                     }
                     self.current = None;
                     self.loaded = false;
-                    self.metadata_requested = false;
-                    self.captions_added = false;
                     self.reset_telemetry();
                 } else if ended_current {
                     self.current = None;
                     self.loaded = false;
-                    self.metadata_requested = false;
-                    self.captions_added = false;
                     self.reset_telemetry();
                 }
             }
@@ -1173,9 +1163,7 @@ impl PlaybackState {
         if !self.loaded {
             return None;
         }
-        let position = self
-            .position
-            .unwrap_or_else(|| super::normalize_start(self.start));
+        let position = self.position.unwrap_or(self.start);
         // EOF can arrive before the latest seek's reply. Once mpv rejects it,
         // that request is gone and can no longer make an early EOF look normal.
         let seek_target = self
