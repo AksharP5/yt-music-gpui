@@ -287,4 +287,7 @@ jobs:
 
   release-test:
     if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/release-build.yml
