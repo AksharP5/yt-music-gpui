@@ -148,7 +148,7 @@ pub(super) fn playlist_sort(data: &Value, playlist_shelf: Option<&Value>) -> Vec
             (!label.is_empty()).then(|| SortChoice {
                 label: label.to_owned(),
                 selected: item["selected"].as_bool().unwrap_or(false),
-                reload: Continuation::new(token),
+                reload: Some(Continuation::new(token)),
             })
         })
         .collect()

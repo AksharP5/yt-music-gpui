@@ -354,7 +354,10 @@ fn podcast_reload_keeps_sort_and_can_clear_an_empty_filter() {
         Some("No episodes match the filters you applied.")
     );
     assert!(podcast.chips[0].selected);
-    assert_eq!(podcast.chips[0].reload.token(), "clear-filter");
+    assert_eq!(
+        podcast.chips[0].reload.as_ref().unwrap().token(),
+        "clear-filter"
+    );
 }
 
 #[test]

@@ -581,7 +581,7 @@ fn library_chips_and_sort_follow_the_service_and_stay_with_the_account() {
             (
                 choice.label.as_str(),
                 choice.selected,
-                choice.reload.token(),
+                choice.reload.as_ref().unwrap().token(),
             )
         })
         .collect();
@@ -593,16 +593,12 @@ fn library_chips_and_sort_follow_the_service_and_stay_with_the_account() {
         ]
     );
     // A sorted reload is a continuation of this account's page, never a guest's.
-    let reload = &filters.sort[0].reload;
-    assert!(
-        catalog
-            .page_request("browse", json!({}), Some(reload))
-            .is_ok()
-    );
+    let reload = filters.sort[0].reload.as_ref();
+    assert!(catalog.page_request("browse", json!({}), reload).is_ok());
     assert!(
         Catalog::new()
             .unwrap()
-            .page_request("browse", json!({}), Some(reload))
+            .page_request("browse", json!({}), reload)
             .is_err()
     );
 
@@ -679,13 +675,19 @@ fn discography_reload_chips_parse_and_bind_visitor() {
     assert_eq!(filters.reload_chips.len(), 2);
     assert_eq!(filters.reload_chips[0].label, "Albums");
     assert!(filters.reload_chips[0].selected);
-    assert_eq!(filters.reload_chips[0].reload.token(), "all-token");
+    assert_eq!(
+        filters.reload_chips[0].reload.as_ref().unwrap().token(),
+        "all-token"
+    );
     assert_eq!(filters.reload_chips[1].label, "Singles & EPs");
     assert!(!filters.reload_chips[1].selected);
-    assert_eq!(filters.reload_chips[1].reload.token(), "singles-token");
+    assert_eq!(
+        filters.reload_chips[1].reload.as_ref().unwrap().token(),
+        "singles-token"
+    );
     assert!(
         catalog
-            .page_request("browse", json!({}), Some(&filters.reload_chips[1].reload))
+            .page_request("browse", json!({}), filters.reload_chips[1].reload.as_ref())
             .is_ok()
     );
 }

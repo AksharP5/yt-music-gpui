@@ -10,7 +10,8 @@ use crate::{
     catalog::{
         BrowseChoice, BrowseLink, CardControls, ChartRank, Collection, CollectionDetails,
         CreditRun, DescriptionSection, HeaderArtist, Item, LibraryFilters, Page, PageHeader,
-        PlaylistTarget, Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, Track, WatchTarget,
+        PlaylistTarget, PodcastFilters, Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail,
+        SortChoice, Track, WatchTarget,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 const SCHEMA_VERSION: u32 = 3;
 const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 /// Visited browse pages beyond these limits are evicted, least recently used first.
-const MAX_BROWSE_ENTRIES: usize = 32;
+const MAX_BROWSE_ENTRIES: usize = 200;
 const MAX_BROWSE_BYTES: u64 = 16 * 1024 * 1024;
 const BROWSE_PREFIX: &str = "browse-";
 const JSON_SUFFIX: &str = ".json";
@@ -263,6 +264,8 @@ struct CachedPageData(
     Vec<BrowseChoice>,
     Option<usize>,
     Option<CachedLibraryFilters>,
+    #[serde(default)] CachedChoices,
+    #[serde(default)] Option<(CachedChoices, Option<String>)>,
 );
 
 impl CachedPageData {
@@ -286,6 +289,13 @@ impl CachedPageData {
             page.library
                 .as_ref()
                 .map(CachedLibraryFilters::from_filters),
+            CachedChoices::from_choices(&page.playlist_sort),
+            page.podcast.as_ref().map(|podcast| {
+                (
+                    CachedChoices::from_choices(&podcast.chips),
+                    podcast.empty.clone(),
+                )
+            }),
         )
     }
 
@@ -311,8 +321,12 @@ impl CachedPageData {
             results_notice: None,
             search_empty: None,
             library: self.11.map(CachedLibraryFilters::into_filters),
-            playlist_sort: Vec::new(),
-            podcast: None,
+            playlist_sort: self.12.into_choices(),
+            podcast: self.13.map(|(chips, empty)| PodcastFilters {
+                chips: chips.into_choices(),
+                empty,
+                reload: None,
+            }),
         }
     }
 }
@@ -393,16 +407,31 @@ impl CachedPageHeader {
     }
 }
 
-/// Whether a browse page shows the same controls after a disk round trip. Sort menus and
-/// filter chips reload through session-bound continuations, which are never persisted,
-/// so a page that shows them would grow a row once it revalidates.
-pub(crate) fn keeps_controls(page: &Page) -> bool {
-    page.podcast.is_none()
-        && (page.editable || page.playlist_sort.is_empty())
-        && page
-            .library
-            .as_ref()
-            .is_none_or(|library| library.sort.is_empty() && library.reload_chips.is_empty())
+/// Sort and filter controls by label and selection. Their reload tokens are bound to a
+/// session, so they come back with the page's refresh.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct CachedChoices(Vec<(String, bool)>);
+
+impl CachedChoices {
+    fn from_choices(choices: &[SortChoice]) -> Self {
+        Self(
+            choices
+                .iter()
+                .map(|choice| (choice.label.clone(), choice.selected))
+                .collect(),
+        )
+    }
+
+    fn into_choices(self) -> Vec<SortChoice> {
+        self.0
+            .into_iter()
+            .map(|(label, selected)| SortChoice {
+                label,
+                selected,
+                reload: None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -410,6 +439,8 @@ struct CachedLibraryFilters(
     Option<BrowseLink>,
     Vec<BrowseChoice>,
     Option<(String, String)>,
+    #[serde(default)] CachedChoices,
+    #[serde(default)] CachedChoices,
 );
 
 impl CachedLibraryFilters {
@@ -418,6 +449,8 @@ impl CachedLibraryFilters {
             filters.clear.clone(),
             filters.chips.clone(),
             filters.empty.clone(),
+            CachedChoices::from_choices(&filters.reload_chips),
+            CachedChoices::from_choices(&filters.sort),
         )
     }
 
@@ -425,8 +458,8 @@ impl CachedLibraryFilters {
         LibraryFilters {
             clear: self.0,
             chips: self.1,
-            reload_chips: Vec::new(),
-            sort: Vec::new(),
+            reload_chips: self.3.into_choices(),
+            sort: self.4.into_choices(),
             reload: None,
             empty: self.2,
         }
@@ -2678,7 +2711,8 @@ mod tests {
         // the app rewrites every page it opens once the page revalidates.
         let reloaded = PageCache::open_in(pages_dir.clone());
         reloaded.flush();
-        reloaded.save_page(scope.clone(), key(100), &playlist_page("Newer"), None);
+        let newer = key(MAX_BROWSE_ENTRIES + 1);
+        reloaded.save_page(scope.clone(), newer, &playlist_page("Newer"), None);
         reloaded.flush();
         assert!(!reloaded.has_entry(&scope, key(0)));
         assert!(!pages_dir.join(&*key(0).filename()).exists());
@@ -2712,36 +2746,59 @@ mod tests {
     }
 
     #[test]
-    fn pages_whose_reload_controls_cannot_be_saved_are_not_cacheable() {
-        let reload =
-            crate::catalog::Continuation::from_response("sort", &Value::Null, None).unwrap();
-        let sort = vec![crate::catalog::SortChoice {
-            label: "Title".into(),
-            selected: false,
-            reload,
-        }];
+    fn saved_pages_keep_their_sort_and_filter_controls_without_their_tokens() {
+        let choices = |labels: [&str; 2]| {
+            labels.map(|label| SortChoice {
+                label: label.into(),
+                selected: label == labels[0],
+                reload: crate::catalog::Continuation::from_response(
+                    "secret-reload-token",
+                    &Value::Null,
+                    None,
+                )
+                .ok(),
+            })
+        };
         let mut page = playlist_page("Public playlist");
-        assert!(keeps_controls(&page));
-        page.playlist_sort = sort.clone();
-        assert!(
-            !keeps_controls(&page),
-            "a public playlist shows its Sort button"
-        );
-        page.editable = true;
-        assert!(keeps_controls(&page), "an owned playlist leaves Sort out");
-        let mut discography = playlist_page("Albums");
-        discography.library = Some(LibraryFilters {
-            reload_chips: sort,
+        page.playlist_sort = choices(["Default ordering", "Title"]).into();
+        page.library = Some(LibraryFilters {
+            sort: choices(["Recently saved", "A to Z"]).into(),
+            reload_chips: choices(["Albums", "Singles & EPs"]).into(),
             ..Default::default()
         });
-        assert!(!keeps_controls(&discography));
-        let mut show = playlist_page("Show");
-        show.podcast = Some(crate::catalog::PodcastFilters {
-            chips: Vec::new(),
-            empty: None,
+        page.podcast = Some(PodcastFilters {
+            chips: choices(["Unplayed", "Downloaded"]).into(),
+            empty: Some("No episodes".into()),
             reload: None,
         });
-        assert!(!keeps_controls(&show));
+        let raw = serde_json::to_string(&CachedPageData::from_page(&page, None)).unwrap();
+        assert!(!raw.contains("secret-reload-token"));
+
+        // Versions before these controls were saved wrote shorter entries, which still open.
+        let mut older: Value = serde_json::from_str(&raw).unwrap();
+        older.as_array_mut().unwrap().truncate(12);
+        older[11].as_array_mut().unwrap().truncate(3);
+        let older: CachedPageData = serde_json::from_value(older).unwrap();
+        assert_eq!(older.into_page().title, "Public playlist");
+
+        let saved: CachedPageData = serde_json::from_str(&raw).unwrap();
+        let restored = saved.into_page();
+        let library = restored.library.unwrap();
+        let podcast = restored.podcast.unwrap();
+        assert_eq!(podcast.empty.as_deref(), Some("No episodes"));
+        for (controls, labels) in [
+            (restored.playlist_sort, ["Default ordering", "Title"]),
+            (library.sort, ["Recently saved", "A to Z"]),
+            (library.reload_chips, ["Albums", "Singles & EPs"]),
+            (podcast.chips, ["Unplayed", "Downloaded"]),
+        ] {
+            assert!(controls.iter().all(|choice| choice.reload.is_none()));
+            let controls: Vec<_> = controls
+                .iter()
+                .map(|choice| (choice.label.as_str(), choice.selected))
+                .collect();
+            assert_eq!(controls, [(labels[0], true), (labels[1], false)]);
+        }
     }
 
     #[test]

@@ -1070,8 +1070,9 @@ pub struct PodcastFilters {
 pub struct SortChoice {
     pub label: String,
     pub selected: bool,
-    /// Reloads the same page in this order.
-    pub reload: Continuation,
+    /// Reloads the same page in this order. A page opened from disk has none until its
+    /// refresh arrives.
+    pub reload: Option<Continuation>,
 }
 
 impl Page {
@@ -1100,6 +1101,12 @@ impl Page {
         expected: &Arc<Session>,
         next: &Arc<Session>,
     ) {
+        let renews = |choice: &mut SortChoice| {
+            choice
+                .reload
+                .as_mut()
+                .is_none_or(|reload| reload.renew_session(expected, next).is_ok())
+        };
         Continuation::renew_optional(&mut self.continuation, expected, next);
         if let Some(header) = &mut self.header {
             Continuation::renew_optional(&mut header.suggestions, expected, next);
@@ -1114,20 +1121,13 @@ impl Page {
         }
         if let Some(library) = &mut self.library {
             Continuation::renew_optional(&mut library.reload, expected, next);
-            library
-                .reload_chips
-                .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
-            library
-                .sort
-                .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+            library.reload_chips.retain_mut(renews);
+            library.sort.retain_mut(renews);
         }
-        self.playlist_sort
-            .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+        self.playlist_sort.retain_mut(renews);
         if let Some(podcast) = &mut self.podcast {
             Continuation::renew_optional(&mut podcast.reload, expected, next);
-            podcast
-                .chips
-                .retain_mut(|choice| choice.reload.renew_session(expected, next).is_ok());
+            podcast.chips.retain_mut(renews);
         }
     }
 
@@ -1182,7 +1182,7 @@ mod tests {
         let chip = |label: &str, token: &str, session: Option<Arc<Session>>| SortChoice {
             label: label.into(),
             selected: false,
-            reload: Continuation::from_response(token, &json!({}), session).unwrap(),
+            reload: Some(Continuation::from_response(token, &json!({}), session).unwrap()),
         };
 
         let mut page = Page {
@@ -1217,8 +1217,22 @@ mod tests {
         let chips = &library.reload_chips;
         assert_eq!(chips.len(), 1);
         assert_eq!(chips[0].label, "Albums");
-        assert!(chips[0].reload.require_session(Some(&next)).is_ok());
-        assert!(chips[0].reload.require_session(Some(&expected)).is_err());
+        assert!(
+            chips[0]
+                .reload
+                .as_ref()
+                .unwrap()
+                .require_session(Some(&next))
+                .is_ok()
+        );
+        assert!(
+            chips[0]
+                .reload
+                .as_ref()
+                .unwrap()
+                .require_session(Some(&expected))
+                .is_err()
+        );
         let reload = library.reload.as_ref().unwrap();
         assert_eq!(reload.token(), "applied-chip");
         assert!(reload.require_session(Some(&next)).is_ok());

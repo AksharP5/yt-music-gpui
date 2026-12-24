@@ -1985,7 +1985,7 @@ fn song_visit_page(view: &Music, title: &str, rows: Vec<usize>, tail: &str, sort
         sort: vec![SortChoice {
             label: ALPHABETICAL.into(),
             selected: sorted,
-            reload: super::session_cursor(view, SORT_CURSOR),
+            reload: Some(super::session_cursor(view, SORT_CURSOR)),
         }],
         ..Default::default()
     });
@@ -2452,7 +2452,7 @@ fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()>
                             &serde_json::Value::Null,
                             Some(session.clone()),
                         )
-                        .unwrap(),
+                        .ok(),
                     })
                     .collect(),
                 ..Default::default()
@@ -2468,7 +2468,10 @@ fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()>
         );
         view.navigate(songs.clone(), cx);
         reply(view, default.clone(), cx);
-        let sort = view.page.library.as_ref().unwrap().sort[1].reload.clone();
+        let sort = view.page.library.as_ref().unwrap().sort[1]
+            .reload
+            .clone()
+            .unwrap();
         view.request(Query::Reload(sort), cx);
         reply(view, sorted.clone(), cx);
         view.request(

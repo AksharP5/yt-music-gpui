@@ -4972,8 +4972,7 @@ fn show_all_top_songs_keeps_sort_and_selectable_rows() -> Result<()> {
         page.playlist_sort.push(SortChoice {
             label: "Title".into(),
             selected: false,
-            reload: Continuation::from_response("sort-title", &serde_json::Value::Null, None)
-                .unwrap(),
+            reload: Continuation::from_response("sort-title", &serde_json::Value::Null, None).ok(),
         });
         resize_for_render(&mut ui, (1280., 800.), |music, _, _| {
             set_responsive_page(
@@ -5053,7 +5052,7 @@ fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Resul
             page.playlist_sort = ["Default", "Newest"].into_iter().map(|label| SortChoice {
                 label: label.into(),
                 selected: label == "Default",
-                reload: Continuation::from_response(label, &Value::Null, None).unwrap(),
+                reload: Continuation::from_response(label, &Value::Null, None).ok(),
             }).collect();
             super::navigation::reply(music, page, cx);
         });

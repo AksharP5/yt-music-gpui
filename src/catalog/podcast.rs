@@ -272,7 +272,7 @@ pub(super) fn associate_show(page: &mut Page, show_id: &str, title: &str) {
     for continuation in page
         .continuation
         .iter_mut()
-        .chain(reloads.map(|choice| &mut choice.reload))
+        .chain(reloads.filter_map(|choice| choice.reload.as_mut()))
     {
         continuation.show = Some((show_id.to_owned(), title.to_owned()));
     }
@@ -307,7 +307,7 @@ pub(super) fn podcast_controls(data: &Value) -> Option<(Vec<SortChoice>, Podcast
             (!label.is_empty()).then_some(SortChoice {
                 selected: label == sort,
                 label,
-                reload: reload(&item["navigationEndpoint"])?,
+                reload: Some(reload(&item["navigationEndpoint"])?),
             })
         })
         .collect::<Vec<_>>();
@@ -326,7 +326,7 @@ pub(super) fn podcast_controls(data: &Value) -> Option<(Vec<SortChoice>, Podcast
             (!label.is_empty()).then_some(SortChoice {
                 label,
                 selected,
-                reload: reload(&chip[command])?,
+                reload: Some(reload(&chip[command])?),
             })
         })
         .collect();

@@ -282,7 +282,7 @@ impl Catalog {
         let mut tokens = page
             .continuation
             .iter_mut()
-            .chain(sorts.map(|sort| &mut sort.reload))
+            .chain(sorts.filter_map(|sort| sort.reload.as_mut()))
             .peekable();
         if tokens.peek().is_some() {
             let visitor = page_visitor(response, previous)?;
