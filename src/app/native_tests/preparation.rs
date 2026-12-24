@@ -328,6 +328,30 @@ fi
     drop(forward_events);
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic playback only"]
+fn a_repeated_song_keeps_its_details_on_screen_while_they_refresh() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, _commands) = crate::player::record_mpv_commands();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            assert!(view.account.is_some());
+            view.player = Some(player);
+            let songs = watch(&["aaaaaaaaaaa", "bbbbbbbbbbb"], None, None);
+            view.library.queue.replace(songs.queue.clone(), 0);
+            view.now_playing = Some(songs);
+            view.play_current(cx);
+            assert!(view.current_watch().is_some());
+            assert!(view.watch_pending.is_some());
+
+            view.library.queue.select(1);
+            view.play_current(cx);
+            assert!(view.now_playing.is_none());
+        });
+    })
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated X11 window and private D-Bus; synthetic playback only"]
