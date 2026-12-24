@@ -622,7 +622,7 @@ impl Music {
                     Request::Quit => cx.update(|cx| cx.quit()),
                     Request::Lost => {
                         let _ = music.update(cx, |music, cx| {
-                            if music.window_handle.is_none() {
+                            if music.window_handle.is_none() && music.mini_player.is_none() {
                                 cx.quit();
                             }
                             music.notification_icon = None;
