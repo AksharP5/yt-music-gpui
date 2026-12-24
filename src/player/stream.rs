@@ -5,6 +5,7 @@ use crate::os::{AsWaitable, Waitable, Waker};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -222,6 +223,39 @@ impl ResolvedStream {
     pub(super) fn opens_at(&self) -> Option<Instant> {
         let wait = self.available?.duration_since(SystemTime::now()).ok()?;
         (!wait.is_zero()).then(|| Instant::now() + wait)
+    }
+}
+
+/// The streams of the last songs played or prepared, newest last, so Previous and switching
+/// between song and video don't look them up again.
+#[derive(Default)]
+pub(super) struct RecentStreams(VecDeque<ResolvedStream>);
+
+impl RecentStreams {
+    const KEPT: usize = 10;
+    /// Links last about six hours. With less than this left, a long mix could outlive them.
+    const TIME_LEFT: Duration = Duration::from_secs(2 * 60 * 60);
+
+    pub(super) fn keep(&mut self, stream: ResolvedStream) {
+        self.forget(&stream.key);
+        if self.0.len() == Self::KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back(stream);
+    }
+
+    pub(super) fn forget(&mut self, key: &StreamKey) {
+        self.0.retain(|stream| stream.key != *key);
+    }
+
+    pub(super) fn take(&mut self, key: &StreamKey) -> Option<ResolvedStream> {
+        let index = self.0.iter().position(|stream| stream.key == *key)?;
+        let stream = self.0.remove(index)?;
+        (SystemTime::now() + Self::TIME_LEFT < stream.expires).then_some(stream)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
     }
 }
 

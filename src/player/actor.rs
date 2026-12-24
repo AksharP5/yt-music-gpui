@@ -2,8 +2,8 @@ use super::mpv::{MpvConnection, MpvCore, PlaybackState, load_command};
 use super::native;
 use super::stats::PlaybackStats;
 use super::stream::{
-    AgeRestricted, BotCheck, ConnectionFailed, NativeResolver, PreparedTarget, ResolvedStream,
-    ResolverLane, StreamKey, StreamResolver, stream_refresh_time,
+    AgeRestricted, BotCheck, ConnectionFailed, NativeResolver, PreparedTarget, RecentStreams,
+    ResolvedStream, ResolverLane, StreamKey, StreamResolver, stream_refresh_time,
 };
 use super::ytdlp::{
     ExtractorCredentials, account_credentials, account_playback_supported, write_account_extractor,
@@ -290,6 +290,7 @@ pub(super) fn run(
         video: None,
         paused_stream: None,
         current_stream: None,
+        recent: RecentStreams::default(),
         stats: None,
         next: NextTrack::None,
         pending_play: None,
@@ -409,6 +410,8 @@ struct Actor<'a> {
     paused_stream: Option<(u64, Option<SystemTime>)>,
     // Retained stream for the active/loading track so seeks during loading reuse it.
     current_stream: Option<ResolvedStream>,
+    // For going back to a song without looking it up again.
+    recent: RecentStreams,
     // Only while Stats for nerds is open.
     stats: Option<StatsPoll>,
     next: NextTrack,
@@ -431,6 +434,8 @@ impl Actor<'_> {
     fn clear_failed_playback(&mut self) {
         self.next = NextTrack::None;
         self.current_stream = None;
+        // What failed one link, such as a new network address, can fail them all.
+        self.recent.clear();
     }
 
     fn stop_after_failure(&mut self) -> Result<()> {
@@ -452,14 +457,23 @@ impl Actor<'_> {
             self.video_quality = target.key.video;
         }
         let previous = std::mem::replace(&mut self.next, NextTrack::None);
-        let reusable = target.as_ref().and_then(|target| match previous {
-            NextTrack::Resolved { stream, .. } | NextTrack::Appended { stream, .. }
-                if stream.matches(&target.key) =>
-            {
-                Some(stream)
+        let reusable = match (&target, previous) {
+            (
+                Some(target),
+                NextTrack::Resolved { stream, .. } | NextTrack::Appended { stream, .. },
+            ) if stream.matches(&target.key) => Some(stream),
+            (target, previous) => {
+                self.keep_prepared(previous);
+                let signed_in = self.credentials.is_some();
+                // The lookup for a song coming up can find better formats than a click's.
+                target
+                    .as_ref()
+                    .filter(|target| {
+                        target.key.lane(true, signed_in) == target.key.lane(false, signed_in)
+                    })
+                    .and_then(|target| self.recent.take(&target.key))
             }
-            _ => None,
-        });
+        };
         self.next = match (target, reusable) {
             (Some(mut target), Some(stream)) => {
                 target.lane = target.key.lane(true, self.credentials.is_some());
@@ -487,6 +501,12 @@ impl Actor<'_> {
         Ok(())
     }
 
+    fn keep_prepared(&mut self, next: NextTrack) {
+        if let NextTrack::Resolved { stream, .. } | NextTrack::Appended { stream, .. } = next {
+            self.recent.keep(stream);
+        }
+    }
+
     fn play(
         &mut self,
         track_id: u64,
@@ -500,7 +520,6 @@ impl Actor<'_> {
         };
         self.quality = options.quality;
         self.video_quality = options.video;
-        let state = &mut self.state;
         let key = StreamKey {
             url: url.clone(),
             quality: options.quality,
@@ -543,10 +562,14 @@ impl Actor<'_> {
                 self.next = NextTrack::Resolved { target, stream };
                 (None, false)
             }
-            _ => (None, false),
+            next => {
+                self.keep_prepared(next);
+                (None, false)
+            }
         };
         // mpv moves to an appended entry only from a file it is playing.
         // An idle player, as at startup, loads the prepared stream instead.
+        let state = &mut self.state;
         let prefetched = was_appended
             && resolved.as_ref().is_some_and(|(target, _)| {
                 target.track_id == track_id && (options.start - target.start).abs() < 0.01
@@ -560,6 +583,9 @@ impl Actor<'_> {
         state.set_desired(Some(track_id));
         state.discard_upcoming();
         if prefetched {
+            if let Some(stream) = current_stream {
+                self.recent.keep(stream);
+            }
             if let Some((_, stream)) = resolved {
                 self.current_stream = Some(stream);
             }
@@ -611,15 +637,19 @@ impl Actor<'_> {
         // Reuse an already-resolved stream: from next preparation (e.g. append
         // ack still queued on Next), or from the current/pending play (e.g. seek
         // during Playback::Loading).
-        let reusable = resolved.map(|(_, stream)| stream).or_else(|| {
-            (!options.full_lookup)
-                .then(|| {
-                    pending_stream
-                        .or(current_stream)
-                        .filter(|stream| stream.plays_again(&key))
-                })
-                .flatten()
-        });
+        let mut reusable = resolved.map(|(_, stream)| stream);
+        for stream in [pending_stream, current_stream].into_iter().flatten() {
+            if reusable.is_none() && !options.full_lookup && stream.plays_again(&key) {
+                reusable = Some(stream);
+            } else {
+                self.recent.keep(stream);
+            }
+        }
+        if options.full_lookup {
+            self.recent.forget(&key);
+        } else if reusable.is_none() {
+            reusable = self.recent.take(&key);
+        }
         // Skip ["stop"] when loadfile replace will run immediately so mpv does not
         // tear down and reopen the audio output between tracks.
         if !reusable
@@ -660,6 +690,7 @@ impl Actor<'_> {
         self.resolver.stop();
         self.pending_play = None;
         self.current_stream = None;
+        self.recent.clear();
         self.next = NextTrack::None;
         self.state.discard_upcoming();
         let ytdlp = self.ytdlp;
@@ -754,8 +785,11 @@ impl Actor<'_> {
     fn stop(&mut self) -> Result<()> {
         self.resolver.cancel();
         self.pending_play = None;
-        self.current_stream = None;
-        self.next = NextTrack::None;
+        if let Some(stream) = self.current_stream.take() {
+            self.recent.keep(stream);
+        }
+        let next = std::mem::replace(&mut self.next, NextTrack::None);
+        self.keep_prepared(next);
         self.state.discard_upcoming();
         self.state.invalidate_seeks();
         self.state.set_desired(None);
@@ -1700,6 +1734,7 @@ pub(super) mod tests {
             video: None,
             paused_stream: None,
             current_stream: None,
+            recent: RecentStreams::default(),
             stats: None,
             next: NextTrack::None,
             pending_play: None,
@@ -2312,5 +2347,92 @@ pub(super) mod tests {
         assert_eq!(loads.len(), 1);
         assert_ne!(loads[0]["command"]["url"], expiring);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn previous_and_the_song_after_it_play_without_another_lookup() {
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        let (events, received) = async_channel::unbounded();
+        // Without a native lookup or an extractor, any lookup fails.
+        let resolver = StreamResolver::new(Path::new("unused"), None, None);
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+        let song = |id: &str| StreamKey {
+            url: format!("https://music.youtube.com/watch?v={id}"),
+            quality: AudioQuality::Normal,
+            video: None,
+        };
+        let link = |id: &str| format!("https://rr1.googlevideo.com/{id}");
+        let stream = |id: &str, hours: u64| ResolvedStream {
+            key: song(id),
+            url: link(id),
+            gain_db: 0.,
+            expires: SystemTime::now() + Duration::from_secs(hours * 60 * 60),
+            available: None,
+            captions: None,
+        };
+        let target = |id: &str, track_id| PreparedTarget {
+            lane: ResolverLane::Fast,
+            key: song(id),
+            track_id,
+            start: 0.,
+            preparing: true,
+        };
+        let loaded = |mpv: &mut IpcStream| -> Vec<String> {
+            drain_socket_commands(mpv)
+                .iter()
+                .filter(|message| message["command"]["name"] == "loadfile")
+                .map(|message| message["command"]["url"].as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        // The first song plays while mpv holds the second, then Next moves on to it.
+        actor.current_stream = Some(stream("firstsong00", 5));
+        actor.state.file_active = true;
+        actor.state.current = Some(1);
+        actor.state.desired = Some(1);
+        actor.next = NextTrack::Resolved {
+            target: target("secondsong0", 2),
+            stream: stream("secondsong0", 5),
+        };
+        actor.append_prepared().unwrap();
+        actor.state.message(
+            json!({"request_id": "prepare:2", "error": "success", "data": {"playlist_entry_id": 11}}),
+            &events,
+        );
+        let play = |actor: &mut Actor, track_id, id: &str| {
+            actor
+                .play(track_id, song(id).url, id.into(), PlayOptions::default())
+                .unwrap()
+        };
+        play(&mut actor, 2, "secondsong0");
+        loaded(&mut mpv);
+
+        play(&mut actor, 3, "firstsong00");
+        assert_eq!(loaded(&mut mpv), [link("firstsong00")]);
+        actor.prepare(Some(target("secondsong0", 4))).unwrap();
+        assert!(actor.next.matches_resolved(4, &song("secondsong0")));
+
+        // Stop keeps them too, but a link that could run out mid-song is looked up again.
+        actor.stop().unwrap();
+        play(&mut actor, 5, "secondsong0");
+        assert_eq!(loaded(&mut mpv), [link("secondsong0")]);
+        while let Ok(event) = received.try_recv() {
+            assert!(!matches!(event, PlayerEvent::Error { .. }), "{event:?}");
+        }
+        actor.recent.keep(stream("oldsong0000", 1));
+        play(&mut actor, 6, "oldsong0000");
+        assert!(loaded(&mut mpv).is_empty());
+
+        // A link that failed says nothing good about the others.
+        actor.clear_failed_playback();
+        play(&mut actor, 7, "firstsong00");
+        assert!(loaded(&mut mpv).is_empty());
     }
 }
