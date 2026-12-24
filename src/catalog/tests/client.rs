@@ -247,6 +247,27 @@ fn restricted_mode_filters_catalog_reads_but_never_the_chosen_song() {
 }
 
 #[test]
+fn a_chosen_location_overrides_the_account_country() {
+    let japan = Location::from_code("JP");
+    let mut guest = Catalog::new().unwrap();
+    guest.content.location = japan;
+    assert_eq!(request_context(&guest, "browse")["client"]["gl"], "JP");
+    let session: Session = serde_json::from_value(json!({
+        "cookie": "SAPISID=synthetic",
+        "playback_cookie": "# Netscape HTTP Cookie File\n",
+        "authuser": "0",
+        "data_sync_id": "user||",
+        "client_version": "client",
+        "country": "DE"
+    }))
+    .unwrap();
+    let mut account = Catalog::with_session(Some(Arc::new(session))).unwrap();
+    assert_eq!(request_context(&account, "browse")["client"]["gl"], "DE");
+    account.content.location = japan;
+    assert_eq!(request_context(&account, "browse")["client"]["gl"], "JP");
+}
+
+#[test]
 fn suggestions_have_a_short_deadline_without_limiting_catalog_pages() {
     let catalog = Catalog::new().unwrap();
     let suggestions = catalog

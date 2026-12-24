@@ -11,6 +11,7 @@ pub(in crate::app) enum SettingsSection {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum SettingMenu {
+    Location,
     Speed,
     AudioDevice,
     AudioQuality,
@@ -21,6 +22,8 @@ pub(in crate::app) enum SettingMenu {
 
 #[derive(Clone, PartialEq)]
 enum SettingChoice {
+    /// `None` lets the account or the IP address decide.
+    Location(Option<Location>),
     Speed(PlaybackSpeed),
     /// `None` follows the system's default output.
     AudioDevice(Option<AudioDevice>),
@@ -134,6 +137,10 @@ fn toggle_switch(id: &'static str, checked: bool, theme: Theme) -> Stateful<Div>
 impl Music {
     fn setting_choices(&self, menu: SettingMenu) -> Vec<SettingChoice> {
         match menu {
+            SettingMenu::Location => std::iter::once(None)
+                .chain(LOCATIONS.map(Some))
+                .map(SettingChoice::Location)
+                .collect(),
             SettingMenu::Speed => PlaybackSpeed::ALL.map(SettingChoice::Speed).to_vec(),
             SettingMenu::AudioDevice => {
                 // A chosen output that is disconnected stays on the list, as it is used again
@@ -161,6 +168,7 @@ impl Music {
 
     fn current_setting(&self, menu: SettingMenu) -> SettingChoice {
         match menu {
+            SettingMenu::Location => SettingChoice::Location(self.library.location),
             SettingMenu::Speed => SettingChoice::Speed(self.library.speed),
             SettingMenu::AudioDevice => {
                 SettingChoice::AudioDevice(self.library.audio_device.clone())
@@ -174,6 +182,8 @@ impl Music {
 
     fn setting_label(&self, choice: &SettingChoice) -> String {
         match choice {
+            SettingChoice::Location(None) => "Automatic".into(),
+            SettingChoice::Location(Some(location)) => location.name.into(),
             SettingChoice::Speed(speed) => format!("{}×", f64::from(*speed)),
             SettingChoice::AudioDevice(None) => "System default".into(),
             SettingChoice::AudioDevice(Some(device))
@@ -193,6 +203,11 @@ impl Music {
 
     fn choose_setting(&mut self, choice: SettingChoice, cx: &mut Context<Self>) {
         match choice {
+            SettingChoice::Location(location) => {
+                self.library.location = location;
+                self.save_preferences();
+                self.apply_content_settings(cx);
+            }
             SettingChoice::Speed(speed) => self.set_playback_speed(speed, cx),
             SettingChoice::AudioDevice(device) => self.set_audio_device(device, cx),
             SettingChoice::AudioQuality(quality) => self.set_audio_quality(quality, cx),
@@ -697,6 +712,7 @@ impl Music {
                                 view.apply_content_settings(cx);
                             })),
                     )))
+                    .child(self.setting_row("Location", SettingMenu::Location, cx))
                     .child(
                         settings_row().child(labeled_toggle(
                             "Don't play music videos",

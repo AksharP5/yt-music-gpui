@@ -1,7 +1,7 @@
-use crate::catalog::{Collection, ContentSettings, Track};
+use crate::catalog::{Collection, ContentSettings, Location, Track};
 use crate::player::{AudioDevice, AudioQuality, Equalizer, PlaybackSpeed, VideoQuality};
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::VecDeque,
     fs,
@@ -60,6 +60,14 @@ pub struct Library {
     pub discord_presence: bool,
     /// Asks YouTube to hide songs and videos with potentially mature content.
     pub restricted_mode: bool,
+    /// The country chosen in Settings, or `None` for Automatic. A code YouTube no longer
+    /// offers reads as Automatic.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "location_code",
+        deserialize_with = "known_location"
+    )]
+    pub location: Option<Location>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discord_application_id: Option<std::num::NonZeroU64>,
     /// Whether the app checks GitHub Releases for newer stable versions in the background.
@@ -95,6 +103,7 @@ impl Default for Library {
             captions: false,
             discord_presence: false,
             restricted_mode: false,
+            location: None,
             discord_application_id: None,
             check_updates: true,
             auto_install_updates: false,
@@ -114,6 +123,7 @@ impl Library {
     pub(crate) fn content_settings(&self) -> ContentSettings {
         ContentSettings {
             restricted: self.restricted_mode,
+            location: self.location,
         }
     }
 
@@ -509,6 +519,21 @@ impl Store {
     }
 }
 
+fn location_code<S: Serializer>(
+    location: &Option<Location>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    location.map(|location| location.code).serialize(serializer)
+}
+
+fn known_location<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Location>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .as_deref()
+        .and_then(Location::from_code))
+}
+
 /// Short window to coalesce back-to-back position saves with an immediate full save
 /// (such as `finish_listening` followed by `play_current_at` on track switches).
 const POSITION_COALESCE_WINDOW: Duration = Duration::from_millis(15);
@@ -540,6 +565,7 @@ struct Preferences {
     captions: bool,
     discord_presence: bool,
     restricted_mode: bool,
+    location: Option<Location>,
     discord_application_id: Option<std::num::NonZeroU64>,
     check_updates: bool,
     auto_install_updates: bool,
@@ -563,6 +589,7 @@ impl From<&Library> for Preferences {
             captions: library.captions,
             discord_presence: library.discord_presence,
             restricted_mode: library.restricted_mode,
+            location: library.location,
             discord_application_id: library.discord_application_id,
             check_updates: library.check_updates,
             auto_install_updates: library.auto_install_updates,
@@ -587,6 +614,7 @@ impl Preferences {
         library.captions = self.captions;
         library.discord_presence = self.discord_presence;
         library.restricted_mode = self.restricted_mode;
+        library.location = self.location;
         library.discord_application_id = self.discord_application_id;
         library.check_updates = self.check_updates;
         library.auto_install_updates = self.auto_install_updates;
@@ -1867,11 +1895,25 @@ mod tests {
         let (store, mut library) = Store::open(path.clone()).unwrap();
         assert_eq!(library.content_settings(), ContentSettings::default());
         library.restricted_mode = true;
+        library.location = Location::from_code("JP");
         let (writer, _) = LibraryWriter::new(store);
         writer.save_preferences(&library);
         drop(writer);
-        let (_, saved) = Store::open(path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""location":"JP""#)
+        );
+        let (_, saved) = Store::open(path.clone()).unwrap();
         assert!(saved.content_settings().restricted);
+        assert_eq!(saved.location.map(|location| location.name), Some("Japan"));
+
+        fs::write(&path, r#"{"location":"XX"}"#).unwrap();
+        let (_, unknown) = Store::open(path).unwrap();
+        assert_eq!(
+            unknown.location, None,
+            "A location YouTube dropped reads as Automatic"
+        );
     }
 
     #[test]
