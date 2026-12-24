@@ -423,13 +423,20 @@ mod tests {
         let source = dir.join("image");
         bundle_in(&source, version);
         let dmg = dir.join("update.dmg");
-        let output = Command::new(HDIUTIL)
-            .args(["create", "-quiet", "-format", "UDRO", "-srcfolder"])
-            .arg(&source)
-            .arg(&dmg)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
+        for attempt in 1.. {
+            let output = Command::new(HDIUTIL)
+                .args(["create", "-ov", "-format", "UDRO", "-srcfolder"])
+                .arg(&source)
+                .arg(&dmg)
+                .output()
+                .unwrap();
+            if output.status.success() {
+                break;
+            }
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(attempt < 5 && error.contains("Resource busy"), "{error}");
+            std::thread::sleep(Duration::from_secs(attempt));
+        }
         dmg
     }
 
