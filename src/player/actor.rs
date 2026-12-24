@@ -615,8 +615,8 @@ impl Actor<'_> {
             (!options.full_lookup)
                 .then(|| {
                     pending_stream
-                        .filter(|stream| stream.matches(&key))
-                        .or_else(|| current_stream.filter(|stream| stream.matches(&key)))
+                        .or(current_stream)
+                        .filter(|stream| stream.plays_again(&key))
                 })
                 .flatten()
         });
@@ -2245,5 +2245,72 @@ pub(super) mod tests {
             2,
             "seeking during loading must not trigger another extraction"
         );
+    }
+
+    #[test]
+    fn a_paused_song_gets_a_new_link_when_its_own_is_about_to_expire() {
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        let (events, _received) = async_channel::unbounded();
+        let (lookup, server) = native::tests::server(vec![
+            native::tests::homepage(),
+            native::tests::fixture().to_string(),
+        ]);
+        let resolver = StreamResolver::new(
+            Path::new("unused"),
+            None,
+            Some(NativeResolver::new(lookup, commands.wake.clone())),
+        );
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+        let url = "https://music.youtube.com/watch?v=abcdefghijk";
+        // Four minutes left: a paused song has already asked for its refresh.
+        let expire = SystemTime::now() + Duration::from_secs(4 * 60);
+        let seconds = expire
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let expiring = format!("https://rr1.googlevideo.com/audio?expire={seconds}");
+        actor.current_stream = Some(ResolvedStream {
+            key: StreamKey {
+                url: url.into(),
+                quality: AudioQuality::Normal,
+                video: None,
+            },
+            url: expiring.clone(),
+            gain_db: 0.,
+            expires: expire - Duration::from_secs(60),
+            available: None,
+            captions: None,
+        });
+        actor
+            .play(
+                2,
+                url.into(),
+                "Track 1".into(),
+                PlayOptions {
+                    paused: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while actor.pending_play.is_some() {
+            actor.load_resolved().unwrap();
+            assert!(Instant::now() < deadline, "the song did not resolve again");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let loads: Vec<_> = drain_socket_commands(&mut mpv)
+            .into_iter()
+            .filter(|message| message["command"]["name"] == "loadfile")
+            .collect();
+        assert_eq!(loads.len(), 1);
+        assert_ne!(loads[0]["command"]["url"], expiring);
+        server.join().unwrap();
     }
 }
