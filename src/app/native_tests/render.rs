@@ -804,6 +804,8 @@ pub(in crate::app) fn capture(window: &gpui::Window, name: &str) -> image::RgbaI
     };
     let path = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap())
         .join(format!("{name}.png"));
+    // The renderer's own thread delivers a presented frame to the X server a little later.
+    std::thread::sleep(Duration::from_millis(50));
     let actual = prepare_x11_capture(id);
     let output = std::process::Command::new("import")
         .args(["-window", &id.to_string()])

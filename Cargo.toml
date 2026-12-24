@@ -124,6 +124,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 [profile.dev]
 debug = 0
 
+# The native tests decode hundreds of screenshots.
+[profile.dev.package]
+crc32fast.opt-level = 3
+fdeflate.opt-level = 3
+image.opt-level = 3
+png.opt-level = 3
+simd-adler32.opt-level = 3
+
 [profile.release]
 strip = true
 debug = 0
