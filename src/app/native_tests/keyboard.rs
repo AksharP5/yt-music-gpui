@@ -470,7 +470,7 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
             (&["up", "up"][..], Some(About), General),
             (&["enter"][..], Some(About), About),
             (
-                &["down", "tab", "tab", "tab", "tab", "tab"][..],
+                &["down", "tab", "tab", "tab", "tab", "tab", "tab", "tab"][..],
                 Some(About),
                 About,
             ),
@@ -976,7 +976,8 @@ fn tab_brings_each_about_control_into_view() -> anyhow::Result<()> {
                 cx.notify();
             });
             ui.frame().await;
-            // Rows: version, Updates, two toggles, Project website.
+            // Rows: version, Updates, two toggles, Project website, Terms of Service, Privacy
+            // Policy.
             let row = |view: &crate::app::Music, row: usize| {
                 let scroll = &view.overlay_scroll;
                 (
@@ -991,7 +992,7 @@ fn tab_brings_each_about_control_into_view() -> anyhow::Result<()> {
                     "Project website must start below the fold at {width}"
                 );
             });
-            let mut reached = [false; 4];
+            let mut reached = [false; 6];
             for _ in 0..12 {
                 ui.key("tab").await;
                 ui.frame().await;
@@ -1039,7 +1040,7 @@ fn tab_brings_each_about_control_into_view() -> anyhow::Result<()> {
                     );
                 });
             }
-            assert_eq!(reached, [true; 4], "Tab must reach every About control");
+            assert_eq!(reached, [true; 6], "Tab must reach every About control");
             for _ in 0..8 {
                 ui.key("shift-tab").await;
                 ui.frame().await;
