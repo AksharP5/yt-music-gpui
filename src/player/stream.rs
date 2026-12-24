@@ -211,6 +211,13 @@ impl ResolvedStream {
         self.key == *key && SystemTime::now() < self.expires
     }
 
+    /// Whether playing `key` again can use this stream. One a paused song would already ask
+    /// to refresh can't, or the refresh would get the same links back.
+    pub(super) fn plays_again(&self, key: &StreamKey) -> bool {
+        self.matches(key)
+            && stream_refresh_time(&self.url).is_none_or(|refresh| SystemTime::now() < refresh)
+    }
+
     /// When YouTube starts serving the stream, if it still holds it.
     pub(super) fn opens_at(&self) -> Option<Instant> {
         let wait = self.available?.duration_since(SystemTime::now()).ok()?;
