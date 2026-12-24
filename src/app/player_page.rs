@@ -472,6 +472,21 @@ impl Music {
             .or_else(|| self.current_watch()?.current.as_ref()?.thumbnail.clone())
     }
 
+    /// The playing song's cover. Once it has loaded, the next song's loads at the same size,
+    /// so moving on doesn't leave the page without one.
+    fn player_cover(&mut self, edge: f32) -> Option<Arc<RenderImage>> {
+        let size = size(px(edge), px(edge));
+        let image = self.artwork.get(&self.current_thumbnail()?, size)?;
+        if let Some(next) = self.next_thumbnail() {
+            self.artwork.get(&next, size);
+        }
+        Some(image)
+    }
+
+    fn next_thumbnail(&self) -> Option<String> {
+        self.next_track()?.thumbnail.clone()
+    }
+
     /// The watch details for the current song, once they have loaded.
     pub(in crate::app) fn current_watch(&self) -> Option<&Watch> {
         let current = self.library.queue.current()?;
@@ -876,9 +891,7 @@ impl Music {
 
     fn player_artwork(&mut self, edge: f32) -> AnyElement {
         self.player_page.video_bounds.set(None);
-        let image = self
-            .current_thumbnail()
-            .and_then(|url| self.artwork.get(&url, size(px(edge), px(edge))));
+        let image = self.player_cover(edge);
         div()
             .h_full()
             .max_h(px(edge))

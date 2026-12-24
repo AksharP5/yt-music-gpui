@@ -761,6 +761,19 @@ impl Music {
         self.player_command(|player| player.set_high_res_position(high_res));
     }
 
+    /// The song that plays when the current one ends.
+    pub(in crate::app) fn next_track(&self) -> Option<&Track> {
+        upcoming_preparation(
+            &self.library,
+            PreparationState::Playing,
+            &self.autoplay_tracks,
+            &self.ratings,
+            &self.listening,
+            &self.listening_scope(),
+        )
+        .map(|(track, _)| track)
+    }
+
     fn prepare_upcoming(&mut self) {
         if self.player.is_none() {
             return;
