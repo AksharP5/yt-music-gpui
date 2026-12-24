@@ -3573,6 +3573,48 @@ fn already_added_shows_action_toast_and_retries_duplicate_save() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_created_playlist_opens_even_when_youtube_does_not_show_it_yet() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            while view.catalog_requests.pending.try_recv().is_ok() {}
+            view.account_event(
+                account::Event::Applied {
+                    session: view.account.as_ref().unwrap().session.clone(),
+                    mutation: Box::new(Mutation::CreatePlaylist {
+                        title: "Road trip".into(),
+                        description: String::new(),
+                        privacy: account::Privacy::Private,
+                        initial_video_ids: Vec::new(),
+                    }),
+                    result: Ok(Effect::CreatedPlaylist {
+                        id: "PLcreated".into(),
+                        page: None,
+                    }),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert!(view.error.is_none());
+            let jobs: Vec<_> =
+                std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect();
+            assert!(
+                jobs.iter().any(
+                    |job| matches!(&job.query, Query::Browse(link) if link.id == "VLPLcreated")
+                ),
+                "The new playlist must open"
+            );
+            assert!(
+                jobs.iter()
+                    .any(|job| job.query.target() == CatalogTarget::Sidebar),
+                "The guide must list the new playlist"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
     use super::render::key;
     check_cache_window(async |mut ui| {
@@ -3660,7 +3702,7 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
                     mutation,
                     result: Ok(Effect::CreatedPlaylist {
                         id: "PLcreated".into(),
-                        page: Box::new(confirmed),
+                        page: Some(Box::new(confirmed)),
                     }),
                     session_rejected: false,
                 },
