@@ -239,10 +239,13 @@ impl SavedSource {
     }
 
     /// Generated mixes and server-shuffled playlists can return a different order
-    /// when reacquired after a restart, so they deduplicate instead of checking a
-    /// strict prefix.
+    /// when reacquired after a restart, and one new like moves every song in Liked
+    /// Music, so they deduplicate instead of checking a strict prefix.
     fn is_unordered(&self) -> bool {
-        self.shuffled || self.target.is_generated() || self.target.is_shuffled_watch()
+        self.shuffled
+            || self.target.is_generated()
+            || self.target.is_shuffled_watch()
+            || self.target.is_newest_first()
     }
 }
 
@@ -255,6 +258,13 @@ enum SavedTarget {
 impl SavedTarget {
     fn is_generated(&self) -> bool {
         matches!(self, Self::Watch(target) if target.is_generated())
+    }
+
+    fn is_newest_first(&self) -> bool {
+        match self {
+            Self::Browse(id) => matches!(id.as_str(), "VLLM" | "VLSE"),
+            Self::Watch(target) => target.is_newest_first(),
+        }
     }
 
     fn is_shuffled_watch(&self) -> bool {
@@ -2565,6 +2575,49 @@ pub(crate) mod tests {
             assert!(!queue.incomplete);
             assert_eq!(&queue.tracks[..before.len()], before.as_slice());
             assert_eq!(&ids(&queue)[before.len()..], ["fresh000001", "fresh000002"]);
+        }
+    }
+
+    #[test]
+    fn liked_music_keeps_playing_after_a_restart_when_another_song_was_liked() {
+        for started_with_play in [false, true] {
+            let (mut worker, _) = Worker::spawn(|_| panic!());
+            let mut queue = Queue::default();
+            if started_with_play {
+                let mut issued = watch(&["track000001", "track000002"], Some("old-token"), None);
+                issued.source_target = WatchTarget::try_from(json!({"playlistId": "LM"}))
+                    .ok()
+                    .filter(WatchTarget::restorable);
+                queue.replace(issued.queue.clone(), 1);
+                worker.attach_watch(&mut queue, &issued, None);
+            } else {
+                worker.replace_queue(
+                    &mut queue,
+                    &page(&["track000001", "track000002"], Some("old-token")),
+                    1,
+                    PageRequest::for_page("VLLM"),
+                    None,
+                );
+            }
+            let saved = serde_json::to_string(&queue).unwrap();
+            drop(worker);
+
+            let mut queue: Queue = serde_json::from_str(&saved).unwrap();
+            let (mut worker, events) = Worker::spawn(|request| {
+                request.read(|_| {
+                    Ok(next_page(
+                        &["newlikesong", "track000001", "track000002", "track000003"],
+                        None,
+                    ))
+                })
+            });
+            worker.restore(&mut queue, None);
+            assert!(worker.load(None, false).unwrap());
+            worker.deliver(&events, &mut queue, None).unwrap();
+            assert_eq!(
+                ids(&queue),
+                ["track000001", "track000002", "newlikesong", "track000003"]
+            );
         }
     }
 
