@@ -570,6 +570,66 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated desktop, private D-Bus and libmpv; no audio playback"]
+fn a_playing_songs_menu_stays_open_when_its_details_arrive() -> Result<()> {
+    use super::navigation::check_cache_window;
+    use crate::app::{PlaybackResult, QueueUpdate};
+    use crate::watch::Watch;
+    use std::sync::atomic::Ordering;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            view.library
+                .queue
+                .replace(view.page.tracks()[..2].to_vec(), 0);
+            view.player_open = true;
+            view.open_queue_menu(0, window, cx);
+            let current = view.library.queue.current().cloned();
+            view.playback_result(
+                PlaybackResult::Watch {
+                    id: view.playback_generation.load(Ordering::Relaxed),
+                    account_revision: view.account_revision,
+                    update: QueueUpdate::Preserve,
+                    collection: None,
+                    result: Ok(Box::new(Watch {
+                        current,
+                        current_index: Some(0),
+                        ..Watch::default()
+                    })),
+                    session_rejected: false,
+                },
+                cx,
+            );
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.overlay.is_some(),
+                "Loading a song's details must not close its menu"
+            );
+        });
+        ui.key("home").await;
+        for _ in 0..5 {
+            ui.key("down").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.library
+                    .queue
+                    .tracks
+                    .iter()
+                    .map(|track| track.title.as_str())
+                    .collect::<Vec<_>>(),
+                ["Song 2"],
+                "Remove from queue must still be in the menu"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop; synthetic player startup failure"]
 fn play_after_navigation_shows_why_the_player_could_not_start() -> Result<()> {
     use crate::app::{CatalogRequests, lifecycle};

@@ -747,7 +747,7 @@ impl Music {
         {
             *queue_entry = Some(dialogs::QueueMenuEntry {
                 index,
-                tracks: Arc::downgrade(&self.library.queue.tracks),
+                arrangement: self.library.queue.arrangement,
                 player: false,
             });
         }
