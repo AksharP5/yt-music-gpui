@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-build = runpy.run_path(str(Path(__file__).with_name("check-performance")))["build"]
+script = runpy.run_path(str(Path(__file__).with_name("check-performance")))
 with tempfile.TemporaryDirectory() as directory:
     scratch = Path(directory)
     artifacts = {}
@@ -24,12 +24,15 @@ fn main() {{
         # An older checkout must invalidate the newer executable even with older input times.
         os.utime(source, (1, 1))
         subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=tree, check=True)
-        artifacts[name] = build(tree, scratch / "target", name, scratch, name)
+        artifacts[name] = scratch / "builds" / name
+        for measure in script["MEASURES"]:
+            script["build"](tree, scratch / "target", name, measure, artifacts[name] / measure)
 
     # Both saved executables must still work after the second build reused the target.
-    for name, (_, tests, app) in artifacts.items():
-        marker = subprocess.check_output([app], text=True).split()[0]
+    for name, builds in artifacts.items():
+        marker = subprocess.check_output([builds / "startup"], text=True).split()[0]
         assert marker == name, (name, marker)
-        listed = subprocess.check_output([tests, "--list"], text=True).splitlines()
+        listed = subprocess.check_output([builds / "playback", "--list"], text=True).splitlines()
         assert f"{name}_measurement: test" in listed, (name, listed)
-    assert artifacts["candidate"][0] - artifacts["base"][0] >= 32768, artifacts
+    sizes = {name: int((builds / "size").read_text()) for name, builds in artifacts.items()}
+    assert sizes["candidate"] - sizes["base"] >= 32768, sizes
