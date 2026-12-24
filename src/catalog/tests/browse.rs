@@ -222,6 +222,26 @@ fn album_header_keeps_explicit_badge_from_its_subtitle() {
 }
 
 #[test]
+fn a_collaborative_playlist_names_its_owner() {
+    let page = parse_page(
+        &json!({
+            "header":{"musicResponsiveHeaderRenderer":{
+                "title":{"simpleText":"Shared playlist"},
+                "facepile":{"avatarStackViewModel":{
+                    "avatars":[{"avatarViewModel":{"image":{"sources":[{"url":"https://yt3.ggpht.com/owner"}]}}}],
+                    "decoratedText":{"content":" "},
+                    "rendererContext":{"accessibilityContext":{"label":"Playlist Owner  "}}
+                }}
+            }},
+            "contents":[]
+        }),
+        "Playlist",
+    )
+    .unwrap();
+    assert_eq!(page.header.unwrap().owner, "Playlist Owner");
+}
+
+#[test]
 fn collection_header_keeps_save_state_and_distinct_issued_actions() {
     for saved in [false, true] {
         let page = parse_page(&json!({
