@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Main usually skips what its pull request tested, so once a day it runs everything: that builds
+  # the cache for a new Rust release and notices when GitHub's machines change.
+  schedule:
+    - cron: '23 9 * * *'
 
 permissions:
   contents: read
@@ -18,7 +22,41 @@ env:
   CARGO_BUILD_JOBS: 4
 
 jobs:
+  # Branches must be up to date to merge, so a squash merge gives main exactly the files its pull
+  # request tested. Main then runs again only when the merge could change the build caches. If
+  # GitHub can't be asked, everything runs.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.compare.outputs.skip }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+        run: |
+          tested() {
+            head=$(gh api "$REPO/commits/$GITHUB_SHA/pulls" --jq 'map(select(.merge_commit_sha == env.GITHUB_SHA))[0].head.sha // empty') &&
+              [[ -n "$head" ]] &&
+              [[ $(gh api "$REPO/git/commits/$head" --jq .tree.sha) == $(gh api "$REPO/git/commits/$GITHUB_SHA" --jq .tree.sha) ]] &&
+              (($(gh api "$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" --jq .total_count) > 0)) &&
+              files=$(gh api "$REPO/commits/$GITHUB_SHA" --paginate --jq '.files[].filename') &&
+              ! grep -E '^(Cargo\.(toml|lock)$|\.github/)' <<< "$files"
+          }
+          if tested; then
+            echo "The pull request at $head tested these exact files."
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
+
   check:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -67,6 +105,8 @@ jobs:
 
   # Builds and plays audio on Apple Silicon with the LGPL libmpv the app ships.
   macos:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -93,6 +133,8 @@ jobs:
 
   # Builds on Windows, plays audio and draws video.
   windows:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: windows-2025
     defaults:
       run:
@@ -138,7 +180,8 @@ jobs:
   # the candidate of the pull request that became it, so only the candidate is built here.
   performance-measures:
     name: performance (${{ matrix.measure }})
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -205,8 +248,8 @@ jobs:
 
   # The required check: passes only when every measure passed.
   performance:
-    needs: performance-measures
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    needs: [tested, performance-measures]
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     steps:
       - env:
@@ -216,6 +259,8 @@ jobs:
   # Opens real windows in a virtual display, rendered with Mesa's software Vulkan. The runner has
   # no audio server, so playback stays silent.
   native:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

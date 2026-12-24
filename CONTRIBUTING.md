@@ -66,7 +66,7 @@ bin/test-install
 
 Outside tests, Clippy rejects the calls that can crash the app: `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`, byte-index string slicing and unchecked `Instant`/`SystemTime` subtraction (see `[lints.clippy]` in `Cargo.toml`). Handle the failure instead. For a true invariant, put `#[expect(clippy::..., reason = "...")]` on the narrowest item that needs it.
 
-CI runs the same checks on every pull request. `bin/build` and `bin/test` use two jobs unless `CARGO_BUILD_JOBS` is set.
+CI runs the same checks on every pull request. After a merge, `main` skips them when the pull request tested exactly the same files, unless the merge changed `Cargo.toml`, `Cargo.lock` or `.github`. A daily run on `main` covers everything. `bin/build` and `bin/test` use two jobs unless `CARGO_BUILD_JOBS` is set.
 
 ## Integration tests
 
