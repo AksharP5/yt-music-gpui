@@ -1,4 +1,4 @@
-//! The Windows notification area icon that keeps a windowless player reachable.
+//! The Windows notification area icon, which also keeps a windowless player reachable.
 //! Its hidden window belongs to GPUI's thread, so GPUI's message loop delivers
 //! the icon's clicks and the shell's messages without another thread.
 
@@ -50,6 +50,8 @@ pub enum Request {
     Previous,
     Show,
     Quit,
+    /// The notification area is gone, and the icon with it.
+    Lost,
 }
 
 /// The icon's pixel size: the shell draws it at the small icon size.
@@ -323,7 +325,7 @@ unsafe extern "system" fn procedure(
             let shown =
                 state.register() || unsafe { Shell_NotifyIconW(NIM_MODIFY, &state.data) } != FALSE;
             if !shown {
-                state.request(Request::Quit);
+                state.request(Request::Lost);
             }
         }
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },

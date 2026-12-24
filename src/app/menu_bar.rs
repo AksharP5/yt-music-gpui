@@ -1,5 +1,4 @@
-//! While the window is closed, a menu bar icon offers playback controls, Show and Quit
-//! beside the Dock icon. It leaves the menu bar once the window opens again.
+//! A menu bar icon offers playback controls, Show and Quit beside the Dock icon.
 
 use gpui::{App, Global};
 use objc2::{
@@ -107,7 +106,6 @@ pub(in crate::app) fn show(controls: Controls, cx: &mut App) -> Option<MenuBarCo
         bar.controls.update(controls);
         return Some(bar.controls.clone());
     }
-    // Menu actions only queue a command: showing the window removes the icon and its target.
     let (commands, received) = async_channel::unbounded();
     let target: Retained<Target> = {
         let this = Target::alloc(mtm).set_ivars(commands);
@@ -143,7 +141,6 @@ pub(in crate::app) fn show(controls: Controls, cx: &mut App) -> Option<MenuBarCo
         controls: handle.clone(),
         _target: target,
     });
-    // Ends when the icon goes away and drops its target's sender.
     cx.spawn(async move |cx| {
         while let Ok(command) = received.recv().await {
             match command {
@@ -161,12 +158,6 @@ pub(in crate::app) fn show(controls: Controls, cx: &mut App) -> Option<MenuBarCo
     })
     .detach();
     Some(handle)
-}
-
-pub(in crate::app) fn hide(cx: &mut App) {
-    if cx.has_global::<MenuBarItem>() {
-        cx.remove_global::<MenuBarItem>();
-    }
 }
 
 fn entry(

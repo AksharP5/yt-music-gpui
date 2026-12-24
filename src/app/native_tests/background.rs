@@ -399,7 +399,7 @@ fn has_owner(name: &str) -> bool {
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
-fn the_tray_icon_brings_back_the_window_and_quits() -> Result<()> {
+fn the_tray_icon_controls_an_open_window_and_brings_back_a_closed_one() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().to_owned();
     expect_quit("Quitting from the tray", move |cx, armed| {
@@ -411,11 +411,6 @@ fn the_tray_icon_brings_back_the_window_and_quits() -> Result<()> {
                 playing(&music, cx, SONGS[0])
             })
             .await;
-            assert!(
-                registrations.is_empty(),
-                "The tray shows the app only without a window"
-            );
-            close_while_playing(window, cx).await;
             let item = registrations.recv().await.unwrap();
             assert_eq!(
                 item,
@@ -489,7 +484,9 @@ fn the_tray_icon_brings_back_the_window_and_quits() -> Result<()> {
             })
             .await;
 
-            // Next and Previous navigate the queue without reopening the window.
+            // The same icon stays when the window closes, and its menu opens no window.
+            close_while_playing(window, cx).await;
+            assert!(has_owner(&item));
             click_tray_menu(&item, "Next");
             until(cx, "tray Next advanced to song 2", |cx| {
                 playing(&music, cx, SONGS[1])
@@ -515,10 +512,22 @@ fn the_tray_icon_brings_back_the_window_and_quits() -> Result<()> {
             .await;
             let reopened = cx.update(|cx| cx.windows()[0].downcast::<Music>()).unwrap();
             assert_eq!(reopened.entity(cx).unwrap(), music);
-            until(cx, "the tray icon removed", |_| !has_owner(&item)).await;
 
-            close_while_playing(reopened, cx).await;
-            assert_eq!(registrations.recv().await.unwrap(), item);
+            click_tray_menu(&item, "Show");
+            click_tray_menu(&item, "Next");
+            until(cx, "tray Next with the window open", |cx| {
+                playing(&music, cx, SONGS[1])
+            })
+            .await;
+            assert_eq!(
+                cx.update(|cx| cx.windows()),
+                [reopened.into()],
+                "Show brings the open window forward instead of opening another"
+            );
+            assert!(
+                registrations.is_empty(),
+                "The icon must not leave and come back with the window"
+            );
             armed.set(Some(Instant::now()));
             click_tray_menu(&item, "Quit");
         })

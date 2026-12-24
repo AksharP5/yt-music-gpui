@@ -112,28 +112,17 @@ pub(super) fn serve(
         },
         "MPRIS disconnect",
     );
-    let mut tray = None;
+    let mut tray = Tray::show(tray_events, TrayControls::default())
+        .inspect_err(|error| eprintln!("Could not show the tray icon: {error}"))
+        .ok();
     let mut previous = properties(&State::default());
     while updates.recv().is_ok() {
-        let (state, seeked, in_tray) = {
+        let (state, seeked) = {
             let mut published = published.lock().unwrap_or_else(PoisonError::into_inner);
-            (
-                published.state.clone(),
-                published.seeked.take(),
-                published.in_tray,
-            )
+            (published.state.clone(), published.seeked.take())
         };
-        let tray_controls = TrayControls::from_state(&state);
-        if in_tray != tray.is_some() {
-            tray = in_tray
-                .then(|| Tray::show(tray_events.clone(), tray_controls))
-                .transpose()
-                .unwrap_or_else(|error| {
-                    eprintln!("Could not show the tray icon: {error}");
-                    None
-                });
-        } else if let Some(tray) = &mut tray {
-            tray.update(tray_controls);
+        if let Some(tray) = &mut tray {
+            tray.update(TrayControls::from_state(&state));
         }
         let properties = properties(&state);
         let changed: HashMap<_, _> = properties

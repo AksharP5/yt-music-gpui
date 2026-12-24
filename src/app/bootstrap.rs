@@ -714,9 +714,6 @@ impl Music {
         self.video_transparent = false;
         self.player_slide = None;
         self.idle_quit = None;
-        if let Some(controls) = &self.media_controls {
-            controls.show_in_tray(false);
-        }
         self.artwork.set_scale(window.scale_factor());
         self.video = self
             .player

@@ -55,10 +55,9 @@ mod app {
         COMMANDS.with(|commands| commands.borrow_mut().push(command));
     }
 
-    /// Stands in for lifecycle's reopen, which opens the window and so hides the icon.
-    pub fn reopen(cx: &mut App) {
+    /// Stands in for lifecycle's reopen, which opens the window.
+    pub fn reopen(_cx: &mut App) {
         SHOWN.set(SHOWN.get() + 1);
-        menu_bar::hide(cx);
     }
 
     fn check(passed: bool, failure: &str) {
@@ -83,10 +82,10 @@ mod app {
             can_go_previous: false,
         };
         let Some(controls) = cx.update(|cx| menu_bar::show(playing, cx)) else {
-            return check(false, "closing the window returned no menu bar handle");
+            return check(false, "showing the icon returned no menu bar handle");
         };
         let Some(item) = icon(cx) else {
-            return check(false, "closing the window adds no icon");
+            return check(false, "showing the icon adds none");
         };
         cx.update(|cx| menu_bar::show(playing, cx));
         check(
@@ -187,20 +186,7 @@ mod app {
                 .timer(Duration::from_millis(10))
                 .await;
         }
-        // AppKit keeps an item's statusBar after removeStatusItem, so the global is the signal.
-        check(icon(cx).is_none(), "Show leaves the icon in the menu bar");
-
-        cx.update(|cx| menu_bar::show(playing, cx));
-        let Some(again) = icon(cx) else {
-            return check(false, "closing the window again adds no icon");
-        };
-        check(
-            !std::ptr::eq(&*item, &*again) && again.statusBar().is_some(),
-            "the icon does not come back",
-        );
-        let Some(menu) = again.menu(mtm) else {
-            return check(false, "the icon comes back without its menu");
-        };
+        check(item.isVisible(), "Show takes the icon out of the menu bar");
         QUIT_EXPECTED.set(true);
         menu.performActionForItemAtIndex(5);
     }

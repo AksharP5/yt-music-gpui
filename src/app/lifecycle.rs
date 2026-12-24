@@ -1,8 +1,8 @@
 //! The app's window and process lifetime. Music lives on the app, not its window. On macOS
 //! closing the window never quits, and the Dock opens it again. On Linux music keeps playing
-//! if a second launch can reopen the window through MPRIS Raise, and a tray icon, where the
-//! desktop has a tray, shows the window or quits. On Windows music keeps playing behind an
-//! icon in the notification area, which opens the window again.
+//! if a second launch can reopen the window through MPRIS Raise. On Windows it keeps playing
+//! behind the icon in the notification area, which opens the window again. That icon, the
+//! macOS menu bar icon and the Linux tray icon show from launch until the app quits.
 
 use super::*;
 use crate::shutdown;
@@ -130,7 +130,12 @@ pub(in crate::app) fn open(
     cx.on_app_quit(|cx| {
         if let Some(Running(music)) = cx.try_global::<Running>() {
             let music = music.clone();
-            music.update(cx, |music, _| music.finish_listening(false));
+            music.update(cx, |music, _| {
+                music.finish_listening(false);
+                // Windows keeps showing the icon of a process that left without removing it.
+                #[cfg(windows)]
+                music.notification_icon.take();
+            });
             if let Some(mini_player) = &music.read(cx).mini_player {
                 mini_player.save();
             }
@@ -158,6 +163,15 @@ pub(in crate::app) fn open(
         })
     })?;
     cx.set_global(Running(window.entity(cx)?));
+    #[cfg(any(target_os = "macos", windows))]
+    window.update(cx, |_, window, cx| {
+        cx.on_next_frame(window, |_, window, cx| {
+            // Next-frame callbacks run before drawing, so the icon waits for the first frame.
+            cx.on_next_frame(window, |music, _, cx| {
+                music.show_icon(cx);
+            });
+        });
+    })?;
     cx.on_window_closed(|cx, id| {
         let Some(Running(music)) = cx.try_global::<Running>() else {
             return;
@@ -395,6 +409,8 @@ pub(super) fn keep_size(window: &Window, size: Size<Pixels>, title_bar: bool, cx
 pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     if let Some(window) = music.read(cx).window_handle {
         let _ = window.update(cx, |_, window, _| window.activate_window());
+        // macOS leaves the app behind the others when its menu bar icon is used.
+        cx.activate(true);
         return;
     }
     // Closing saved the window, so it reopens on the display it closed on.
@@ -410,7 +426,6 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     });
     match opened {
         Ok(_) => {
-            leave_background(&music, cx);
             if let Some(mini_player) = music.update(cx, |music, _| music.mini_player.take()) {
                 mini_player.save();
                 let _ = mini_player
@@ -421,19 +436,6 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
         }
         Err(error) => eprintln!("Could not open the window: {error:#}"),
     }
-}
-
-/// Removes the icon that stood in for a window.
-pub(in crate::app) fn leave_background(music: &Entity<Music>, cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        menu_bar::hide(cx);
-        music.update(cx, |music, _| music.menu_bar = None);
-    }
-    #[cfg(windows)]
-    music.update(cx, |music, _| music.notification_icon = None);
-    #[cfg(target_os = "linux")]
-    let _ = (music, cx);
 }
 
 /// Every close, from the title bar, the compositor or Cmd+W, detaches video first.
@@ -499,7 +501,7 @@ impl Music {
         } else {
             // A second launch opens the window through the icon.
             #[cfg(windows)]
-            self.add_notification_icon(cx);
+            self.show_icon(cx);
         }
     }
 
@@ -519,16 +521,12 @@ impl Music {
             return;
         }
         #[cfg(windows)]
-        if !self.is_playing()
-            || (self.notification_icon.is_none() && !self.add_notification_icon(cx))
-        {
+        if !self.is_playing() || !self.show_icon(cx) {
             cx.quit();
             return;
         }
         #[cfg(target_os = "macos")]
-        {
-            self.menu_bar = menu_bar::show(self.tray_controls().into(), cx);
-        }
+        self.show_icon(cx);
         self.update_background_lifetime(cx);
     }
 
@@ -545,13 +543,9 @@ impl Music {
         {
             return;
         }
-        #[cfg(target_os = "linux")]
-        {
-            let Some(controls) = &self.media_controls else {
-                cx.quit();
-                return;
-            };
-            controls.show_in_tray(true);
+        if cfg!(target_os = "linux") && self.media_controls.is_none() {
+            cx.quit();
+            return;
         }
         if self.is_playing() {
             self.idle_quit = None;
@@ -564,13 +558,23 @@ impl Music {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Music {
+    fn show_icon(&mut self, cx: &mut Context<Self>) {
+        self.menu_bar = menu_bar::show(self.tray_controls().into(), cx);
+    }
+}
+
 #[cfg(windows)]
 impl Music {
-    /// Adds the icon that keeps the windowless player reachable. False when it can't be
+    /// Adds the icon, which keeps a windowless player reachable. False when it can't be
     /// shown, as without a taskbar, so closing quits instead of hiding the player.
-    fn add_notification_icon(&mut self, cx: &mut Context<Self>) -> bool {
+    fn show_icon(&mut self, cx: &mut Context<Self>) -> bool {
         use crate::notification_area::{self, NotificationIcon, Request};
 
+        if self.notification_icon.is_some() {
+            return true;
+        }
         let side = notification_area::size();
         let renderer = cx.svg_renderer();
         let image = renderer
@@ -616,6 +620,14 @@ impl Music {
                         cx.update(|cx| show_window(music, cx));
                     }
                     Request::Quit => cx.update(|cx| cx.quit()),
+                    Request::Lost => {
+                        let _ = music.update(cx, |music, cx| {
+                            if music.window_handle.is_none() {
+                                cx.quit();
+                            }
+                            music.notification_icon = None;
+                        });
+                    }
                 }
             }
         })
