@@ -499,7 +499,10 @@ impl Music {
             ("f", false) => self.toggle_video_fullscreen(window, cx),
             ("q", false) => self.toggle_player_page(cx),
             ("escape", false) => {
-                if matches!(self.overlay_kind(), Some(Overlay::SettingChoices(..))) {
+                if matches!(
+                    self.overlay_kind(),
+                    Some(Overlay::SettingChoices(..) | Overlay::ClearHistory(_))
+                ) {
                     self.close_settings_menu(window, cx);
                     return;
                 }

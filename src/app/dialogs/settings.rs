@@ -7,6 +7,7 @@ use crate::app::playback::sleep::SleepChoice;
 pub(in crate::app) enum SettingsSection {
     General,
     Playback,
+    Privacy,
     About,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,9 +44,10 @@ const INSTALLER_REQUIRED_REASON: &str =
 const INSTALLER_REQUIRED_REASON: &str =
     "The new version couldn't replace this app, which is unchanged. Update from the release page.";
 
-const SECTIONS: [(SettingsSection, &str); 3] = [
+pub(in crate::app) const SECTIONS: [(SettingsSection, &str); 4] = [
     (SettingsSection::General, "General"),
     (SettingsSection::Playback, "Playback"),
+    (SettingsSection::Privacy, "Privacy & data"),
     (SettingsSection::About, "About"),
 ];
 
@@ -511,14 +513,16 @@ impl Music {
         cx.notify();
     }
 
-    /// Close a setting's choices and return focus to the field that opened them.
+    /// Close a setting's choices or confirmation and return focus to the control that
+    /// opened them.
     pub(in crate::app) fn close_settings_menu(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(overlay) = &mut self.overlay
-            && let Overlay::SettingChoices(_, opener, _) = &mut overlay.kind
+            && let Overlay::SettingChoices(_, opener, _) | Overlay::ClearHistory(opener) =
+                &mut overlay.kind
         {
             return_focus(opener.take(), &self.overlay_focus, window, cx);
             overlay.kind = Overlay::Settings;
@@ -631,6 +635,91 @@ impl Music {
                     ),
             )
             .into_any_element()
+    }
+
+    /// music.youtube.com's confirmation before it clears a guest's watch history.
+    fn clear_history_dialog(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let action = |id: &'static str, label: &'static str, color: u32| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .keyboard_control_on(self.theme, rgb(0x282828))
+                .h(px(36.))
+                .px(px(16.))
+                .flex()
+                .items_center()
+                .rounded(px(18.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(color))
+                .cursor_pointer()
+                .hover(|style| style.bg(gpui::white().opacity(0.1)))
+                .child(label)
+        };
+        overlay_surface()
+            .id("clear-history-dialog")
+            .role(Role::AlertDialog)
+            .aria_label("Clear watch history?")
+            .track_focus(&self.settings_focus)
+            .w(px(690.).min(window.viewport_size().width - px(46.)))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(rgb(0x282828))
+            .border_1()
+            .border_color(rgb(0x4e4e4e))
+            .shadow(super::dialog_shadow())
+            .child(
+                div()
+                    .p(px(24.))
+                    .pb(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(px(28.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf1f1f1))
+                            .child("Clear watch history?"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .text_color(rgb(0xaaaaaa))
+                            .child("Your watch history will be cleared from this device."),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(32.))
+                    .p(px(8.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        action("cancel-clear-history", "Cancel", 0xf1f1f1)
+                            .track_focus(&self.settings_selection_focus)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.close_settings_menu(window, cx)
+                            })),
+                    )
+                    .child(
+                        action("confirm-clear-history", "Clear watch history", 0x3ea6ff).on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.library.recent.clear();
+                                view.save();
+                                if view.route == Route::Recent {
+                                    view.reload_current_page(cx);
+                                }
+                                view.close_settings_menu(window, cx);
+                            }),
+                        ),
+                    ),
+            )
     }
 
     pub(in crate::app) fn settings_dialog(
@@ -747,6 +836,42 @@ impl Music {
                     .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
                     .child(self.setting_row("Playback speed", SettingMenu::Speed, cx))
                     .child(self.setting_row("Sleep timer", SettingMenu::SleepTimer, cx));
+            }
+            SettingsSection::Privacy => {
+                content = content
+                    .child(
+                        settings_row().child(labeled_toggle(
+                            "Pause watch history",
+                            toggle_switch("pause-history", self.library.pause_history, self.theme)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.library.pause_history = !view.library.pause_history;
+                                    view.save_preferences();
+                                    cx.notify();
+                                })),
+                        )),
+                    )
+                    .when(self.account.is_none(), |content| {
+                        content.child(
+                            about_row(
+                                "Clear watch history",
+                                "Songs played while signed out on this device",
+                            )
+                            .id("clear-history")
+                            .role(Role::Button)
+                            .aria_label("Clear watch history")
+                            .keyboard_control_on(self.theme, rgb(DIALOG_SURFACE))
+                            .cursor_pointer()
+                            .on_click(cx.listener(
+                                |view, _, window, cx| {
+                                    if let Some(overlay) = &mut view.overlay {
+                                        overlay.kind = Overlay::ClearHistory(window.focused(cx));
+                                    }
+                                    window.focus(&view.settings_selection_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    });
             }
             SettingsSection::About => {
                 enum AboutUpdateAction {
@@ -1004,6 +1129,17 @@ impl Music {
             body.into_any_element(),
             cx,
         ));
+        if let Some(Overlay::ClearHistory(_)) = self.overlay_kind() {
+            overlay = overlay.child(
+                self.dismiss_layer(Self::close_settings_menu, cx)
+                    .occlude()
+                    .bg(gpui::black().opacity(0.4))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.clear_history_dialog(window, cx)),
+            );
+        }
         if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay_kind() {
             let kind = *kind;
             let field = field.get();

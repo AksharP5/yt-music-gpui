@@ -45,6 +45,47 @@ fn guest_history_follows_started_songs_without_reloading() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn paused_watch_history_records_and_reports_no_play() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.library.pause_history = true;
+            let (commands, reports) = async_channel::bounded(8);
+            view.account_commands = commands;
+            let songs = view.page.tracks()[..2].to_vec();
+            let recent = view.library.recent.clone();
+            for track_id in 1..=2 {
+                if track_id == 2 {
+                    view.account = None;
+                    view.clear_account_state(cx);
+                }
+                view.library
+                    .queue
+                    .replace(songs.clone(), track_id as usize - 1);
+                view.active_id = Some(track_id);
+                view.player_event(
+                    crate::player::PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    cx,
+                );
+            }
+            assert!(
+                reports.try_recv().is_err(),
+                "Signed in, YouTube hears of no play"
+            );
+            assert_eq!(
+                view.library.recent, recent,
+                "Signed out, History keeps no play"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated desktop and libmpv; stopped player, null audio, synthetic radio"]
 fn next_reaches_radio_past_a_disliked_queue_tail() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {

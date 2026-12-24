@@ -88,6 +88,9 @@ pub(in crate::app) enum Overlay {
     Settings,
     /// The choices for a settings field, its focus handle and its bounds.
     SettingChoices(SettingMenu, Option<FocusHandle>, Rc<Cell<Bounds<Pixels>>>),
+    /// The confirmation above Settings before a guest's History empties, and the row that
+    /// opened it.
+    ClearHistory(Option<FocusHandle>),
     SignIn {
         error: Option<String>,
     },
@@ -715,7 +718,7 @@ impl Music {
 
     pub(in crate::app) fn focus_scope(&self, window: &Window) -> &FocusHandle {
         match self.overlay_kind() {
-            Some(Overlay::SettingChoices(..)) => &self.settings_focus,
+            Some(Overlay::SettingChoices(..) | Overlay::ClearHistory(_)) => &self.settings_focus,
             Some(_) => &self.overlay_focus,
             None if self.guide_drawer
                 && f32::from(window.viewport_size().width) < GUIDE_DRAWER_BELOW =>
@@ -1216,7 +1219,9 @@ impl Music {
             }
             Overlay::SignIn { error } => self.sign_in_dialog(error.as_deref(), cx),
             Overlay::SignInPrompt(prompt) => self.sign_in_prompt_popover(*prompt, window, cx),
-            Overlay::Settings | Overlay::SettingChoices(..) => self.settings_dialog(window, cx),
+            Overlay::Settings | Overlay::SettingChoices(..) | Overlay::ClearHistory(_) => {
+                self.settings_dialog(window, cx)
+            }
             Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
             Overlay::Share(share) => self.share_dialog(share, window, cx),
             Overlay::Help => self.shortcuts_dialog(window, cx),
