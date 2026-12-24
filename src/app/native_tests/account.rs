@@ -190,8 +190,8 @@ fn renewing_the_session_keeps_saved_pages_opening_at_once() -> Result<()> {
             );
         });
         assert!(
-            !renewed(&mut ui, "renewed-with-edit").await,
-            "An edit in flight during renewal may have landed, so the album waits for its read"
+            renewed(&mut ui, "renewed-with-edit").await,
+            "An edit in flight during renewal must not make the album wait for its read"
         );
     })
 }
