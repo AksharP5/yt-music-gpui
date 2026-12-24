@@ -3,24 +3,25 @@
 //! Downloads the official release archive directly in Rust, resolves the release
 //! tag to its commit (peeling annotated tags), verifies both the published
 //! SHA-256 digest and a signed Sigstore SLSA v1 build provenance attestation
-//! natively in Rust, validates runtime pins and system libraries before
+//! natively in Rust, downloads the yt-dlp and Deno the archive pins when the
+//! installed copies differ, checks them and the system libraries before
 //! touching installed files, preserves user-modified files, and updates the
 //! manifest and targets atomically with rollback support. Never downloads or
 //! executes `install.sh`, and never falls back to checksum-only installation.
 
 use super::release::{
     BINARY_CHECK_TIMEOUT, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE, ReleaseSource,
-    VerifyProvenanceFn, download_client, find_safe_tool_on_path, install_failure, is_sha256_hex,
+    VerifyProvenanceFn, download_bytes, download_client, find_safe_tool_on_path, is_sha256_hex,
     open_safe_dir, path_to_cstr, run_command_with_timeout, sha256_hex, stat_fd,
     verify_provenance_native,
 };
 use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
-use flate2::read::GzDecoder;
+use flate2::read::{DeflateDecoder, GzDecoder};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    ffi::{CString, OsStr, OsString},
+    ffi::{CString, OsString},
     fs,
     io::{self, Read, Write},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -30,6 +31,7 @@ use std::{
 };
 
 const MAX_ARCHIVE_DOWNLOAD_BYTES: usize = 150_000_000;
+const MAX_YTDLP_DOWNLOAD_BYTES: usize = 20_000_000;
 const MAX_ENTRY_BYTES: usize = 200_000_000;
 const MAX_UNPACKED_TOTAL_BYTES: usize = 250_000_000;
 
@@ -56,6 +58,12 @@ const MANAGED_ARCHIVE_FILES: &[&str] = &[
     // Replace the binary last so desktop/license assets match or roll back cleanly.
     "yt-music-gpui",
 ];
+
+/// The release archive only names these with their hashes. They come from their own projects.
+const HELPERS: &[&str] = &["yt-dlp", "deno"];
+
+/// The yt-dlp the running app started with, under a name no update replaces.
+const RUNNING_YTDLP: &str = ".yt-dlp-running";
 
 const REQUIRED_SHARED_LIBS: &[&str] = &[
     "libmpv.so.2",
@@ -533,73 +541,150 @@ fn check_required_shared_libraries() -> Result<()> {
     Ok(())
 }
 
-fn check_deno_version(deno_path: &Path, expected_version: &str) -> Result<()> {
-    let mut command = Command::new(deno_path);
-    command.env_clear().arg("--version");
-    let output = run_command_with_timeout(command, BINARY_CHECK_TIMEOUT)?;
-    if !output.status.success() {
-        bail!("Could not verify installed Deno runtime version");
+fn reports_version(program: &Path, args: &[&str], expected: &str) -> Result<bool> {
+    let mut command = Command::new(program);
+    command.env_clear().args(args);
+    if let Some(path_env) = std::env::var_os("PATH") {
+        command.env("PATH", path_env);
     }
+    let output = run_command_with_timeout(command, BINARY_CHECK_TIMEOUT)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let prefix = format!("deno {expected_version}");
-    let first_line = stdout.lines().next().unwrap_or("");
-    let matches = first_line == prefix
-        || first_line
-            .strip_prefix(&prefix)
-            .is_some_and(|rest| rest.starts_with(' '));
-    if !matches {
-        return Err(InstallFailure::RuntimeUpgradeRequired(format!(
-            "This release updates the bundled Deno runtime to {expected_version}. Run the installer from the release page."
-        ))
-        .into());
+    Ok(output.status.success()
+        && stdout
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix(expected))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')))
+}
+
+fn download_pinned(
+    hooks: &InstallHooks<'_>,
+    path: &str,
+    max_bytes: usize,
+    sha256: &str,
+) -> Result<Vec<u8>> {
+    let bytes = download_bytes(
+        hooks.client,
+        &format!("{}/{path}", hooks.helper_download_base),
+        None,
+        max_bytes,
+        hooks.enforce_allowlist,
+    )?;
+    if sha256_hex(&bytes) != sha256 {
+        bail!("{path} does not match the hash this release pins");
+    }
+    Ok(bytes)
+}
+
+/// Reads the only file in Deno's release zip, which has already matched its pinned hash.
+fn unzip_deno(archive: &[u8]) -> Result<Vec<u8>> {
+    const DEFLATED: [u8; 2] = [8, 0];
+    let length = |start: usize| {
+        archive
+            .get(start..start + 2)
+            .map(|bytes| usize::from(u16::from_le_bytes([bytes[0], bytes[1]])))
+    };
+    let body = (|| {
+        let name = 30..30 + length(26)?;
+        let deno = archive.starts_with(b"PK\x03\x04")
+            && archive.get(8..10)? == DEFLATED
+            && archive.get(name.clone())? == b"deno";
+        deno.then_some(archive.get(name.end + length(28)?..)?)
+    })()
+    .context("Unexpected Deno release archive")?;
+    let mut deno = Vec::new();
+    DeflateDecoder::new(body)
+        .take(MAX_ENTRY_BYTES as u64 + 1)
+        .read_to_end(&mut deno)
+        .context("Could not unpack Deno")?;
+    if deno.len() > MAX_ENTRY_BYTES {
+        bail!("Deno exceeds the size limit");
+    }
+    Ok(deno)
+}
+
+fn stage_helper(
+    stage: &Path,
+    name: &str,
+    bytes: &[u8],
+    args: &[&str],
+    expected: &str,
+) -> Result<()> {
+    let staged = stage.join(name);
+    fs::write(&staged, bytes)?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700))?;
+    if !reports_version(&staged, args, expected)? {
+        bail!("The {name} this release needs does not run on this system");
     }
     Ok(())
 }
 
-fn verify_runtime_pins(
+/// Downloads each helper whose installed copy is not the one this release pins.
+fn changed_helpers(
     paths: &InstallPaths,
     manifest: &Manifest,
     pins: &RuntimePins,
-    path_env: Option<&OsStr>,
-) -> Result<()> {
-    let ytdlp_path = paths.target("yt-dlp")?;
-    let installed_ytdlp = read_safe_file(ytdlp_path).map_err(|_| {
-        anyhow!(
-            "Installed yt-dlp helper is missing or unsafe. Run the installer from the release page."
-        )
-    })?;
-    if sha256_hex(&installed_ytdlp) != pins.ytdlp_sha256 {
-        return Err(InstallFailure::RuntimeUpgradeRequired(format!(
-            "This release updates yt-dlp to {}. Run the installer from the release page.",
-            pins.ytdlp_version
-        ))
-        .into());
+    stage: &Path,
+    hooks: &InstallHooks<'_>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let installed_hash = |name| -> Result<Option<String>> {
+        let path = paths.target(name)?;
+        if !file_exists_in_safe_dir(path)? {
+            return Ok(None);
+        }
+        Ok(Some(sha256_hex(&read_safe_file(path)?)))
+    };
+    let mut changed = BTreeMap::new();
+
+    if installed_hash("yt-dlp")?.as_ref() != Some(&pins.ytdlp_sha256) {
+        let version = &pins.ytdlp_version;
+        let ytdlp = download_pinned(
+            hooks,
+            &format!("yt-dlp/yt-dlp/releases/download/{version}/yt-dlp"),
+            MAX_YTDLP_DOWNLOAD_BYTES,
+            &pins.ytdlp_sha256,
+        )?;
+        let args = ["--ignore-config", "--no-plugin-dirs", "--version"];
+        stage_helper(stage, "yt-dlp", &ytdlp, &args, version)?;
+        changed.insert("yt-dlp".into(), ytdlp);
     }
 
-    let private_deno = paths.target("deno")?;
-    let has_private_deno = manifest.contains_key("deno") || file_exists_in_safe_dir(private_deno)?;
-    if has_private_deno {
-        let Some(entry) = manifest.get("deno") else {
-            bail!(
-                "Private Deno binary is not tracked in install-manifest.json. Run the installer from the release page."
-            );
-        };
-        let bytes = read_safe_file(private_deno).map_err(|_| {
-            anyhow!(
-                "Private Deno binary is missing or unsafe. Run the installer from the release page."
-            )
-        })?;
-        let digest = sha256_hex(&bytes);
-        if digest != entry.sha256 && entry.previous_sha256.as_deref() != Some(digest.as_str()) {
-            bail!(
-                "Private Deno binary was modified outside the installer. Run the installer from the release page."
-            );
+    let expected = format!("deno {}", pins.deno_version);
+    let current = match installed_hash("deno")? {
+        Some(hash) => {
+            let untouched = manifest.get("deno").is_some_and(|entry| {
+                entry.sha256 == hash || entry.previous_sha256.as_ref() == Some(&hash)
+            });
+            untouched && reports_version(paths.target("deno")?, &["--version"], &expected)?
         }
-        check_deno_version(private_deno, &pins.deno_version)?;
-    } else if find_safe_tool_on_path("deno", path_env).is_none() {
-        bail!("No supported Deno runtime found. Run the installer from the release page.");
+        None => find_safe_tool_on_path("deno", hooks.path_env.as_deref()).is_some(),
+    };
+    if !current {
+        let archive = download_pinned(
+            hooks,
+            &format!(
+                "denoland/deno/releases/download/v{}/deno-x86_64-unknown-linux-gnu.zip",
+                pins.deno_version
+            ),
+            usize::try_from(pins.deno_size)?,
+            &pins.deno_sha256,
+        )?;
+        let deno = unzip_deno(&archive)?;
+        stage_helper(stage, "deno", &deno, &["--version"], &expected)?;
+        changed.insert("deno".into(), deno);
     }
-    Ok(())
+    Ok(changed)
+}
+
+/// Gives the running app a yt-dlp that stays the same when an update replaces the installed one:
+/// signed-in playback needs exactly the version this app was built with.
+pub fn hold_ytdlp(installed: &Path) -> PathBuf {
+    let running = installed.with_file_name(RUNNING_YTDLP);
+    let _ = fs::remove_file(&running);
+    match fs::hard_link(installed, &running) {
+        Ok(()) => running,
+        Err(_) => installed.to_owned(),
+    }
 }
 
 fn verify_staged_binary(
@@ -662,8 +747,9 @@ fn apply_staged_files(
         bail!("The installed yt-music-gpui binary was modified outside the installer.");
     }
 
+    let helpers = HELPERS.iter().filter(|name| unpacked.contains_key(**name));
     let mut plans = Vec::new();
-    for &name in MANAGED_ARCHIVE_FILES {
+    for &name in helpers.chain(MANAGED_ARCHIVE_FILES) {
         let dest = paths.target(name)?.to_path_buf();
         let raw_content = unpacked
             .get(name)
@@ -673,7 +759,8 @@ fn apply_staged_files(
         } else {
             raw_content.clone()
         };
-        let mode = if name == "yt-music-gpui" {
+        let is_helper = HELPERS.contains(&name);
+        let mode = if is_helper || name == "yt-music-gpui" {
             0o755
         } else {
             0o644
@@ -695,7 +782,8 @@ fn apply_staged_files(
                 let current_hash = sha256_hex(&current_bytes);
                 let matches_manifest = current_hash == entry.sha256
                     || entry.previous_sha256.as_deref() == Some(current_hash.as_str());
-                if !matches_manifest {
+                // The app only runs the helpers it pins, so a changed copy is no use to keep.
+                if !matches_manifest && !is_helper {
                     if name == "yt-music-gpui" {
                         bail!(
                             "The installed yt-music-gpui binary was modified outside the installer."
@@ -807,6 +895,7 @@ struct InstallHooks<'a> {
     client: &'a reqwest::blocking::Client,
     api_base: &'a str,
     release_download_base: &'a str,
+    helper_download_base: &'a str,
     enforce_allowlist: bool,
     path_env: Option<OsString>,
     verify_provenance: VerifyProvenanceFn<'a>,
@@ -862,19 +951,25 @@ fn install_release_with(
         MAX_ARCHIVE_DOWNLOAD_BYTES,
     )?;
 
-    let unpacked = unpack_release_tar_gz(&archive_bytes)?;
+    let mut unpacked = unpack_release_tar_gz(&archive_bytes)?;
     let pins_bytes = unpacked
         .get("runtime-pins.json")
         .ok_or_else(|| anyhow!("Release archive is missing runtime-pins.json"))?;
     let pins = RuntimePins::parse(pins_bytes)?;
 
-    verify_runtime_pins(paths, &manifest, &pins, hooks.path_env.as_deref())?;
     (hooks.verify_libraries)()?;
 
     let staged_binary = unpacked
         .get("yt-music-gpui")
         .ok_or_else(|| anyhow!("Release archive is missing yt-music-gpui"))?;
     (hooks.verify_binary)(stage.path(), staged_binary, version)?;
+    unpacked.extend(changed_helpers(
+        paths,
+        &manifest,
+        &pins,
+        stage.path(),
+        hooks,
+    )?);
 
     apply_staged_files(
         paths,
@@ -886,15 +981,16 @@ fn install_release_with(
 }
 
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
-    let paths = InstallPaths::from_env().map_err(install_failure)?;
+    let paths = InstallPaths::from_env().map_err(InstallFailure::from)?;
     let path_env = std::env::var_os("PATH");
-    let client = download_client().map_err(install_failure)?;
+    let client = download_client().map_err(InstallFailure::from)?;
 
     let mut write_file = atomic_write_safe;
     let mut hooks = InstallHooks {
         client,
         api_base: GITHUB_API_BASE,
         release_download_base: GITHUB_RELEASE_DOWNLOAD_BASE,
+        helper_download_base: "https://github.com",
         enforce_allowlist: true,
         path_env,
         verify_provenance: &verify_provenance_native,
@@ -903,7 +999,7 @@ pub fn install_release(version: Version) -> std::result::Result<(), InstallFailu
         write_file: &mut write_file,
     };
 
-    install_release_with(&paths, version, &mut hooks).map_err(install_failure)
+    install_release_with(&paths, version, &mut hooks).map_err(InstallFailure::from)
 }
 
 #[cfg(test)]
@@ -1175,6 +1271,7 @@ mod tests {
             client: &client,
             api_base: &format!("{base}/api"),
             release_download_base: &format!("{base}/dl"),
+            helper_download_base: &format!("{base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &verify_prov,
@@ -1205,8 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_sha_mismatch_attestation_failure_and_changed_runtime_pins_without_touching_install()
-    {
+    fn rejects_sha_mismatch_attestation_failure_and_tampered_helpers_without_touching_install() {
         let ytdlp = b"fake-ytdlp-zipapp";
         let (_root, paths, bin) = setup_fake_home(ytdlp, "2.9.8");
         let original_bin = fs::read(&bin).unwrap();
@@ -1230,6 +1326,7 @@ mod tests {
             client: &client,
             api_base: &format!("{bad_sha_base}/api"),
             release_download_base: &format!("{bad_sha_base}/dl"),
+            helper_download_base: &format!("{bad_sha_base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1238,7 +1335,7 @@ mod tests {
             write_file: &mut write_file,
         };
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
-        assert!(matches!(install_failure(err), InstallFailure::Other(_)));
+        assert!(err.to_string().contains("SHA-256"), "{err}");
         assert_eq!(fs::read(&bin).unwrap(), original_bin);
 
         // 2. Attestation failure (never falls back to checksum-only)
@@ -1253,6 +1350,7 @@ mod tests {
             client: &client,
             api_base: &format!("{good_base}/api"),
             release_download_base: &format!("{good_base}/dl"),
+            helper_download_base: &format!("{good_base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| bail!("sigstore provenance verification failed"),
@@ -1261,27 +1359,27 @@ mod tests {
             write_file: &mut write_file,
         };
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
-        assert!(matches!(install_failure(err), InstallFailure::Other(_)));
+        assert!(err.to_string().contains("provenance"), "{err}");
         assert_eq!(fs::read(&bin).unwrap(), original_bin);
 
-        // 3. Changed yt-dlp pin forces manual installer
+        // 3. A helper that differs from its pin
         let changed_pins = make_pins_json(b"newer-ytdlp-bytes", "2.9.8");
         let changed_archive = make_valid_archive(
             new_bin,
             b"[Desktop Entry]\nExec=yt-music-gpui\n",
             &changed_pins,
         );
-        let pin_base = start_fixture_server(fixture_routes(
-            v(0, 2, 54),
-            &changed_archive,
-            None,
-            &commit_sha,
-            &tag_sha,
-        ));
+        let mut routes = fixture_routes(v(0, 2, 54), &changed_archive, None, &commit_sha, &tag_sha);
+        routes.insert(
+            "/helpers/yt-dlp/yt-dlp/releases/download/2026.03.17/yt-dlp".into(),
+            b"tampered-ytdlp-bytes".to_vec(),
+        );
+        let pin_base = start_fixture_server(routes);
         let mut hooks = InstallHooks {
             client: &client,
             api_base: &format!("{pin_base}/api"),
             release_download_base: &format!("{pin_base}/dl"),
+            helper_download_base: &format!("{pin_base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1290,30 +1388,67 @@ mod tests {
             write_file: &mut write_file,
         };
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
-        assert!(matches!(
-            install_failure(err),
-            InstallFailure::RuntimeUpgradeRequired(reason) if reason.contains("yt-dlp")
-        ));
+        assert!(err.to_string().contains("does not match"), "{err}");
         assert_eq!(fs::read(&bin).unwrap(), original_bin);
+        assert_eq!(fs::read(paths.target("yt-dlp").unwrap()).unwrap(), ytdlp);
+    }
 
-        // 4. Changed private Deno pin also forces the manual installer
-        let deno_pins = make_pins_json(ytdlp, "2.9.9");
-        let deno_archive = make_valid_archive(
+    fn zip_deno(deno: &[u8]) -> Vec<u8> {
+        let mut zip = vec![0; 30];
+        zip[..4].copy_from_slice(b"PK\x03\x04");
+        zip[8] = 8;
+        zip[26] = 4;
+        zip.extend_from_slice(b"deno");
+        let mut encoder = flate2::write::DeflateEncoder::new(zip, Compression::fast());
+        encoder.write_all(deno).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn a_release_with_newer_helpers_installs_them_while_the_running_app_keeps_its_own() {
+        let old_ytdlp = b"#!/bin/sh\necho 2026.03.17\n";
+        let (_root, paths, bin) = setup_fake_home(old_ytdlp, "2.9.8");
+        let running_ytdlp = hold_ytdlp(paths.target("yt-dlp").unwrap());
+
+        let new_bin = b"#!/bin/sh\necho 'yt-music-gpui 0.2.54'\n";
+        let new_ytdlp = b"#!/bin/sh\necho 2026.12.12\n";
+        let new_deno = b"#!/bin/sh\necho 'deno 2.9.9 (release)'\n";
+        let deno_zip = zip_deno(new_deno);
+        let pins = format!(
+            r#"{{"ytdlp_version":"2026.12.12","ytdlp_sha256":"{}","deno_version":"2.9.9","deno_sha256":"{}","deno_size":{}}}"#,
+            sha256_hex(new_ytdlp),
+            sha256_hex(&deno_zip),
+            deno_zip.len(),
+        );
+        let archive = make_valid_archive(
             new_bin,
             b"[Desktop Entry]\nExec=yt-music-gpui\n",
-            &deno_pins,
+            pins.as_bytes(),
         );
-        let deno_base = start_fixture_server(fixture_routes(
+        let mut routes = fixture_routes(
             v(0, 2, 54),
-            &deno_archive,
+            &archive,
             None,
-            &commit_sha,
-            &tag_sha,
-        ));
+            &"1".repeat(40),
+            &"2".repeat(40),
+        );
+        routes.insert(
+            "/helpers/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp".into(),
+            new_ytdlp.to_vec(),
+        );
+        routes.insert(
+            "/helpers/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip"
+                .into(),
+            deno_zip,
+        );
+        let base = start_fixture_server(routes);
+        let client = test_client();
+        let mut write_file = atomic_write_safe;
         let mut hooks = InstallHooks {
             client: &client,
-            api_base: &format!("{deno_base}/api"),
-            release_download_base: &format!("{deno_base}/dl"),
+            api_base: &format!("{base}/api"),
+            release_download_base: &format!("{base}/dl"),
+            helper_download_base: &format!("{base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1321,12 +1456,26 @@ mod tests {
             verify_binary: &verify_staged_binary,
             write_file: &mut write_file,
         };
-        let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
-        assert!(matches!(
-            install_failure(err),
-            InstallFailure::RuntimeUpgradeRequired(reason) if reason.contains("Deno runtime to 2.9.9")
-        ));
-        assert_eq!(fs::read(&bin).unwrap(), original_bin);
+
+        install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap();
+
+        assert_eq!(fs::read(&bin).unwrap(), new_bin);
+        let (manifest, _) = load_and_validate_manifest(&paths).unwrap();
+        for (name, content) in [("yt-dlp", &new_ytdlp[..]), ("deno", &new_deno[..])] {
+            let path = paths.target(name).unwrap();
+            assert_eq!(fs::read(path).unwrap(), content);
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            assert_eq!(manifest[name].sha256, sha256_hex(content));
+            assert_eq!(manifest[name].previous_sha256, None);
+        }
+        assert_eq!(fs::read(running_ytdlp).unwrap(), old_ytdlp);
+        assert_eq!(
+            fs::read(hold_ytdlp(paths.target("yt-dlp").unwrap())).unwrap(),
+            new_ytdlp
+        );
     }
 
     #[test]
@@ -1361,6 +1510,7 @@ mod tests {
             client: &client,
             api_base: &format!("{base}/api"),
             release_download_base: &format!("{base}/dl"),
+            helper_download_base: &format!("{base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1399,6 +1549,7 @@ mod tests {
             client: &client,
             api_base: &format!("{base}/api"),
             release_download_base: &format!("{base}/dl"),
+            helper_download_base: &format!("{base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1466,6 +1617,7 @@ mod tests {
             client: &client,
             api_base: &format!("{base}/api"),
             release_download_base: &format!("{base}/dl"),
+            helper_download_base: &format!("{base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1498,6 +1650,7 @@ mod tests {
             client: &client,
             api_base: &format!("{base}/api"),
             release_download_base: &format!("{base}/dl"),
+            helper_download_base: &format!("{base}/helpers"),
             enforce_allowlist: false,
             path_env: std::env::var_os("PATH"),
             verify_provenance: &|_| Ok(()),
@@ -1509,13 +1662,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "downloads live v0.2.53 from GitHub and verifies Sigstore provenance natively"]
-    fn live_v0_2_53_verified_install_into_fake_home() {
-        let real_ytdlp = PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join(".local/share/yt-music-gpui/yt-dlp");
-        let ytdlp_bytes = fs::read(&real_ytdlp)
-            .expect("seed fake home with installed yt-dlp matching v0.2.53 pin");
-        let (_root, paths, bin) = setup_fake_home(&ytdlp_bytes, "2.9.8");
+    #[ignore = "downloads live v0.2.72, yt-dlp and Deno from GitHub and verifies them natively"]
+    fn live_v0_2_72_verified_install_replaces_old_helpers_in_a_fake_home() {
+        let (_root, paths, bin) = setup_fake_home(b"older-ytdlp", "2.9.7");
         let path_env = std::env::var_os("PATH");
         let client = download_client().unwrap();
         let mut write_file = atomic_write_safe;
@@ -1523,6 +1672,7 @@ mod tests {
             client,
             api_base: GITHUB_API_BASE,
             release_download_base: GITHUB_RELEASE_DOWNLOAD_BASE,
+            helper_download_base: "https://github.com",
             enforce_allowlist: true,
             path_env,
             verify_provenance: &verify_provenance_native,
@@ -1531,16 +1681,20 @@ mod tests {
             write_file: &mut write_file,
         };
 
-        install_release_with(&paths, v(0, 2, 53), &mut hooks).unwrap();
+        install_release_with(&paths, v(0, 2, 72), &mut hooks).unwrap();
 
         let output = Command::new(&bin).arg("--version").output().unwrap();
         assert!(output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            stdout.starts_with("yt-music-gpui 0.2.53\n"),
+            stdout.starts_with("yt-music-gpui 0.2.72\n"),
             "unexpected installed version output: {stdout}"
         );
         let (manifest, _) = load_and_validate_manifest(&paths).unwrap();
         assert_eq!(manifest["yt-music-gpui"].previous_sha256, None);
+        let deno = paths.target("deno").unwrap();
+        assert!(reports_version(deno, &["--version"], "deno 2.9.8").unwrap());
+        let ytdlp = paths.target("yt-dlp").unwrap();
+        assert!(reports_version(ytdlp, &["--version"], "2026.12.12").unwrap());
     }
 }

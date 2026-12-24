@@ -338,6 +338,16 @@ try:
                     os.close(fd)
             except FileNotFoundError:
                 pass
+        if saved:
+            # The app's own link to the yt-dlp it last started with.
+            try:
+                fd = directory(private)
+                try:
+                    os.unlink('.yt-dlp-running', dir_fd=fd)
+                finally:
+                    os.close(fd)
+            except FileNotFoundError:
+                pass
         if kept:
             atomic_write(manifest, json.dumps(kept).encode(), 0o600)
         elif saved:

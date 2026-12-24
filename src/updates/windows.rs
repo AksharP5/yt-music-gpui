@@ -114,13 +114,13 @@ fn is_safe_name(name: &str) -> bool {
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
     let folder = check_can_install()?;
     let source = ReleaseSource {
-        client: release::download_client().map_err(release::install_failure)?,
+        client: release::download_client().map_err(InstallFailure::from)?,
         api_base: release::GITHUB_API_BASE,
         download_base: release::GITHUB_RELEASE_DOWNLOAD_BASE,
         enforce_allowlist: true,
         verify_provenance: &verify_provenance_native,
     };
-    let staged = stage_release(&folder, version, &source).map_err(release::install_failure)?;
+    let staged = stage_release(&folder, version, &source).map_err(InstallFailure::from)?;
     *STAGED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(staged);
@@ -148,14 +148,14 @@ fn app_folder(exe: &Path) -> Option<PathBuf> {
 }
 
 fn check_can_install() -> std::result::Result<PathBuf, InstallFailure> {
-    let exe = app_exe().map_err(|error| InstallFailure::Other(error.to_string()))?;
+    let exe = app_exe().map_err(|error| InstallFailure(error.to_string()))?;
     let folder = release_folder(&exe).ok_or_else(|| {
-        InstallFailure::Other(
+        InstallFailure(
             "YouTube Music isn't running from its release folder. Update from the release page."
                 .into(),
         )
     })?;
-    check_can_replace(&folder, &exe).map_err(InstallFailure::Other)?;
+    check_can_replace(&folder, &exe).map_err(InstallFailure)?;
     Ok(folder)
 }
 

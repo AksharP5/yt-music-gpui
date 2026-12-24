@@ -40,7 +40,7 @@ static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
 
 pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
     let bundle = check_can_install()?;
-    let client = release::download_client().map_err(release::install_failure)?;
+    let client = release::download_client().map_err(InstallFailure::from)?;
     let source = ReleaseSource {
         client,
         api_base: release::GITHUB_API_BASE,
@@ -48,7 +48,7 @@ pub fn install_release(version: Version) -> std::result::Result<(), InstallFailu
         enforce_allowlist: true,
         verify_provenance: &verify_provenance_native,
     };
-    let staged = install_bundle(&bundle, version, &source).map_err(release::install_failure)?;
+    let staged = install_bundle(&bundle, version, &source).map_err(InstallFailure::from)?;
     let earlier = STAGED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -65,15 +65,15 @@ pub fn install_blocker() -> Option<String> {
 }
 
 fn check_can_install() -> std::result::Result<PathBuf, InstallFailure> {
-    let bundle = running_bundle().map_err(release::install_failure)?;
+    let bundle = running_bundle().map_err(InstallFailure::from)?;
     let folder = bundle
         .parent()
-        .ok_or_else(|| InstallFailure::Other("The app has no enclosing folder.".into()))?;
+        .ok_or_else(|| InstallFailure("The app has no enclosing folder.".into()))?;
     if !is_writable(folder) {
-        return Err(InstallFailure::Other(unwritable_folder_message(folder)));
+        return Err(InstallFailure(unwritable_folder_message(folder)));
     }
     if !can_swap_in(folder) {
-        return Err(InstallFailure::Other(format!(
+        return Err(InstallFailure(format!(
             "The disk holding {} can't replace apps in place. Update from the release page.",
             folder.display()
         )));
