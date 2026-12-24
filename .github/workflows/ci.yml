@@ -134,26 +134,84 @@ jobs:
           player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
           player::tests::verifies_https_with_the_installed_libmpv
 
-  performance:
+  # Each measure needs its own long build, so each gets a machine. The base was built and saved as
+  # the candidate of the pull request that became it, so only the candidate is built here.
+  performance-measures:
+    name: performance (${{ matrix.measure }})
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        measure: [size, playback, startup]
+    env:
+      MEASURE: ${{ matrix.measure }}
+      # A PR checks out its merge into main, so the first parent is the main it is
+      # measured against. pull_request.base.sha can name an older main that the
+      # two-commit fetch doesn't include.
+      BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/setup
-      - run: bin/test-performance-builds
+        with:
+          cache-key: ${{ matrix.measure }}
+      - if: matrix.measure == 'startup'
+        run: bin/test-performance-builds
       # Startup is timed in a virtual display with Mesa's software Vulkan.
       - name: Install a virtual display
+        if: matrix.measure == 'startup'
         run: sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers dbus
-      - name: Compare release size, playback, lookup requests and startup against the PR base
-        # A PR checks out its merge into main, so the first parent is the main it is
-        # measured against. pull_request.base.sha can name an older main that the
-        # two-commit fetch doesn't include.
+      - name: Fetch the base's saved build
+        id: builds
         env:
-          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.sha }}
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" bin/check-performance "$BASE"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Names a build by what went into it: the tracked files, the compiler and the build script.
+          name() {
+            { git ls-tree -r "$1"; rustc -vV; cat bin/check-performance; } | sha256sum |
+              sed "s/^\(.\{32\}\).*/performance-$MEASURE-\1/"
+          }
+          echo "candidate=$(name HEAD)" >> "$GITHUB_OUTPUT"
+          base=$(name "$BASE")
+          # Forks can upload any file under any name, so only this repository's runs count.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$base" --jq '
+            [.artifacts[] | select(.expired == false and
+              .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty') || run=
+          if [[ -n "$run" ]] && gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$base" --dir builds/base; then
+            echo "Using the base's build from run $run."
+          else
+            rm -rf builds/base
+            echo "No saved build of the base, so this job builds it too."
+          fi
+      - name: Compare against the PR base
+        run: >-
+          ${{ matrix.measure == 'startup' && 'xvfb-run -a -s "-screen 0 1920x1080x24"' || '' }}
+          bin/check-performance "$BASE" --only "$MEASURE" --builds builds
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() && steps.builds.outputs.candidate }}
+        with:
+          name: ${{ steps.builds.outputs.candidate }}
+          path: builds/candidate/${{ matrix.measure }}
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
+  # The required check: passes only when every measure passed.
+  performance:
+    needs: performance-measures
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULT: ${{ needs.performance-measures.result }}
+        run: test "$RESULT" = success
 
   # Opens real windows in a virtual display, rendered with Mesa's software Vulkan. The runner has
   # no audio server, so playback stays silent.

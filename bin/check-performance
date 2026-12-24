@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare two locked Linux release builds: size, local playback, lookup requests and startup."""
+import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -15,36 +16,39 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
-# Gated against the base: (label, key, unit). Binary size fails the check; the
+# Each needs its own build, so CI gives each its own machine.
+MEASURES = ("size", "playback", "startup")
+# Gated against the base: (measure, label, key, unit). Binary size fails the check; the
 # timings only warn, since shared runners vary. Request counts do not vary, so
 # any increase fails.
 BUDGETS = (
-    ("Stripped binary", "binary_bytes", "bytes"),
-    ("First play", "first_position_ms", "ms"),
-    ("Warm switch", "warm_switch_ms", "ms"),
-    ("Requests for a prepared play", "prepared_play_requests", "requests"),
-    ("Requests for the first unprepared play", "cold_play_requests", "requests"),
-    ("Requests for a later unprepared play", "warm_play_requests", "requests"),
+    ("size", "Stripped binary", "binary_bytes", "bytes"),
+    ("playback", "First play", "first_position_ms", "ms"),
+    ("playback", "Warm switch", "warm_switch_ms", "ms"),
+    ("playback", "Requests for a prepared play", "prepared_play_requests", "requests"),
+    ("playback", "Requests for the first unprepared play", "cold_play_requests", "requests"),
+    ("playback", "Requests for a later unprepared play", "warm_play_requests", "requests"),
 )
 # Reported only: these vary too much on shared runners to gate.
 REPORTED = (
-    ("Playback test PSS with local audio", "playing_pss_mib", "MiB"),
-    ("Launch to first frame", "first_frame_ms", "ms"),
-    ("Launch to Home, from a fixture", "home_frame_ms", "ms"),
-    ("PSS on Home, settled", "home_pss_mib", "MiB"),
+    ("playback", "Playback test PSS with local audio", "playing_pss_mib", "MiB"),
+    ("startup", "Launch to first frame", "first_frame_ms", "ms"),
+    ("startup", "Launch to Home, from a fixture", "home_frame_ms", "ms"),
+    ("startup", "PSS on Home, settled", "home_pss_mib", "MiB"),
 )
 STARTUP_RUNS = 5
 
 
-def build(root, target, revision, scratch, name):
-    """Return the stripped binary's size, a test binary and a binary with startup marks."""
+def build(root, target, revision, measure, destination):
+    """Save what one measure needs: the stripped size, a test binary, or an app with startup marks."""
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
 
     def compile_target(selection, test, *cfg):
         # Distinguish the app's Cargo fingerprints without rebuilding shared dependencies.
         # Cargo can otherwise reuse a newer checkout's binary for an older source tree.
         output = subprocess.check_output([
-            "cargo", "rustc", *selection, "--locked", "--message-format=json-render-diagnostics",
+            "cargo", "rustc", "--bin", "yt-music-gpui", *selection, "--locked",
+            "--message-format=json-render-diagnostics",
             "--", "--cfg", f'ytm_benchmark_revision="{revision}"', *cfg,
         ], cwd=root, env=env, text=True)
         path, = (
@@ -55,37 +59,22 @@ def build(root, target, revision, scratch, name):
         )
         return Path(path)
 
-    size = compile_target(["--bin", "yt-music-gpui", "--release"], test=False).stat().st_size
-    tests = scratch / f"{name}-test"
-    # The app's own unit tests, built optimized without fat LTO; rustc flags reach only one target.
-    shutil.copy2(
-        compile_target(
-            [
-                "--bin", "yt-music-gpui", "--profile", "bench",
-                "--config", "profile.bench.lto=false",
-                "--config", "profile.bench.codegen-units=16",
-            ],
-            test=True,
-        ),
-        tests,
-    )
-    # A base from before the marks existed builds the same app and reports no startup times.
-    # Startup timings are reported-only and compared symmetrically between base and candidate, so
-    # skip cross-crate fat LTO and single-CGU serialization here.
-    app = scratch / f"{name}-app"
-    shutil.copy2(
-        compile_target(
-            [
-                "--bin", "yt-music-gpui", "--release",
-                "--config", "profile.release.lto=false",
-                "--config", "profile.release.codegen-units=16",
-            ],
-            False,
-            "--cfg", "ytm_perf",
-        ),
-        app,
-    )
-    return size, tests, app
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if measure == "size":
+        binary = compile_target(["--release"], test=False)
+        destination.write_text(str(binary.stat().st_size))
+    elif measure == "playback":
+        # The app's own unit tests, built optimized without fat LTO; rustc flags reach only one target.
+        shutil.copy2(compile_target(["--profile", "bench"], test=True), destination)
+    else:
+        # A base from before the marks existed builds the same app and reports no startup times.
+        # Startup timings are reported-only and compared symmetrically between base and candidate, so
+        # skip cross-crate fat LTO and single-CGU serialization here.
+        shutil.copy2(compile_target([
+            "--release",
+            "--config", "profile.release.lto=false",
+            "--config", "profile.release.codegen-units=16",
+        ], False, "--cfg", "ytm_perf"), destination)
 
 
 def stage_extractor(destination, source):
@@ -129,7 +118,13 @@ def run_test(executable, home, name, prefix):
     return lines[0] if lines else None
 
 
-def measure(executable, home):
+def executable(path):
+    """Workflow artifacts drop the executable bit."""
+    path.chmod(0o755)
+    return path
+
+
+def measure_playback(executable, home):
     samples = run_test(executable, home, "measure_local_guest_playback", "playback_samples ")
     result = {key: statistics.median(values) for key, values in samples.items()}
     result |= run_test(executable, home, "measure_play_requests", "play_requests ") or {}
@@ -263,7 +258,7 @@ def measure_startup(apps, home, scratch):
     }
 
 
-def report(base, candidate, before, after, startup_note):
+def report(base, candidate, measures, before, after, notes):
     budgets = json.loads((ROOT / "bin/performance-budget.json").read_text())
     rows = [
         "### Linux release performance",
@@ -275,8 +270,10 @@ def report(base, candidate, before, after, startup_note):
     ]
     failed = False
     size_limit = budgets["max_binary_bytes"]
-    size_cap_exceeded = after["binary_bytes"] > size_limit
-    for label, key, unit in BUDGETS:
+    size_cap_exceeded = after.get("binary_bytes", 0) > size_limit
+    for measure, label, key, unit in BUDGETS:
+        if measure not in measures:
+            continue
         allowed = budgets[key]
         decimals = 1 if unit == "ms" else 0
         if after.get(key) is None:
@@ -307,25 +304,29 @@ def report(base, candidate, before, after, startup_note):
     if size_cap_exceeded:
         failed = True
         print(f"::error::Stripped binary is {after['binary_bytes']:,} bytes (cap {size_limit:,}).")
-    rows += [
-        "",
-        "| Reported only | Base | Candidate | Change |",
-        "| --- | ---: | ---: | ---: |",
-    ]
-    for label, key, unit in REPORTED:
+    reported = [row[1:] for row in REPORTED if row[0] in measures]
+    if reported:
+        rows += [
+            "",
+            "| Reported only | Base | Candidate | Change |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+    for label, key, unit in reported:
         values = [before.get(key), after.get(key)]
         shown = ["-" if value is None else f"{value:,.1f}" for value in values]
         change = "-" if None in values else f"{values[1] - values[0]:+,.1f}"
         rows.append(f"| {label} ({unit}) | {shown[0]} | {shown[1]} | {change} |")
-    rows += [
-        "",
-        f"The stripped binary is capped at {size_limit:,} bytes.",
-        "Playback uses silent local WAV files and excludes streaming and network latency.",
-        "Playback memory samples use the test process with the app's two-arena glibc cap.",
-        "Requests count what the fast lookup sends between Play and mpv opening the stream, "
-        "against a local server.",
-        startup_note,
-    ]
+    rows.append("")
+    if "size" in measures:
+        rows.append(f"The stripped binary is capped at {size_limit:,} bytes.")
+    if "playback" in measures:
+        rows += [
+            "Playback uses silent local WAV files and excludes streaming and network latency.",
+            "Playback memory samples use the test process with the app's two-arena glibc cap.",
+            "Requests count what the fast lookup sends between Play and mpv opening the stream, "
+            "against a local server.",
+        ]
+    rows += notes
     summary = "\n".join(rows) + "\n"
     print(summary)
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -335,29 +336,35 @@ def report(base, candidate, before, after, startup_note):
 
 
 def main():
-    if not 2 <= len(sys.argv) <= 3:
-        sys.exit("Usage: bin/check-performance BASE_COMMIT [REVIEWED_YT_DLP]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base", metavar="BASE_COMMIT")
+    parser.add_argument("extractor", nargs="?", metavar="REVIEWED_YT_DLP")
+    parser.add_argument("--only", choices=MEASURES, help="run one measure instead of all three")
+    parser.add_argument("--builds", type=Path, metavar="DIR",
+                        help="keep the builds here, and use DIR/base/MEASURE instead of building the base")
+    options = parser.parse_args()
     if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True):
         sys.exit("Commit your changes first: the candidate is measured and labelled as HEAD, so uncommitted "
                  "changes would be credited to the wrong commit or compared against themselves.")
-    base = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", sys.argv[1] + "^{commit}"],
+    base = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", options.base + "^{commit}"],
                                    cwd=ROOT, text=True).strip()
     candidate = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    measures = [options.only] if options.only else list(MEASURES)
     with tempfile.TemporaryDirectory(prefix="yt-music-performance.") as directory:
         scratch = Path(directory)
-        home = scratch / "home"
-        local = home / ".local"
-        share = local / "share"
-        helpers = share / "yt-music-gpui"
-        for folder in [home, local, share, helpers]:
-            folder.mkdir(mode=0o700)
-        stage_extractor(helpers / "yt-dlp", sys.argv[2] if len(sys.argv) == 3 else None)
+        builds = (options.builds or scratch / "builds").resolve()
+
+        def build_all(root, target, revision, name):
+            for measure in measures:
+                if name == "candidate" or not (builds / name / measure).exists():
+                    build(root, target, revision, measure, builds / name / measure)
+
         if base == candidate:
-            candidate_size, candidate_test, candidate_app = build(ROOT, target, candidate, scratch, "candidate")
-            apps = {"candidate": candidate_app}
-            after = dict(measure(candidate_test, home), binary_bytes=candidate_size)
-            before = after
+            build_all(ROOT, target, candidate, "candidate")
+        elif all((builds / "base" / measure).exists() for measure in measures):
+            print(f"Using the saved build of {base[:12]}.")
+            build_all(ROOT, target, candidate, "candidate")
         else:
             base_tree = scratch / "base"
             subprocess.run(["git", "worktree", "add", "--detach", base_tree, base], cwd=ROOT, check=True)
@@ -368,25 +375,38 @@ def main():
                 if (target / "release").is_dir():
                     shutil.copytree(target / "release", base_target / "release", symlinks=True)
                 with ThreadPoolExecutor() as pool:
-                    base_build = pool.submit(build, base_tree, base_target, base, scratch, "base")
-                    candidate_size, candidate_test, candidate_app = build(ROOT, target, candidate, scratch, "candidate")
-                    base_size, base_test, base_app = base_build.result()
-                apps = {"candidate": candidate_app, "base": base_app}
-                before = dict(measure(base_test, home), binary_bytes=base_size)
-                after = dict(measure(candidate_test, home), binary_bytes=candidate_size)
+                    base_build = pool.submit(build_all, base_tree, base_target, base, "base")
+                    build_all(ROOT, target, candidate, "candidate")
+                    base_build.result()
             finally:
                 subprocess.run(["git", "worktree", "remove", base_tree], cwd=ROOT, check=True)
-        startup = measure_startup(apps, home, scratch)
-        if startup is None:
-            note = "Startup was not measured: no X display."
-        elif not startup["candidate"]:
-            note = "Startup was not measured: the app printed no startup marks (output above)."
-        else:
-            after |= startup["candidate"]
-            before |= startup.get("base", startup["candidate"])
-            note = (f"Startup is the median of {STARTUP_RUNS} alternating launches with a fixture Home "
-                    "and no network, rendered in software on CI.")
-        return report(base, candidate, before, after, note)
+
+        names = ("candidate",) if base == candidate else ("base", "candidate")
+        results = {name: {} for name in names}
+        notes = []
+        home = scratch / "home"
+        helpers = home / ".local/share/yt-music-gpui"
+        for folder in [home, helpers.parent.parent, helpers.parent, helpers]:
+            folder.mkdir(mode=0o700)
+        if "size" in measures:
+            for name in names:
+                results[name]["binary_bytes"] = int((builds / name / "size").read_text())
+        if "playback" in measures:
+            stage_extractor(helpers / "yt-dlp", options.extractor)
+            for name in names:
+                results[name] |= measure_playback(executable(builds / name / "playback"), home)
+        if "startup" in measures:
+            startup = measure_startup({name: executable(builds / name / "startup") for name in reversed(names)}, home, scratch)
+            if startup is None:
+                notes.append("Startup was not measured: no X display.")
+            elif not startup["candidate"]:
+                notes.append("Startup was not measured: the app printed no startup marks (output above).")
+            else:
+                for name in names:
+                    results[name] |= startup[name]
+                notes.append(f"Startup is the median of {STARTUP_RUNS} alternating launches with a fixture Home "
+                             "and no network, rendered in software on CI.")
+        return report(base, candidate, measures, results[names[0]], results["candidate"], notes)
 
 
 if __name__ == "__main__":
