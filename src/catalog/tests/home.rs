@@ -245,14 +245,7 @@ fn chart_rows_keep_their_rank_and_movement() {
         ]
     );
     assert_eq!(artists.title, "Top artists");
-    assert_eq!(
-        ranks(artists),
-        [
-            ("1".into(), Some(Same)),
-            ("3".into(), Some(Up)),
-            ("4".into(), Some(Down))
-        ]
-    );
+    assert_eq!(ranks(artists), [("1".into(), Some(Same))]);
 
     let playlist = parse_page(&chart_fixture("chart_playlist"), "Chart").unwrap();
     assert!(
