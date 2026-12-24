@@ -93,6 +93,12 @@ impl WatchTarget {
                 .playlist_id
                 .as_ref()
                 .is_some_and(|id| id.starts_with("PL") || id.starts_with("OLAK5uy"))
+            || self.is_newest_first()
+    }
+
+    /// Liked Music and Episodes for Later list the newest save first.
+    pub(crate) fn is_newest_first(&self) -> bool {
+        matches!(self.playlist_id.as_deref(), Some("LM" | "SE"))
     }
 
     pub(crate) fn is_generated(&self) -> bool {
