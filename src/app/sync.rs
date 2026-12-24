@@ -1092,6 +1092,27 @@ impl Music {
         }
     }
 
+    /// Reads the page on screen again, and drops every other read, under the Settings
+    /// choices that change what YouTube lists. The queue and playback stay as they are.
+    pub(in crate::app) fn apply_content_settings(&mut self, cx: &mut Context<Self>) {
+        crate::catalog::set_content_settings(self.library.content_settings());
+        self.page_cache.clear();
+        self.disk_page_cache.wipe();
+        self.forward.clear();
+        self.forward_page = None;
+        for state in &mut self.back {
+            state.page = None;
+        }
+        self.clear_suggestions();
+        self.catalog_requests.cancel(CatalogTarget::Page);
+        self.catalog_requests.cancel(CatalogTarget::HistoryPrefetch);
+        match self.pending_navigation.take() {
+            Some(PendingNavigation::Opening(route)) => self.navigate(route, cx),
+            _ => self.reload_current_page(cx),
+        }
+        cx.notify();
+    }
+
     pub(super) fn continue_page_reload(&mut self, cx: &mut Context<Self>) {
         let Some(reload) = self.sync.page_reload.take() else {
             return;

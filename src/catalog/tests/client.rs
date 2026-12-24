@@ -2,8 +2,8 @@ use super::*;
 use crate::catalog::{
     browse::parse_browse_page,
     client::{
-        CLIENT_VERSION, MAX_RESPONSE_BYTES, collect_collection_tracks, local_timezone,
-        remember_guest_visitor,
+        CLIENT_VERSION, MAX_RESPONSE_BYTES, PLAYER_ENDPOINT, SUGGESTIONS_ENDPOINT,
+        collect_collection_tracks, local_timezone, remember_guest_visitor,
     },
 };
 use anyhow::ensure;
@@ -201,6 +201,49 @@ fn shared_transport_keeps_guest_and_account_requests_separate() {
     assert_eq!(second_body["context"]["client"]["gl"], "DE");
     assert!(first_body["context"].get("user").is_none());
     assert_eq!(second_body["context"]["user"]["onBehalfOfUser"], "brand-b");
+}
+
+fn request_context(catalog: &Catalog, endpoint: &str) -> Value {
+    let request = catalog
+        .page_request(endpoint, json!({}), None)
+        .unwrap()
+        .build()
+        .unwrap();
+    let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    body["context"].clone()
+}
+
+#[test]
+fn restricted_mode_filters_catalog_reads_but_never_the_chosen_song() {
+    let mut guest = Catalog::new().unwrap();
+    assert!(request_context(&guest, "search").get("user").is_none());
+    guest.content.restricted = true;
+    for endpoint in ["browse", "search", "next", SUGGESTIONS_ENDPOINT] {
+        assert_eq!(
+            request_context(&guest, endpoint)["user"],
+            json!({"enableSafetyMode": true})
+        );
+    }
+    let session: Session = serde_json::from_value(json!({
+        "cookie": "SAPISID=synthetic",
+        "playback_cookie": "# Netscape HTTP Cookie File\n",
+        "authuser": "0",
+        "data_sync_id": "brand||user",
+        "delegated_session_id": "brand",
+        "client_version": "client"
+    }))
+    .unwrap();
+    let mut brand = Catalog::with_session(Some(Arc::new(session))).unwrap();
+    brand.content.restricted = true;
+    assert_eq!(
+        request_context(&brand, "browse")["user"],
+        json!({"onBehalfOfUser": "brand", "enableSafetyMode": true})
+    );
+    assert_eq!(
+        request_context(&brand, PLAYER_ENDPOINT)["user"],
+        json!({"onBehalfOfUser": "brand"}),
+        "History reports a song through the player, which Restricted Mode would refuse"
+    );
 }
 
 #[test]

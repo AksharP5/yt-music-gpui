@@ -16,12 +16,14 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     io::Read,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock},
     time::Duration,
 };
 
 pub(crate) const ORIGIN: &str = "https://music.youtube.com";
 pub(crate) const SUGGESTIONS_ENDPOINT: &str = "music/get_search_suggestions";
+/// Starts a chosen song. Settings that filter what YouTube lists never apply to it.
+pub(crate) const PLAYER_ENDPOINT: &str = "player";
 pub(super) const CLIENT_VERSION: &str = "1.20261014.01.00";
 pub(super) const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -41,6 +43,28 @@ pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
 /// cookie. Guest reads keep the first visitor YouTube assigns, so each page
 /// keeps one layout for the whole run.
 static GUEST_VISITOR: OnceLock<HeaderValue> = OnceLock::new();
+
+/// The Settings choices that change what YouTube lists, for every catalog read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ContentSettings {
+    pub(crate) restricted: bool,
+}
+
+static CONTENT_SETTINGS: RwLock<ContentSettings> =
+    RwLock::new(ContentSettings { restricted: false });
+
+/// Applies to catalogs made from now on. The caller drops pages read with the old settings.
+pub(crate) fn set_content_settings(settings: ContentSettings) {
+    *CONTENT_SETTINGS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = settings;
+}
+
+pub(crate) fn content_settings() -> ContentSettings {
+    *CONTENT_SETTINGS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 static LOCAL_TIMEZONE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -80,6 +104,7 @@ pub(crate) fn reachable() -> bool {
 pub struct Catalog {
     pub(crate) client: Client,
     pub(crate) session: Option<Arc<Session>>,
+    pub(crate) content: ContentSettings,
 }
 
 impl Catalog {
@@ -92,13 +117,18 @@ impl Catalog {
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))?
             .clone();
-        Ok(Self { session, client })
+        Ok(Self {
+            session,
+            client,
+            content: content_settings(),
+        })
     }
 
     pub fn for_session(&self, session: Option<Arc<Session>>) -> Self {
         Self {
             client: self.client.clone(),
             session,
+            content: content_settings(),
         }
     }
 
@@ -395,8 +425,11 @@ impl Catalog {
                 body["context"]["client"]["gl"] = json!(country);
             }
             if let Some(delegated) = &session.delegated_session_id {
-                body["context"]["user"] = json!({"onBehalfOfUser":delegated});
+                body["context"]["user"]["onBehalfOfUser"] = json!(delegated);
             }
+        }
+        if self.content.restricted && endpoint != PLAYER_ENDPOINT {
+            body["context"]["user"]["enableSafetyMode"] = json!(true);
         }
         let request = self
             .client

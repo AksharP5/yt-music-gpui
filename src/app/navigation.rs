@@ -2561,6 +2561,22 @@ pub(super) enum CatalogPrefetch {
     },
 }
 
+impl CatalogPrefetch {
+    /// Startup Home is read before the library loads, so with the default content settings.
+    pub(super) fn for_content(self, content: ContentSettings) -> Option<Self> {
+        if content == ContentSettings::default() {
+            return Some(self);
+        }
+        match self {
+            Self::Guest(_) => None,
+            Self::Account { sidebar, .. } => Some(Self::Account {
+                home: None,
+                sidebar,
+            }),
+        }
+    }
+}
+
 enum PrefetchedHome {
     Guest(mpsc::Receiver<anyhow::Result<Page>>),
     Account(mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>),

@@ -6,8 +6,8 @@ use crate::{
     assets::roboto,
     auth::{self, Operation, Session, SharedSession},
     catalog::{
-        BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, Page, PastedLink,
-        PlaylistTarget, Rating, Shelf, ShelfLayout, ShelfMore, Track, WatchTarget,
+        BrowseLink, Catalog, Collection, ContentSettings, Continuation, HeaderArtist, Item, Page,
+        PastedLink, PlaylistTarget, Rating, Shelf, ShelfLayout, ShelfMore, Track, WatchTarget,
     },
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
     library::{LastPosition, Library, LibraryWriter, Queue, Repeat, Store},

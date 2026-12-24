@@ -60,19 +60,30 @@ fn labeled_toggle(label: &'static str, toggle: Stateful<Div>) -> Div {
         .child(toggle.aria_label(label))
 }
 
-fn about_row(title: &'static str, summary: impl Into<SharedString>) -> Div {
+fn summary(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(14.))
+        .line_height(px(19.6))
+        .text_color(rgb(0xaaaaaa))
+        .child(text.into())
+}
+
+fn described_toggle(label: &'static str, description: &'static str, toggle: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .child(labeled_toggle(label, toggle.aria_description(description)))
+        .child(summary(description))
+}
+
+fn about_row(title: &'static str, text: impl Into<SharedString>) -> Div {
     settings_row()
         .flex()
         .flex_col()
         .gap(px(2.))
         .child(div().text_size(px(16.)).line_height(px(19.)).child(title))
-        .child(
-            div()
-                .text_size(px(14.))
-                .line_height(px(19.6))
-                .text_color(rgb(0xaaaaaa))
-                .child(summary.into()),
-        )
+        .child(summary(text))
 }
 
 fn toggle_switch(id: &'static str, checked: bool, theme: Theme) -> Stateful<Div> {
@@ -676,6 +687,16 @@ impl Music {
         match self.settings_section {
             SettingsSection::General => {
                 content = content
+                    .child(settings_row().child(described_toggle(
+                        "Restricted Mode",
+                        "Hides songs and videos with potentially mature content. No filter is 100% accurate.",
+                        toggle_switch("restricted-mode", self.library.restricted_mode, self.theme)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.library.restricted_mode = !view.library.restricted_mode;
+                                view.save_preferences();
+                                view.apply_content_settings(cx);
+                            })),
+                    )))
                     .child(
                         settings_row().child(labeled_toggle(
                             "Don't play music videos",
@@ -839,14 +860,7 @@ impl Music {
                                             .line_height(px(19.))
                                             .child("Updates"),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .line_height(px(19.6))
-                                            .text_color(rgb(0xaaaaaa))
-                                            .child(update_summary)
-                                            .children(failure_reason),
-                                    ),
+                                    .child(summary(update_summary).children(failure_reason)),
                             )
                             .child(action),
                     )

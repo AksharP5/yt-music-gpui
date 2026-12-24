@@ -74,7 +74,11 @@ impl Music {
             cx,
             Player::new,
             move |session| account::start_with_prefetch(session, session_prefetch),
-            |cx| CatalogRequests::start(cx, catalog_prefetch),
+            |cx| {
+                let prefetch = catalog_prefetch
+                    .and_then(|prefetch| prefetch.for_content(crate::catalog::content_settings()));
+                CatalogRequests::start(cx, prefetch)
+            },
         )
     }
 
@@ -130,6 +134,7 @@ impl Music {
             Ok((s, l)) => (Some(s), l, None),
             Err(e) => (None, Library::new(), Some(format!("{e:#}"))),
         };
+        crate::catalog::set_content_settings(library.content_settings());
         let current = library.queue.current();
         let restored = library.last_position.clone().filter(|last| {
             last.seconds > 0. && current.is_some_and(|track| track.id == last.track_id)
