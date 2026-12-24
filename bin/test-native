@@ -6,6 +6,7 @@
 # stay in its runtime directory. On Linux these tests require /tmp to be mounted as tmpfs.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+bin/seed-target
 
 # Timing measurements, run with --release as CONTRIBUTING describes.
 measurements=(

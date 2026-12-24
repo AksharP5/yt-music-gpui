@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Starts a new worktree from the main checkout's compiled dependencies, so its first build compiles
+# only the app. The copy shares disk blocks, so it is instant and takes no space until files change.
+# Does nothing in the main checkout, once this checkout has builds, or on a disk that can't share.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ -z ${CARGO_TARGET_DIR:-} && ! -e target ]] || exit 0
+main=$(dirname -- "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)") || exit 0
+[[ "$main" != "$PWD" && -d "$main/target" ]] || exit 0
+
+clone=(cp -a --reflink=always)
+[[ $(uname) != Darwin ]] || clone=(cp -Rpc)
+scratch=$(mktemp -d "$PWD/target.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+for lock in "$main"/target/*/.cargo-lock; do
+  [[ -e "$lock" ]] || continue
+  # Cargo holds this lock while it builds; a copy taken mid-build could be torn.
+  if command -v flock >/dev/null; then
+    flock --timeout 60 "$lock" "${clone[@]}" "$(dirname -- "$lock")" "$scratch/" 2>/dev/null || exit 0
+  else
+    "${clone[@]}" "$(dirname -- "$lock")" "$scratch/" 2>/dev/null || exit 0
+  fi
+done
+mv -- "$scratch" target
