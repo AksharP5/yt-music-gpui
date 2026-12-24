@@ -29,9 +29,12 @@ pub use windows::{finish_staged_update, resume_staged_update};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_os = "macos"))]
-use std::path::PathBuf;
-use std::{fmt, path::Path, sync::OnceLock, time::Duration};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::Duration,
+};
 
 const LATEST_URL: &str = "https://github.com/AksharP5/yt-music-gpui/releases/latest";
 const TAG_PREFIX_HTTPS: &str = "https://github.com/AksharP5/yt-music-gpui/releases/tag/";
@@ -262,23 +265,19 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
-/// Why a self-update left the installation untouched; each carries the reason shown to the user.
+/// Why a self-update left the installation untouched, as shown to the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InstallFailure {
-    /// The release pins a helper runtime only `install.sh` can upgrade, so retrying cannot succeed.
-    #[cfg_attr(
-        not(all(target_os = "linux", target_arch = "x86_64")),
-        expect(dead_code, reason = "only the Linux self-updater checks runtime pins")
-    )]
-    RuntimeUpgradeRequired(String),
-    Other(String),
+pub struct InstallFailure(pub String);
+
+impl From<anyhow::Error> for InstallFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self(error.to_string())
+    }
 }
 
 impl fmt::Display for InstallFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RuntimeUpgradeRequired(reason) | Self::Other(reason) => f.write_str(reason),
-        }
+        f.write_str(&self.0)
     }
 }
 
@@ -307,11 +306,22 @@ pub fn install_update(version: Version) -> Result<(), InstallFailure> {
     )))]
     {
         let _ = version;
-        Err(InstallFailure::Other(
+        Err(InstallFailure(
             "Automatic installation is only supported for x86_64 Linux home-folder installs, the Apple silicon Mac app and the x86_64 Windows release folder."
                 .into(),
         ))
     }
+}
+
+/// The yt-dlp to run until the app quits, which an update installed meanwhile doesn't change.
+pub fn running_ytdlp(installed: PathBuf) -> PathBuf {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if InstallKind::detect() == InstallKind::LinuxHome
+        && installed.ends_with(".local/share/yt-music-gpui/yt-dlp")
+    {
+        return linux::hold_ytdlp(&installed);
+    }
+    installed
 }
 
 /// Says why the app can't install updates itself here, so it offers the release page instead.
