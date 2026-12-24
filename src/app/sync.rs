@@ -48,7 +48,8 @@ impl PageChange {
         retained: &mut Option<PageCoverage>,
     ) -> bool {
         match self {
-            Self::Confirmed(mutation) => patch_page(page, route, &mutation),
+            Self::Confirmed(mutation) if first_page => patch_page(page, route, &mutation),
+            Self::Confirmed(mutation) => patch_rows(page, route, &mutation),
             Self::PlaylistEdits(refresh, metadata) => {
                 let patched = refresh.apply(page, route, first_page, retained);
                 (first_page && metadata.is_some_and(|metadata| metadata.apply(page, route)))
@@ -485,8 +486,71 @@ pub(super) fn matches_playlist(route: &Route, id: &str) -> bool {
         .is_some_and(|browse_id| browse_id.trim_start_matches("VL") == id.trim_start_matches("VL"))
 }
 
-// A repaired removal is evidence that a playlist response is stale.
 pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
+    let patched = patch_rows(page, route, mutation);
+    insert_saved_song(page, route, mutation);
+    patched
+}
+
+/// Puts a newly liked or saved song at the top of the list it now belongs to.
+fn insert_saved_song(page: &mut Page, route: &Route, mutation: &Mutation) {
+    let liked = route.collection_browse_id(true) == Some("VLLM");
+    let episodes = route.collection_browse_id(true) == Some("VLSE");
+    let songs = matches!(route, Route::Library(Section::Songs));
+    let added_song = match mutation {
+        Mutation::RateSong {
+            track,
+            rating: Rating::Like,
+        } if liked => Some(track),
+        Mutation::SongLibrary { track, save: true }
+            if (songs && track.details.episode.is_none())
+                || (episodes && track.details.episode.is_some()) =>
+        {
+            Some(track)
+        }
+        Mutation::EpisodeForLater { track, save: true } if episodes => Some(track),
+        _ => None,
+    };
+    if let Some(track) = added_song
+        && !page
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.items)
+            .any(|item| matches!(item, Item::Track(current) if current.id == track.id))
+    {
+        if page.shelves.is_empty() {
+            page.shelves.push(Shelf {
+                rows_per_column: None,
+                strapline: String::new(),
+                title: String::new(),
+                thumbnail: None,
+                layout: ShelfLayout::Songs,
+                more: None,
+                items: Vec::new(),
+            });
+        }
+        let mut track = track.clone();
+        match mutation {
+            Mutation::RateSong { rating, .. } => track.details.rating = Some(*rating),
+            Mutation::SongLibrary { save, .. } => {
+                track.details.in_library = Some(*save);
+                if let Some(episode) = &mut track.details.episode {
+                    episode.saved_for_later = Some(*save);
+                }
+            }
+            Mutation::EpisodeForLater { save, .. } => {
+                if let Some(episode) = &mut track.details.episode {
+                    episode.saved_for_later = Some(*save);
+                }
+            }
+            _ => {}
+        }
+        page.shelves[0].items.insert(0, Item::Track(track));
+    }
+}
+
+// A repaired removal is evidence that a playlist response is stale.
+fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
     let liked = route.collection_browse_id(true) == Some("VLLM");
     let episodes = route.collection_browse_id(true) == Some("VLSE");
     let songs = matches!(route, Route::Library(Section::Songs));
@@ -591,56 +655,6 @@ pub(super) fn patch_page(page: &mut Page, route: &Route, mutation: &Mutation) ->
                 _ => {}
             }
         }
-    }
-    let added_song = match mutation {
-        Mutation::RateSong {
-            track,
-            rating: Rating::Like,
-        } if liked => Some(track),
-        Mutation::SongLibrary { track, save: true }
-            if (songs && track.details.episode.is_none())
-                || (episodes && track.details.episode.is_some()) =>
-        {
-            Some(track)
-        }
-        Mutation::EpisodeForLater { track, save: true } if episodes => Some(track),
-        _ => None,
-    };
-    if let Some(track) = added_song
-        && !page
-            .shelves
-            .iter()
-            .flat_map(|shelf| &shelf.items)
-            .any(|item| matches!(item, Item::Track(current) if current.id == track.id))
-    {
-        if page.shelves.is_empty() {
-            page.shelves.push(Shelf {
-                rows_per_column: None,
-                strapline: String::new(),
-                title: String::new(),
-                thumbnail: None,
-                layout: ShelfLayout::Songs,
-                more: None,
-                items: Vec::new(),
-            });
-        }
-        let mut track = track.clone();
-        match mutation {
-            Mutation::RateSong { rating, .. } => track.details.rating = Some(*rating),
-            Mutation::SongLibrary { save, .. } => {
-                track.details.in_library = Some(*save);
-                if let Some(episode) = &mut track.details.episode {
-                    episode.saved_for_later = Some(*save);
-                }
-            }
-            Mutation::EpisodeForLater { save, .. } => {
-                if let Some(episode) = &mut track.details.episode {
-                    episode.saved_for_later = Some(*save);
-                }
-            }
-            _ => {}
-        }
-        page.shelves[0].items.insert(0, Item::Track(track));
     }
     if let Mutation::CollectionLibrary { collection, save } = mutation
         && route.collection_browse_id(true) == Some(collection.id.as_str())
@@ -1730,13 +1744,13 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
 #[cfg(test)]
 pub(super) mod tests {
     use super::{
-        PageCoverage, PlaylistMetadata, SidebarChange, SyncState, merge_page, needs_refresh,
-        patch_page,
+        PageChange, PageCoverage, PlaylistMetadata, SidebarChange, SyncState, merge_page,
+        needs_refresh, patch_page,
     };
     use crate::{
         account::Mutation,
         app::Route,
-        catalog::{BrowseLink, Collection, Item, Page, Shelf, ShelfLayout, Track},
+        catalog::{BrowseLink, Collection, Item, Page, Rating, Shelf, ShelfLayout, Track},
     };
     use serde_json::json;
     use std::time::{Duration, Instant};
@@ -2253,6 +2267,25 @@ pub(super) mod tests {
         );
         assert_eq!(ids(&loaded), [1, 2].map(|id| format!("{id:011}")));
         assert_eq!(loaded.continuation.as_ref().unwrap().token(), "fresh");
+    }
+
+    #[test]
+    fn a_song_liked_while_more_songs_load_joins_the_list_once() {
+        let route = Route::Browse(BrowseLink::new("VLLM", "Liked Music"));
+        let song = |id: &str| {
+            crate::queue_source::tests::watch(&[id], None, None)
+                .queue
+                .remove(0)
+        };
+        let rate =
+            |track, rating| PageChange::Confirmed(Box::new(Mutation::RateSong { track, rating }));
+        let mut next = response(&[("Songs", vec![1, 2])], None, false);
+
+        rate(song("newlikesong"), Rating::Like).apply(&mut next, &route, false, &mut None);
+        assert_eq!(ids(&next), [1, 2].map(|id| format!("{id:011}")));
+
+        rate(song("00000000002"), Rating::Indifferent).apply(&mut next, &route, false, &mut None);
+        assert_eq!(ids(&next), ["00000000001"]);
     }
 
     #[test]
