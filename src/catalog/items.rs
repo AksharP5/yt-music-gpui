@@ -85,10 +85,13 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             if secondary.has_artist_link() {
                 secondary.artist_text()
             } else {
-                metadata
-                    .iter()
-                    .map(|v| text(v))
-                    .find(|s| !s.is_empty() && !s.starts_with("Song") && !s.starts_with("Video"))
+                Some(credits.artist_text())
+                    .filter(|artist| !artist.is_empty() && duration(artist).is_none())
+                    .or_else(|| {
+                        metadata.iter().map(|v| text(v)).find(|s| {
+                            !s.is_empty() && !s.starts_with("Song") && !s.starts_with("Video")
+                        })
+                    })
                     .unwrap_or_else(|| "YouTube Music".into())
             }
         };
