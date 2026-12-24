@@ -736,7 +736,7 @@ impl Music {
         if matches!(
             self.overlay_kind(),
             Some(Overlay::Track { queue_entry: Some(entry), .. })
-                if !entry.belongs_to(&self.library.queue.tracks)
+                if !entry.belongs_to(&self.library.queue)
         ) {
             self.drop_overlay(cx);
         }
@@ -1576,6 +1576,7 @@ fn switch_media_alternative(
         })
         .cloned()?;
     let clamped = clamped_switch_position(position, alternative.duration);
+    queue.arrangement += 1;
     let current = queue
         .index
         .and_then(|index| queue.tracks_mut().get_mut(index))?;

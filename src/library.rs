@@ -195,6 +195,10 @@ pub struct Queue {
     /// The mix's filters. Choosing one replaces the songs after the current one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) chips: Vec<crate::watch::QueueChip>,
+    /// Changes when rows already in the queue move, leave or are replaced, not
+    /// when their details change or songs join the end.
+    #[serde(skip)]
+    pub(crate) arrangement: u64,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -214,6 +218,7 @@ impl Queue {
     pub fn replace(&mut self, tracks: Vec<Track>, selected: usize) {
         self.index = (selected < tracks.len()).then_some(selected);
         self.tracks = Arc::new(tracks);
+        self.arrangement += 1;
         self.incomplete = false;
         self.playing_from = None;
         self.shuffled = false;
@@ -230,6 +235,7 @@ impl Queue {
     pub(crate) fn replace_upcoming(&mut self, upcoming: Vec<Track>) {
         let kept = self.index.map_or(0, |index| index + 1);
         self.placed = self.placed.min(kept);
+        self.arrangement += 1;
         let tracks = self.tracks_mut();
         tracks.truncate(kept);
         let mut seen: std::collections::HashSet<_> =
@@ -330,6 +336,7 @@ impl Queue {
         }
         let was_current = self.index == Some(index);
         self.tracks_mut().remove(index);
+        self.arrangement += 1;
         if index < self.placed {
             self.placed -= 1;
         }
@@ -345,6 +352,7 @@ impl Queue {
         if from == to || from >= self.tracks.len() || to >= self.tracks.len() {
             return false;
         }
+        self.arrangement += 1;
         let tracks = self.tracks_mut();
         let track = tracks.remove(from);
         tracks.insert(to, track);
@@ -362,6 +370,7 @@ impl Queue {
         let at = self.index.map_or(0, |i| i + 1);
         let count = tracks.len();
         self.tracks_mut().splice(at..at, tracks);
+        self.arrangement += 1;
         self.placed = self.placed.max(at) + count;
     }
     pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) {
@@ -398,6 +407,7 @@ impl Queue {
         if first >= self.tracks.len() {
             return;
         }
+        self.arrangement += 1;
         let tracks = self.tracks_mut();
         let mut seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)

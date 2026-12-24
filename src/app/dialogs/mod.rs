@@ -13,20 +13,18 @@ use crate::catalog::{ArtistRecommendations, CreditRun};
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
 use std::borrow::Borrow;
-use std::sync::Weak;
 
 #[derive(Clone)]
 pub(super) struct QueueMenuEntry {
     pub(super) index: usize,
-    pub(super) tracks: Weak<Vec<Track>>,
+    pub(super) arrangement: u64,
     /// Opened from the player bar or the player page, not from Up next.
     pub(super) player: bool,
 }
 
 impl QueueMenuEntry {
-    pub(super) fn belongs_to(&self, tracks: &Arc<Vec<Track>>) -> bool {
-        // Queue edits take a new Arc allocation while this weak reference exists.
-        std::ptr::eq(self.tracks.as_ptr(), Arc::as_ptr(tracks))
+    pub(super) fn belongs_to(&self, queue: &Queue) -> bool {
+        self.arrangement == queue.arrangement
     }
 }
 
