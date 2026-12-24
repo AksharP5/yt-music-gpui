@@ -5144,46 +5144,95 @@ fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Resul
     })
 }
 
+fn open_stacked_playlist(
+    view: &mut Music,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Music>,
+) {
+    use crate::{app::Route, catalog::BrowseLink};
+
+    window.resize(size(px(1280.), px(800.)));
+    view.sidebar_collapsed = false;
+    view.navigate(Route::Browse(BrowseLink::new("VLPLlayout", "Playlist")), cx);
+    let mut page = crate::app::sync::tests::page(4, false);
+    page.header = crate::catalog::parse_page(
+        &serde_json::json!({
+            "header": {"musicResponsiveHeaderRenderer": {"title": {"simpleText": "Playlist"}}},
+            "contents": []
+        }),
+        "Playlist",
+    )
+    .unwrap()
+    .header;
+    super::navigation::reply(view, page, cx);
+    assert!(!view.back.is_empty());
+    assert!(view.page.header.is_some());
+}
+
+#[test]
+#[ignore = "requires X11, ImageMagick, private D-Bus and isolated runtime/data"]
+fn an_update_banner_leaves_a_stacked_playlists_back_button_clear() -> anyhow::Result<()> {
+    use crate::updates::{ReleaseInfo, UpdateStatus, Version};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let (x, edge) = ui.update(|view, window, cx| {
+            open_stacked_playlist(view, window, cx);
+            view.update_status = UpdateStatus::Idle;
+            cx.notify();
+            let scale = window.scale_factor();
+            (
+                ((240. + view.page_layout(window).inset) * scale).round() as u32,
+                (24. * scale).round() as u32,
+            )
+        });
+        ui.frame().await;
+        let back = |frame: &image::RgbaImage| {
+            image::imageops::crop_imm(frame, x, edge * 64 / 24, edge, edge).to_image()
+        };
+        let clear = back(&capture_frame(window, ui.cx, "stacked-back"));
+        ui.update(|view, _, cx| {
+            view.update_status = UpdateStatus::Available(ReleaseInfo {
+                version: Version {
+                    major: 9,
+                    minor: 9,
+                    patch: 9,
+                },
+                url: String::new(),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        let banner = capture_frame(window, ui.cx, "stacked-back-update");
+        assert!(
+            clear == back(&banner),
+            "the update message must not cover the Back button"
+        );
+    })
+}
+
 #[test]
 #[ignore = "requires X11, ImageMagick, private D-Bus and isolated runtime/data"]
 fn stacked_playlist_back_stays_above_a_retained_page_error() -> anyhow::Result<()> {
-    use crate::app::Route;
-    use crate::catalog::BrowseLink;
     use image::GenericImageView;
 
     super::navigation::check_cache_window(async |mut ui| {
         let window = ui.window;
         let error = "Could not load more playlist songs";
         let crop = ui.update(|view, window, cx| {
-                window.resize(size(px(1280.), px(800.)));
-                view.sidebar_collapsed = false;
-                view.navigate(Route::Browse(BrowseLink::new("VLPLlayout", "Playlist")), cx);
-                view.catalog_requests.cancel(CatalogTarget::Page);
-                let mut page = crate::app::sync::tests::page(4, false);
-                page.header = crate::catalog::parse_page(
-                    &serde_json::json!({
-                        "header": {"musicResponsiveHeaderRenderer": {"title": {"simpleText": "Playlist"}}},
-                        "contents": []
-                    }),
-                    "Playlist",
-                )
-                .unwrap()
-                .header;
-                view.page = page;
-                view.rebuild_rows();
-                assert!(!view.back.is_empty());
-                view.error = Some(error.into());
-                view.notice = None;
-                cx.notify();
-                let scale = window.scale_factor();
-                let pixels = |logical: f32| (logical * scale).round() as u32;
-                (
-                    pixels(240. + view.page_layout(window).inset - 4.),
-                    pixels(64.),
-                    pixels(320.),
-                    pixels(94.),
-                )
-            });
+            open_stacked_playlist(view, window, cx);
+            view.error = Some(error.into());
+            view.notice = None;
+            cx.notify();
+            let scale = window.scale_factor();
+            let pixels = |logical: f32| (logical * scale).round() as u32;
+            (
+                pixels(240. + view.page_layout(window).inset - 4.),
+                pixels(64.),
+                pixels(320.),
+                pixels(94.),
+            )
+        });
         ui.frame().await;
         let reference = capture_frame(window, ui.cx, "playlist-banner-general");
         ui.update(|view, _, cx| {

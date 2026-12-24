@@ -157,6 +157,22 @@ impl Music {
                         .top(px(height - CONTROLS_FROM_BOTTOM + shift)),
                 );
         }
+        let mut error = self.player_error(cx);
+        if controls_shown {
+            page = page.children(error.take().map(|error| {
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .right(px(16.))
+                    .top(px(MEDIA_TOP + shift))
+                    .px(px(16.))
+                    .pt(px(12.))
+                    .rounded(px(10.))
+                    .bg(theme.panel)
+                    .occlude()
+                    .child(error)
+            }));
+        }
         let sheet_open = self.player_page.sheet_open;
         let tabs = self.player_tabs(width, Some(sheet_open), window, cx);
         let body = (open > 0.).then(|| {
@@ -167,6 +183,7 @@ impl Music {
                 .opacity(open)
                 .flex()
                 .flex_col()
+                .children(error)
                 .child(self.tab_body(width, width - 32., window, cx))
         });
         let travel = height - LOWERED_SHEET - TOP_BAR;
