@@ -646,6 +646,33 @@ fn song_requires_a_real_video_id_and_title() {
 }
 
 #[test]
+fn an_artist_without_a_channel_is_named_without_the_rest_of_the_byline() {
+    let column = |label: &str| json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":label}]}}});
+    for (columns, artist) in [
+        (
+            vec![
+                "Various Artists • Christmas Party Karaoke • 2:02",
+                "62K plays",
+            ],
+            "Various Artists",
+        ),
+        (
+            vec!["Song • Unlinked Artist • 3:42", "1M plays"],
+            "Unlinked Artist",
+        ),
+        (vec!["Songs: Ohia", "Magnolia Electric Co."], "Songs: Ohia"),
+        (vec!["Video Age"], "Video Age"),
+        (vec!["Song • 3:48"], "YouTube Music"),
+    ] {
+        let row = json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "flexColumns": std::iter::once("A song").chain(columns).map(column).collect::<Vec<_>>()
+        }});
+        assert_eq!(parsed_track(&row).artist, artist);
+    }
+}
+
+#[test]
 fn renaming_a_linked_album_changes_neither_duration_nor_release_year() {
     let column = |runs: Vec<Value>| json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":runs}}});
     for (label, seconds) in [
