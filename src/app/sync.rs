@@ -12,7 +12,8 @@ pub(in crate::app) struct SyncState {
     pub sidebar_loaded: bool,
     pub page_from_disk: bool,
     pub page_custom_reload: bool,
-    pub disk_cache_session_generation: u64,
+    /// Edits this session has confirmed, oldest first. Saved pages can predate them.
+    pub confirmed_edits: Vec<Mutation>,
     pub rating_edits: HashMap<String, RatingEdit>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
@@ -381,6 +382,16 @@ impl SyncState {
                 !matches!(item, Item::Collection(collection)
                     if self.deleted_playlists.contains(collection.id.trim_start_matches("VL")))
             });
+        }
+    }
+
+    /// Applies this session's edits to a page saved under `key`, which can predate them.
+    /// An edit saves or drops the entries it targets, so those already show it.
+    pub(super) fn replay_edits(&self, page: &mut Page, route: &Route, key: CacheKey) {
+        for edit in &self.confirmed_edits {
+            if !mutation_cache_targets(edit).includes(key) {
+                patch_page(page, route, edit);
+            }
         }
     }
 
@@ -1479,6 +1490,7 @@ impl Music {
         self.rebuild_rows();
         self.restore_page_anchor(&anchor);
         self.sync_disk_cache_after_mutation(mutation);
+        self.sync.confirmed_edits.push(mutation.clone());
         cx.notify();
     }
 
@@ -1598,6 +1610,18 @@ struct MutationCacheTargets {
 
 fn playlist_page_id(id: &str) -> String {
     format!("VL{}", id.trim_start_matches("VL"))
+}
+
+impl MutationCacheTargets {
+    fn includes(&self, key: CacheKey) -> bool {
+        match key {
+            CacheKey::Library(section) => {
+                self.sections.contains(&section) || self.unpatched.contains(&section)
+            }
+            CacheKey::Browse(_) => self.pages.iter().any(|id| CacheKey::browse_id(id) == key),
+            _ => false,
+        }
+    }
 }
 
 fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {

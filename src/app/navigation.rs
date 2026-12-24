@@ -747,16 +747,6 @@ impl Music {
         );
     }
 
-    /// Disk entries belong to the session that opened this account generation.
-    pub(super) fn disk_cache_usable(&self) -> bool {
-        self.account_generation == self.sync.disk_cache_session_generation
-    }
-
-    /// Saved pages stop opening until the next account session.
-    pub(super) fn retire_disk_pages(&mut self) {
-        self.sync.disk_cache_session_generation = self.account_generation.wrapping_sub(1);
-    }
-
     fn can_persist_guest_cache(&self) -> bool {
         self.account.is_none()
             && !matches!(
@@ -805,6 +795,9 @@ impl Music {
 
     pub(super) fn hydrate_disk_page(&mut self, mut page: Page) {
         self.sync.hide_deleted_playlists(&mut page);
+        if let Some(key) = self.route_cache_key(&self.route) {
+            self.sync.replay_edits(&mut page, &self.route, key);
+        }
         self.page = page;
         self.sync.page_from_disk = true;
         self.sync.page_fetched_at = None;
@@ -1182,7 +1175,6 @@ impl Music {
         }
         if cached.is_none()
             && !reopening
-            && self.disk_cache_usable()
             && let Some(key) = self.route_cache_key(&route)
             && let Some(query) = route.first_query(self.account.is_some())
             && let Some(disk_page) = self.disk_page_cache.load_page(&self.cache_scope(), key)
@@ -1249,7 +1241,6 @@ impl Music {
                     )
             });
         let disk_cached = !self.route.same_page(route)
-            && self.disk_cache_usable()
             && self
                 .route_cache_key(route)
                 .is_some_and(|key| self.disk_page_cache.has_entry(&self.cache_scope(), key));

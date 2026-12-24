@@ -668,7 +668,7 @@ fn liking_a_song_refetches_cached_library_songs() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
-fn a_confirmed_like_keeps_other_saved_pages_opening_at_once() -> Result<()> {
+fn confirmed_edits_keep_other_saved_pages_opening_at_once() -> Result<()> {
     check_cache(|view, window, cx| {
         let album = Route::Browse(BrowseLink::new("MPREdisk", "Disk album"));
         let songs = Route::Library(Section::Songs);
@@ -704,15 +704,36 @@ fn a_confirmed_like_keeps_other_saved_pages_opening_at_once() -> Result<()> {
         );
         reply(view, page("Updated Library Songs", "fresh-tail"), cx);
 
-        // A refresh drops the rating the saved pages relied on, so they wait again.
+        // The refresh on returning to the window drops the rating overlay, and saving
+        // another song or album changes no row here except its own.
         view.refresh_remote(cx);
         reply(view, page("Updated Library Songs", "fresh-tail"), cx);
+        let saved = view.page.tracks()[1].clone();
+        assert_ne!(saved.details.in_library, Some(true));
+        let mutation = Mutation::SongLibrary {
+            track: saved,
+            save: true,
+        };
+        confirm(view, window, mutation, cx);
+        let collection = serde_json::from_value(serde_json::json!({
+            "id": "MPREother", "title": "Other album", "subtitle": "Album"
+        }))
+        .unwrap();
+        let mutation = Mutation::CollectionLibrary {
+            collection,
+            save: true,
+        };
+        confirm(view, window, mutation, cx);
         view.page_cache.clear();
         view.navigate(album.clone(), cx);
         assert!(
-            matches!(&view.pending_navigation, Some(PendingNavigation::Opening(route)) if *route == album),
-            "The album must wait for its read once the like is no longer overlaid"
+            view.route == album && view.sync.page_from_disk,
+            "The album must still open from disk after other edits"
         );
+        let tracks = view.page.tracks();
+        assert_eq!(tracks[0].details.rating, Some(Rating::Like));
+        assert_eq!(tracks[1].details.in_library, Some(true));
+        assert_ne!(tracks[2].details.in_library, Some(true));
     })
 }
 
@@ -743,9 +764,10 @@ fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
             cx,
         );
         view.navigate(route, cx);
-        assert!(
-            view.page_loading(),
-            "The cached optimistic rating must be discarded after rollback"
+        assert_ne!(
+            view.page.tracks()[0].details.rating,
+            Some(Rating::Like),
+            "The saved page must open without the rejected rating"
         );
         reply(view, page("Playlist after rejection", "fresh-tail"), cx);
         assert_ne!(view.page.tracks()[0].details.rating, Some(Rating::Like));
