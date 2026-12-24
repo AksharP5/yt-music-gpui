@@ -1428,12 +1428,17 @@ fn playlist_metadata_visible(mutation: &Mutation, page: &Page) -> bool {
             privacy,
             ..
         } => {
-            page.title == title.trim()
-                && page.description == *description
+            same_words(&page.title, title)
+                && same_words(&page.description, description)
                 && page.privacy.as_deref() == Some(privacy.value())
         }
         _ => false,
     }
+}
+
+/// YouTube need not keep the spaces and line breaks around what it saves.
+fn same_words(saved: &str, sent: &str) -> bool {
+    saved.split_whitespace().eq(sent.split_whitespace())
 }
 
 fn playlist_tracks_visible(
@@ -1716,7 +1721,7 @@ mod tests {
             Mutation::EditPlaylist {
                 id: "PLedited".into(),
                 title: " Renamed ".into(),
-                description: "Updated description".into(),
+                description: "Updated  description \n".into(),
                 privacy: Privacy::Private,
             },
         ] {
