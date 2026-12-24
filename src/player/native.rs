@@ -175,7 +175,6 @@ impl Lookup {
         self.pause(STALL_COOLDOWN, epoch);
     }
 
-    #[cfg(test)]
     pub(super) fn is_paused(&self) -> bool {
         self.visitor
             .lock()

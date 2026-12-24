@@ -501,6 +501,20 @@ impl Actor<'_> {
         Ok(())
     }
 
+    /// Whether YouTube holds a prepared stream for an ad so long that a click's own lookup,
+    /// whose streams have no hold, plays the song sooner.
+    fn lookup_beats_hold(&self, stream: &ResolvedStream) -> bool {
+        stream
+            .opens_at()
+            .is_some_and(|opens| opens > Instant::now() + Duration::from_secs(1))
+            && stream.key.lane(false, self.credentials.is_some()) == ResolverLane::Fast
+            && self
+                .resolver
+                .native
+                .as_ref()
+                .is_some_and(|native| !native.lookup.is_paused())
+    }
+
     fn keep_prepared(&mut self, next: NextTrack) {
         if let NextTrack::Resolved { stream, .. } | NextTrack::Appended { stream, .. } = next {
             self.recent.keep(stream);
@@ -637,7 +651,9 @@ impl Actor<'_> {
         // Reuse an already-resolved stream: from next preparation (e.g. append
         // ack still queued on Next), or from the current/pending play (e.g. seek
         // during Playback::Loading).
-        let mut reusable = resolved.map(|(_, stream)| stream);
+        let mut reusable = resolved
+            .map(|(_, stream)| stream)
+            .filter(|stream| !self.lookup_beats_hold(stream));
         for stream in [pending_stream, current_stream].into_iter().flatten() {
             if reusable.is_none() && !options.full_lookup && stream.plays_again(&key) {
                 reusable = Some(stream);
@@ -2434,5 +2450,86 @@ pub(super) mod tests {
         actor.clear_failed_playback();
         play(&mut actor, 7, "firstsong00");
         assert!(loaded(&mut mpv).is_empty());
+    }
+
+    #[test]
+    fn next_does_not_wait_for_an_ad_that_a_new_lookup_avoids() {
+        let url = "https://music.youtube.com/watch?v=abcdefghijk";
+        let held = "https://rr1.googlevideo.com/held";
+        for (hold, waits) in [
+            (Duration::from_millis(500), true),
+            (Duration::from_secs(12), false),
+        ] {
+            let (client, mut mpv) = IpcStream::pair().unwrap();
+            let (commands, _received) = command_channel().unwrap();
+            let (events, _received) = async_channel::unbounded();
+            let (lookup, server) = native::tests::server(if waits {
+                vec![]
+            } else {
+                vec![
+                    native::tests::homepage(),
+                    native::tests::fixture().to_string(),
+                ]
+            });
+            let resolver = StreamResolver::new(
+                Path::new("unused"),
+                None,
+                Some(NativeResolver::new(lookup, commands.wake.clone())),
+            );
+            let mut actor = test_actor(
+                MpvConnection::new(client),
+                resolver,
+                &commands.wake,
+                &events,
+                Path::new("unused"),
+            );
+            let key = StreamKey {
+                url: url.into(),
+                quality: AudioQuality::High,
+                video: None,
+            };
+            actor.next = NextTrack::Resolved {
+                target: PreparedTarget {
+                    lane: ResolverLane::Full,
+                    key: key.clone(),
+                    track_id: 2,
+                    start: 0.,
+                    preparing: true,
+                },
+                stream: ResolvedStream {
+                    key,
+                    url: held.into(),
+                    gain_db: 0.,
+                    expires: SystemTime::now() + Duration::from_secs(6 * 60 * 60),
+                    available: Some(SystemTime::now() + hold),
+                    captions: None,
+                },
+            };
+            actor
+                .play(
+                    2,
+                    url.into(),
+                    "Held".into(),
+                    PlayOptions {
+                        quality: AudioQuality::High,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while actor.pending_play.is_some() {
+                actor.load_resolved().unwrap();
+                actor.load_opened().unwrap();
+                assert!(Instant::now() < deadline, "waited out the ad");
+                thread::sleep(Duration::from_millis(5));
+            }
+            let loads: Vec<_> = drain_socket_commands(&mut mpv)
+                .into_iter()
+                .filter(|message| message["command"]["name"] == "loadfile")
+                .collect();
+            assert_eq!(loads.len(), 1);
+            assert_eq!(loads[0]["command"]["url"] == held, waits);
+            server.join().unwrap();
+        }
     }
 }
