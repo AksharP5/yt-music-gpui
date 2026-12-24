@@ -669,20 +669,22 @@ impl Music {
                 self.playback = Playback::loading(paused);
                 self.position = start;
                 self.error = None;
-                if watch_mode != WatchMode::Details
-                    || self.account.is_some()
-                    || !self
+                let same_song = watch_mode == WatchMode::Details
+                    && self
                         .now_playing
                         .as_ref()
                         .and_then(|watch| watch.current.as_ref())
-                        .is_some_and(|current| current.id == track.id)
-                {
+                        .is_some_and(|current| current.id == track.id);
+                if !same_song {
                     self.now_playing = None;
                     self.autoplay_seeded = false;
                     if matches!(self.overlay_kind(), Some(Overlay::SongText { .. })) {
                         self.song_text.cancel();
                         self.drop_overlay(cx);
                     }
+                }
+                // An account's rating and saved position can change between plays.
+                if !same_song || self.account.is_some() {
                     self.playback_request(
                         PlaybackQuery::Watch {
                             track: Box::new(track),
