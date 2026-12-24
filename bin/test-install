@@ -183,6 +183,7 @@ class InstallerTests(unittest.TestCase):
         private = self.home / '.local/share/yt-music-gpui'
         saved = json.loads((private / 'install-manifest.json').read_text())
         self.assertIn('deno', saved)
+        (private / '.yt-dlp-running').hardlink_to(private / 'yt-dlp')
         # Leaf links are replaced atomically without writing through the link.
         elsewhere = self.root / 'unrelated'
         elsewhere.write_text('keep')
@@ -197,7 +198,7 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(library.is_file())
         self.assertFalse(binary.exists())
         self.assertFalse((private / 'deno').exists())
-        self.assertFalse((private / 'install-manifest.json').exists())
+        self.assertEqual(list(private.iterdir()), [])
         (self.home / '.local/bin').rmdir()
         (self.home / '.local/bin').symlink_to(self.root)
         result = self.helper_run(*args)

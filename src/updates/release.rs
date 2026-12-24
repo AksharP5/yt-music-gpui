@@ -5,7 +5,7 @@
 //! attestation natively in Rust. There is no checksum-only fallback.
 
 use super::{
-    InstallFailure, Version,
+    Version,
     sigstore::{self, ExpectedProvenance},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -208,7 +208,7 @@ fn read_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn download_bytes(
+pub(super) fn download_bytes(
     client: &reqwest::blocking::Client,
     initial_url: &str,
     accept: Option<&str>,
@@ -596,12 +596,6 @@ impl ReleaseSource<'_> {
         fs::write(&asset_path, &asset_bytes)?;
         Ok(asset_bytes)
     }
-}
-
-pub(super) fn install_failure(error: anyhow::Error) -> InstallFailure {
-    error
-        .downcast::<InstallFailure>()
-        .unwrap_or_else(|error| InstallFailure::Other(error.to_string()))
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

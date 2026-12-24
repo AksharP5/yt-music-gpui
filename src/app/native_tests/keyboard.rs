@@ -748,7 +748,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         ui.update(|view, _, cx| {
             view.install_update_with(
                 fallback_release,
-                || Err(InstallFailure::Other("gh is missing".into())),
+                || Err(InstallFailure("gh is missing".into())),
                 cx,
             );
             assert!(matches!(view.update_status, UpdateStatus::Installing(_)));
@@ -770,32 +770,15 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         });
         ui.frame().await;
 
-        // 1b. A runtime pin only the installer can upgrade is remembered for this release,
-        // and a later check of it, including after a restart, offers Open release, not Install
-        let pin_reason =
-            "This release updates yt-dlp to 2026.12.12. Run the installer from the release page.";
-        let pin_release = release.clone();
-        ui.update(|view, _, cx| {
-            view.install_update_with(
-                pin_release,
-                move || Err(InstallFailure::RuntimeUpgradeRequired(pin_reason.into())),
-                cx,
-            );
-        });
-        settle(&mut ui, |view| {
-            !matches!(view.update_status, UpdateStatus::Installing(_))
-        })
-        .await;
-        let pin_failure = UpdateStatus::ManualRequired {
-            release: release.clone(),
-            reason: pin_reason.into(),
-        };
-        ui.update(|view, _, _| {
-            assert_eq!(view.update_status, pin_failure);
+        // 1b. A release whose copy never replaced the app is remembered: a later check of it,
+        // including after a restart, offers Open release, not Install
+        let unfinished = ui.update(|view, _, _| {
+            view.show_unfinished_update(release.version);
             assert_eq!(
                 view.library.installer_required_update,
                 Some(release.version)
             );
+            view.update_status.clone()
         });
 
         let check = async |ui: &mut super::NativeWindow<'_>, found: &ReleaseInfo| {
@@ -808,19 +791,15 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         };
         assert_eq!(
             check(&mut ui, &release).await,
-            pin_failure,
+            unfinished,
             "a recheck keeps the detailed reason"
         );
         ui.update(|view, _, _| view.update_status = UpdateStatus::Idle);
-        let UpdateStatus::ManualRequired {
-            release: restarted,
-            reason,
-        } = check(&mut ui, &release).await
-        else {
-            panic!("a restart must not offer Install for a release that needs the installer");
-        };
-        assert_eq!(restarted, release);
-        assert!(reason.contains("Run the installer"), "{reason}");
+        assert_eq!(
+            check(&mut ui, &release).await,
+            unfinished,
+            "a restart must not offer Install for a release that couldn't replace the app"
+        );
 
         let newer = ReleaseInfo {
             version: Version {

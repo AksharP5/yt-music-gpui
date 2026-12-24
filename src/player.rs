@@ -398,7 +398,8 @@ pub struct Player {
 
 impl Player {
     pub fn new(options: PlayerOptions) -> Result<Self> {
-        Self::with_lookup(options, find_ytdlp()?, native::Lookup::new().ok())
+        let ytdlp = crate::updates::running_ytdlp(find_ytdlp()?);
+        Self::with_lookup(options, ytdlp, native::Lookup::new().ok())
     }
 
     #[cfg(test)]

@@ -35,12 +35,7 @@ enum SettingChoice {
 }
 
 const DIALOG_SURFACE: u32 = 0x333333;
-/// Shown after a restart for a release whose earlier install found helpers only the installer upgrades.
-#[cfg(target_os = "linux")]
-const INSTALLER_REQUIRED_REASON: &str =
-    "This release updates its bundled helpers. Run the installer from the release page.";
-/// On macOS and Windows a release is remembered only when its copy couldn't replace the app.
-#[cfg(not(target_os = "linux"))]
+/// A release is remembered only when its copy couldn't replace the app.
 const INSTALLER_REQUIRED_REASON: &str =
     "The new version couldn't replace this app, which is unchanged. Update from the release page.";
 
@@ -359,17 +354,7 @@ impl Music {
                 .spawn(async move { run_install() })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                let installer_required = match &outcome {
-                    Ok(()) => None,
-                    Err(updates::InstallFailure::RuntimeUpgradeRequired(_)) => {
-                        Some(release.version)
-                    }
-                    Err(updates::InstallFailure::Other(_)) => {
-                        view.library.installer_required_update
-                    }
-                };
-                if view.library.installer_required_update != installer_required {
-                    view.library.installer_required_update = installer_required;
+                if outcome.is_ok() && view.library.installer_required_update.take().is_some() {
                     view.save_preferences();
                 }
                 match outcome {
