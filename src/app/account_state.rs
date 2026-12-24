@@ -1266,12 +1266,14 @@ impl Music {
                                     Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                     cx,
                                 );
-                                if self.overlay.is_none() {
+                                if self.overlay.is_none()
+                                    && let Mutation::CreatePlaylist { title, .. } = &mutation
+                                {
                                     let route = Route::Browse(BrowseLink::new(
                                         format!("VL{id}"),
-                                        &page.title,
+                                        title.trim(),
                                     ));
-                                    self.navigate_with_page(route, Some(*page), cx);
+                                    self.navigate_with_page(route, page.map(|page| *page), cx);
                                 }
                             }
                             Effect::CommentPosted(_) => {}

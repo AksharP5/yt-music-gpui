@@ -225,7 +225,8 @@ pub enum Effect {
     Changed,
     CreatedPlaylist {
         id: String,
-        page: Box<Page>,
+        /// Missing when YouTube made the playlist but does not show it yet.
+        page: Option<Box<Page>>,
     },
     PlaylistAdded {
         additions: Vec<Track>,
@@ -1162,14 +1163,15 @@ impl Catalog {
             .session
             .as_ref()
             .context("Connect your Google account first")?;
-        let page = self.wait_for_playlist(id, current, expected, mutation, wake)?;
+        let page = self.wait_for_playlist(id, current, expected, mutation, wake);
         if created {
+            require_current_session(current, expected)?;
             Ok(Effect::CreatedPlaylist {
                 id: playlist_id(id).to_owned(),
-                page: Box::new(page),
+                page: page.ok().map(Box::new),
             })
         } else {
-            Ok(Effect::Changed)
+            page.map(|_| Effect::Changed)
         }
     }
 
