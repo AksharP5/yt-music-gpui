@@ -84,6 +84,12 @@ jobs:
           player::tests::verifies_https_with_the_installed_libmpv
           player::tests::natural_eof_does_not_reappend_the_prepared_song
 
+      - name: tmp seed check
+        run: |
+          git worktree add -q --detach ../seed-check HEAD
+          cd ../seed-check
+          df -k / | tail -1; time bin/seed-target; df -k / | tail -1; du -sh target; ls target
+          time bin/test --no-run --bin yt-music-gpui
       - name: Play with a TMPDIR too long for a macOS socket
         env:
           TMPDIR: ${{ runner.temp }}/yt-music-gpui/playback-tests/TemporaryItems/session-with-a-long-private-directory-for-restored-playback
