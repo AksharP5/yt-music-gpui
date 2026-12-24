@@ -4432,7 +4432,15 @@ fn the_player_page_has_the_next_songs_cover_ready() -> Result<()> {
             music.player_open = true;
             cx.notify();
         });
-        wait_for_quiescence(ui.window, ui.cx).await;
+        // Drawing one cover asks for the next, so wait until no frame asks for more.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut idle_frames = 0;
+        while idle_frames < 3 {
+            assert!(Instant::now() < deadline, "The covers did not load");
+            ui.frame().await;
+            let idle = ui.update(|music, _, _| music.artwork.is_idle());
+            idle_frames = if idle { idle_frames + 1 } else { 0 };
+        }
         ui.update(|music, _, _| {
             music.library.queue.select(1);
             let next = music.current_thumbnail().unwrap();
