@@ -43,7 +43,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 const SCHEMA_VERSION: u32 = 3;
 const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 /// Visited browse pages beyond these limits are evicted, least recently used first.
-const MAX_BROWSE_ENTRIES: usize = 32;
+const MAX_BROWSE_ENTRIES: usize = 200;
 const MAX_BROWSE_BYTES: u64 = 16 * 1024 * 1024;
 const BROWSE_PREFIX: &str = "browse-";
 const JSON_SUFFIX: &str = ".json";
@@ -2711,7 +2711,8 @@ mod tests {
         // the app rewrites every page it opens once the page revalidates.
         let reloaded = PageCache::open_in(pages_dir.clone());
         reloaded.flush();
-        reloaded.save_page(scope.clone(), key(100), &playlist_page("Newer"), None);
+        let newer = key(MAX_BROWSE_ENTRIES + 1);
+        reloaded.save_page(scope.clone(), newer, &playlist_page("Newer"), None);
         reloaded.flush();
         assert!(!reloaded.has_entry(&scope, key(0)));
         assert!(!pages_dir.join(&*key(0).filename()).exists());
@@ -2772,6 +2773,13 @@ mod tests {
         });
         let raw = serde_json::to_string(&CachedPageData::from_page(&page, None)).unwrap();
         assert!(!raw.contains("secret-reload-token"));
+
+        // Versions before these controls were saved wrote shorter entries, which still open.
+        let mut older: Value = serde_json::from_str(&raw).unwrap();
+        older.as_array_mut().unwrap().truncate(12);
+        older[11].as_array_mut().unwrap().truncate(3);
+        let older: CachedPageData = serde_json::from_value(older).unwrap();
+        assert_eq!(older.into_page().title, "Public playlist");
 
         let saved: CachedPageData = serde_json::from_str(&raw).unwrap();
         let restored = saved.into_page();
