@@ -70,6 +70,8 @@ Outside tests, Clippy rejects the calls that can crash the app: `unwrap`, `expec
 
 CI runs the same checks on every pull request. After a merge, `main` skips them when the pull request tested exactly the same files, unless the merge changed `Cargo.toml`, `Cargo.lock` or `.github`. A daily run on `main` covers everything. `bin/build` and `bin/test` use two jobs unless `CARGO_BUILD_JOBS` is set.
 
+In a new Git worktree, `bin/build`, `bin/test` and `bin/test-native` first copy the main checkout's compiled dependencies with `bin/seed-target`, so only the app itself compiles. On Btrfs, XFS and APFS the copy shares disk space with the original. Run `bin/seed-target` yourself before plain `cargo` commands. It does nothing once the worktree has a `target` folder.
+
 ## Integration tests
 
 Tests that need the network, libmpv, yt-dlp, a keyring or a desktop session are marked `#[ignore]`, and each ignore reason says what the test needs and what it touches. List them and run one by name:

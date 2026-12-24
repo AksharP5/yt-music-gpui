@@ -8,4 +8,5 @@ if [[ ${1:-} == --quick ]]; then
   shift
 fi
 (($# == 0)) || { echo 'Usage: bin/build [--quick]' >&2; exit 1; }
+bin/seed-target
 cargo build --profile "$profile" --locked --jobs "${CARGO_BUILD_JOBS:-2}"
