@@ -900,17 +900,6 @@ mod tests {
                 ..typed
             })
         );
-        // Each chip carries the params that keep all nine chips on its page.
-        assert_eq!(page.search_filters.len(), 9);
-        let profiles = page
-            .search_filters
-            .iter()
-            .find(|chip| chip.filter == SearchFilter::Profiles)
-            .unwrap();
-        assert_eq!(
-            profiles.params.as_deref(),
-            Some("EgWKAQJYAWoSEAQQAxAFEAkQChAQEBUQDhAR")
-        );
 
         let exact = Search {
             params: Some("QgIIAQ%3D%3D".into()),

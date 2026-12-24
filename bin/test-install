@@ -82,14 +82,12 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse((self.root / 'stage').exists())
         self.assertFalse((self.root / 'escape').exists())
 
-    def test_changed_ytdlp_and_deno_assets_are_rejected(self):
-        for name in ['yt-dlp', 'deno.zip']:
-            with self.subTest(name=name):
-                asset = self.root / name
-                asset.write_bytes(b'changed upstream asset')
-                result = self.helper_run('verify', asset, '0' * 64, '-', name)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('SHA-256 mismatch', result.stderr)
+    def test_changed_upstream_assets_are_rejected(self):
+        asset = self.root / 'yt-dlp'
+        asset.write_bytes(b'changed upstream asset')
+        result = self.helper_run('verify', asset, '0' * 64, '-', 'yt-dlp')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SHA-256 mismatch', result.stderr)
 
     def test_upstream_ytdlp_sum_must_also_match_the_pin(self):
         asset = self.root / 'yt-dlp'

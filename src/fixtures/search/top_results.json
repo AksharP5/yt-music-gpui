@@ -278,61 +278,6 @@
               }
             }
           }
-        },
-        {
-          "buttonRenderer": {
-            "style": "STYLE_WHITE_TRANSLUCENT",
-            "text": {
-              "runs": [
-                {
-                  "text": "Save"
-                }
-              ]
-            },
-            "icon": {
-              "iconType": "PLAYLIST_ADD"
-            },
-            "command": {
-              "modalEndpoint": {
-                "modal": {
-                  "modalWithTitleAndButtonRenderer": {
-                    "title": {
-                      "runs": [
-                        {
-                          "text": "Save this for later"
-                        }
-                      ]
-                    },
-                    "content": {
-                      "runs": [
-                        {
-                          "text": "Make playlists and share them after signing in"
-                        }
-                      ]
-                    },
-                    "button": {
-                      "buttonRenderer": {
-                        "style": "STYLE_BLUE_TEXT",
-                        "isDisabled": false,
-                        "text": {
-                          "runs": [
-                            {
-                              "text": "Sign in"
-                            }
-                          ]
-                        },
-                        "navigationEndpoint": {
-                          "signInEndpoint": {
-                            "hack": true
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
         }
       ]
     }
