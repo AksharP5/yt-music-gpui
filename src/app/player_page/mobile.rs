@@ -194,9 +194,7 @@ impl Music {
 
     fn mobile_artwork(&mut self, edge: f32) -> AnyElement {
         self.player_page.video_bounds.set(None);
-        let image = self
-            .current_thumbnail()
-            .and_then(|url| self.artwork.get(&url, size(px(edge), px(edge))));
+        let image = self.player_cover(edge);
         div()
             .size_full()
             .rounded(px(4.))
@@ -233,6 +231,9 @@ impl Music {
         else {
             return vec![shade];
         };
+        if let Some(next) = self.next_thumbnail() {
+            self.artwork.get_wash(&next);
+        }
         let art = height * 0.49;
         // A blur fades its box's edges across about two blur radii.
         let fade = 160.;

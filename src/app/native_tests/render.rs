@@ -4404,6 +4404,55 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a private native desktop and D-Bus; synthetic tracks and covers only"]
+fn the_player_page_has_the_next_songs_cover_ready() -> Result<()> {
+    use sha1::{Digest, Sha1};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let cache = crate::dirs::cache().unwrap().join("artwork");
+        std::fs::create_dir_all(&cache).unwrap();
+        let covers = [[200, 40, 20, 255], [20, 60, 200, 255]].map(|color| {
+            let url = format!("https://i.ytimg.com/vi/native-cover-{}/cover.png", color[0]);
+            image::RgbaImage::from_pixel(800, 800, image::Rgba(color))
+                .save_with_format(
+                    cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            url
+        });
+        ui.update(|music, _, cx| {
+            music.account = None;
+            let mut songs = music.page.tracks()[..2].to_vec();
+            for (song, cover) in songs.iter_mut().zip(&covers) {
+                song.thumbnail = Some(cover.clone());
+            }
+            music.library.queue.replace(songs, 0);
+            music.player_open = true;
+            cx.notify();
+        });
+        // Drawing one cover asks for the next, so wait until no frame asks for more.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut idle_frames = 0;
+        while idle_frames < 3 {
+            assert!(Instant::now() < deadline, "The covers did not load");
+            ui.frame().await;
+            let idle = ui.update(|music, _, _| music.artwork.is_idle());
+            idle_frames = if idle { idle_frames + 1 } else { 0 };
+        }
+        ui.update(|music, _, _| {
+            music.library.queue.select(1);
+            let next = music.current_thumbnail().unwrap();
+            assert_eq!(next, covers[1]);
+            assert!(
+                music.artwork.get(&next, size(px(400.), px(400.))).is_some(),
+                "The next song must open with its cover, not a blank one"
+            );
+        });
+    })
+}
+
 /// As on the web, the playing song's row keeps its speaker while the pointer is on the row
 /// and shows Pause only over the artwork.
 #[test]
