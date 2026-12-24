@@ -2109,7 +2109,10 @@ pub(super) mod tests {
         let all_episodes = podcast("Oldest", false, 0, "all-next");
         let route = Route::Browse(BrowseLink::new("MPSPPLshow", "Podcast"));
         assert!(matches!(route.page_query(&all_episodes), Query::Browse(_)));
-        let apply_filter = &all_episodes.podcast.as_ref().unwrap().chips[0].reload;
+        let apply_filter = &all_episodes.podcast.as_ref().unwrap().chips[0]
+            .reload
+            .as_ref()
+            .unwrap();
         let mut loaded = podcast("Oldest", true, 1, "filtered-next").with_reload(apply_filter);
         let tail = podcast("Oldest", true, 2, "filtered-tail");
         loaded.shelves.extend(tail.shelves);
@@ -2401,7 +2404,7 @@ pub(super) mod tests {
         let sort_choice = |label: &str, selected: bool, token: &str| SortChoice {
             label: label.into(),
             selected,
-            reload: Continuation::from_response(token, &json!({}), None).unwrap(),
+            reload: Some(Continuation::from_response(token, &json!({}), None).unwrap()),
         };
 
         // Sorted playlist keeps its pagination tail only when the fresh page has the

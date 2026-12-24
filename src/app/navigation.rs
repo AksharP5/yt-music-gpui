@@ -77,16 +77,17 @@ impl Route {
         {
             return Query::Reload(reload.clone());
         }
-        if let Some(sort) = page.selected_sort() {
-            return Query::Reload(sort.reload.clone());
+        if let Some(reload) = page.selected_sort().and_then(|sort| sort.reload.as_ref()) {
+            return Query::Reload(reload.clone());
         }
         if page.podcast.is_none()
-            && let Some(sort) = page
+            && let Some(reload) = page
                 .playlist_sort
                 .iter()
                 .find(|choice| choice.selected && choice.label != "Default ordering")
+                .and_then(|choice| choice.reload.as_ref())
         {
-            return Query::Reload(sort.reload.clone());
+            return Query::Reload(reload.clone());
         }
         match self {
             Route::Home => Query::Home,
@@ -730,10 +731,8 @@ impl Music {
                 .library
                 .as_ref()
                 .is_some_and(|library| library.reload.is_some());
-        let lost_controls =
-            matches!(key, CacheKey::Browse(_)) && !page_cache::keeps_controls(&self.page);
         let allowed = self.account.is_some() || self.can_persist_guest_cache();
-        (!reloaded && !lost_controls && allowed).then_some(key)
+        (!reloaded && allowed).then_some(key)
     }
 
     pub(super) fn persist_sidebar_cache(&self) {
@@ -3344,7 +3343,7 @@ mod tests {
         let choice = |label: &str, selected: bool, token: &str| SortChoice {
             label: label.into(),
             selected,
-            reload: Continuation::from_response(token, &json!({}), None).unwrap(),
+            reload: Some(Continuation::from_response(token, &json!({}), None).unwrap()),
         };
 
         let playlist_route = Route::Browse(BrowseLink::new("VLPL123", "Playlist"));

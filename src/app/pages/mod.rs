@@ -837,8 +837,10 @@ impl Music {
                 })
                 .child(choice.label.clone())
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.close_overlay(window, cx);
-                    if !selected {
+                    if selected {
+                        view.close_overlay(window, cx);
+                    } else if let Some(reload) = &reload {
+                        view.close_overlay(window, cx);
                         view.request(Query::Reload(reload.clone()), cx);
                     }
                 }))

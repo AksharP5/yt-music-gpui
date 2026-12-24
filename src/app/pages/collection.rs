@@ -1470,7 +1470,9 @@ impl Music {
                         .h(px(32.))
                         .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.request(Query::Reload(reload.clone()), cx);
+                            if let Some(reload) = &reload {
+                                view.request(Query::Reload(reload.clone()), cx);
+                            }
                         }))
                     })),
             );

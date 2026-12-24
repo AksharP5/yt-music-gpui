@@ -59,7 +59,9 @@ impl Music {
                             self.theme,
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.request(Query::Reload(reload.clone()), cx)
+                            if let Some(reload) = &reload {
+                                view.request(Query::Reload(reload.clone()), cx);
+                            }
                         }))
                     }),
             );

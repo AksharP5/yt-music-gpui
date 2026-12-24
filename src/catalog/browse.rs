@@ -383,7 +383,7 @@ fn library_filters(data: &Value) -> Option<LibraryFilters> {
             filters.reload_chips.push(SortChoice {
                 label,
                 selected,
-                reload: Continuation::new(token),
+                reload: Some(Continuation::new(token)),
             });
         }
     }
@@ -408,7 +408,7 @@ fn library_filters(data: &Value) -> Option<LibraryFilters> {
                 filters.sort.push(SortChoice {
                     selected: label == current,
                     label,
-                    reload: Continuation::new(token),
+                    reload: Some(Continuation::new(token)),
                 });
             }
         }

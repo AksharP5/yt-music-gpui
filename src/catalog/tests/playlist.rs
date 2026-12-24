@@ -489,7 +489,7 @@ fn playlist_sort_and_owner_come_from_the_captured_chart_page() {
     let tokens = page
         .playlist_sort
         .iter()
-        .map(|choice| choice.reload.token())
+        .map(|choice| choice.reload.as_ref().unwrap().token())
         .collect::<HashSet<_>>();
     assert_eq!(tokens.len(), sort.len());
     assert!(tokens.iter().all(|token| token.starts_with("4qmFsgI")));
