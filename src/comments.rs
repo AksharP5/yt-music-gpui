@@ -230,15 +230,18 @@ pub(crate) fn parse_page(response: &Value, session: Option<Arc<Session>>) -> Res
         .into_iter()
         .flat_map(|key| entries(&response[key]));
     for action in actions {
-        for items in [
+        for update in [
             "reloadContinuationItemsCommand",
             "appendContinuationItemsAction",
         ]
         .into_iter()
-        .filter_map(|command| action[command]["continuationItems"].as_array())
+        .filter_map(|command| action.get(command))
         {
             recognized = true;
-            parse_items(items, response, &session, &entities, &mut page)?;
+            // A thread whose replies were all deleted comes without a list.
+            if let Some(items) = update["continuationItems"].as_array() {
+                parse_items(items, response, &session, &entities, &mut page)?;
+            }
         }
     }
     let legacy = &response["continuationContents"];
@@ -799,6 +802,7 @@ mod tests {
         assert_eq!(page.message.as_deref(), Some("Comments are turned off."));
         assert!(page.comments.is_empty() && page.continuation.is_none());
         assert!(parse_page(&json!({"onResponseReceivedEndpoints":[{"reloadContinuationItemsCommand":{"continuationItems":[]}}]}), None).unwrap().comments.is_empty());
+        assert!(parse_page(&json!({"onResponseReceivedEndpoints":[{"appendContinuationItemsAction":{"targetId":"comment-replies-item"}}]}), None).unwrap().comments.is_empty());
         let mut broken = fixture("initial");
         broken["frameworkUpdates"] = Value::Null;
         assert!(parse_page(&broken, None).is_err());
