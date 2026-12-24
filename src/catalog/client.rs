@@ -361,7 +361,7 @@ impl Catalog {
         self.read(self.page_request(endpoint, body, continuation)?)
     }
 
-    pub(crate) fn read(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value> {
+    fn read(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value> {
         let response = request
             .send()
             .map_err(reqwest::Error::without_url)
@@ -406,7 +406,7 @@ impl Catalog {
         self.visitor_request(endpoint, body, visitor)
     }
 
-    pub(crate) fn visitor_request(
+    fn visitor_request(
         &self,
         endpoint: &str,
         mut body: Value,
@@ -520,7 +520,7 @@ pub(crate) fn confirm_feedback(response: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn guest_visitor() -> Option<&'static HeaderValue> {
+fn guest_visitor() -> Option<&'static HeaderValue> {
     GUEST_VISITOR.get()
 }
 
@@ -532,7 +532,7 @@ pub(super) fn remember_guest_visitor(response: &Value) {
     }
 }
 
-pub(crate) fn page_visitor(
+pub(super) fn page_visitor(
     response: &Value,
     previous: Option<&Continuation>,
 ) -> Result<Option<HeaderValue>> {
