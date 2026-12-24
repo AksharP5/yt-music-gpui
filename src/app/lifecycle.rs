@@ -578,7 +578,7 @@ impl Music {
         let side = notification_area::size();
         let renderer = cx.svg_renderer();
         let image = renderer
-            .parse_svg(include_bytes!("../../packaging/yt-music-gpui.svg"))
+            .parse_svg(include_bytes!("../../packaging/tray-icon.svg"))
             .and_then(|svg| {
                 let pixels = DevicePixels(side as i32);
                 renderer.render_parsed(&svg, SvgSize::ExactSize(size(pixels, pixels)))

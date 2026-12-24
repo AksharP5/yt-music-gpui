@@ -426,7 +426,8 @@ fn the_tray_icon_controls_an_open_window_and_brings_back_a_closed_one() -> Resul
             .unwrap();
             assert_eq!(
                 String::try_from(icon.remove("IconName").unwrap()).unwrap(),
-                "yt-music-gpui"
+                "",
+                "A name the icon theme lacks would hide the pixels"
             );
             assert!(
                 !bool::try_from(icon.remove("ItemIsMenu").unwrap()).unwrap(),

@@ -23,7 +23,7 @@ const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
-const ICON: &[u8] = include_bytes!("../../packaging/yt-music-gpui.svg");
+const ICON: &[u8] = include_bytes!("../../packaging/tray-icon.svg");
 /// GNOME's AppIndicator extension activates on click only if introspection lists Activate;
 /// SecondaryActivate lets tray hosts toggle play/pause on middle-click.
 const ITEM_XML: &str = r#"<node><interface name="org.kde.StatusNotifierItem"><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method></interface></node>"#;
@@ -400,7 +400,8 @@ const ITEM_PROPERTIES: ItemProperties = ItemProperties {
     id: "yt-music-gpui",
     title: "YouTube Music",
     status: "Active",
-    icon_name: "yt-music-gpui",
+    // A name wins over the pixels, and a host whose icon theme lacks it draws a placeholder.
+    icon_name: "",
     icon_pixmap: Vec::new(),
     item_is_menu: false,
     menu: ObjectPath::from_static_str_unchecked(MENU_PATH),
@@ -419,7 +420,7 @@ const MENU_PROPERTIES: MenuProperties = MenuProperties {
     status: "normal",
 };
 
-/// The packaged icon as ARGB pixels, for hosts that cannot find it in the icon theme.
+/// The tray icon as ARGB pixels.
 fn pixmap(size: u32) -> Option<(i32, i32, Vec<u8>)> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(ICON, &usvg::Options::default()).ok()?;
