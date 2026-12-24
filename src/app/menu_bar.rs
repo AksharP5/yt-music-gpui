@@ -94,6 +94,12 @@ pub(in crate::app) struct MenuBarItem {
 
 impl Global for MenuBarItem {}
 
+impl Drop for MenuBarItem {
+    fn drop(&mut self) {
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+    }
+}
+
 pub(in crate::app) fn show(controls: Controls, cx: &mut App) -> Option<MenuBarControls> {
     let mtm = MainThreadMarker::new()?;
     if let Some(bar) = cx.try_global::<MenuBarItem>() {
