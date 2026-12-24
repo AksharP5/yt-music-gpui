@@ -8,7 +8,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-# Timing measurements, run with --release as CONTRIBUTING describes.
+# Timing measurements, run with --profile bench as CONTRIBUTING describes.
 measurements=(
   app::native_tests::performance::carousel_render_work_and_height_stay_bounded_while_scrolling
   app::native_tests::suggestions::suggestions_refresh_cost_with_loaded_playlist
