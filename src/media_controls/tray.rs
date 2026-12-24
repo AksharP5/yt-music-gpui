@@ -1,9 +1,8 @@
-//! The notification area icon of a windowless player: a StatusNotifierItem whose menu,
-//! over dbusmenu, offers playback controls (Play/Pause, Next, Previous), Show and Quit,
-//! and whose middle-click toggles play/pause. The item lives on its own bus connection,
-//! opened when the window closes into background playback and dropped when it opens, so
-//! the host removes the icon with the connection. Without a tray host nothing shows, and
-//! the player stays reachable as before.
+//! The notification area icon: a StatusNotifierItem whose menu, over dbusmenu, offers
+//! playback controls (Play/Pause, Next, Previous), Show and Quit, and whose middle-click
+//! toggles play/pause. The item lives on its own bus connection, so the host removes the
+//! icon when the app quits. Without a tray host nothing shows, and the player stays
+//! reachable through MPRIS.
 //!
 //! The few methods hosts call are answered by hand: zbus's interface macros cost more
 //! binary size than the app's budget allows.

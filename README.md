@@ -8,7 +8,8 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 - Audio and video playback with captions, a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Player page with Up next, synced timed lyrics, credits, comments and related music, and Stats for nerds in the player bar's menu.
 - Sign in with your browser session to use your YouTube Music library, edit playlists, write comments and replies, like and dislike them and keep history in sync, or browse and play in guest mode.
-- Keeps playing after you close the window (on macOS, click the Dock icon or use the menu bar icon for Play/Pause, Next, Previous, Show and Quit; on Linux with MPRIS, launch again, middle-click the tray icon to play/pause, or use its menu; on Windows, click the notification area icon or use its menu) and picks up where you left off after a restart, including window position and size.
+- A tray icon (the menu bar on macOS, the notification area on Windows) with Play/Pause, Next, Previous, Show and Quit, there whether the window is open or closed. On Linux, middle-click it to play or pause.
+- Keeps playing after you close the window (on Linux this needs MPRIS). Open it again from the tray icon, the Dock on macOS or, on Linux and Windows, by launching the app again. It picks up where you left off after a restart, including window position and size.
 - Shrinks to a mini player that stays above other windows. On GNOME and X11 other windows can cover it.
 - Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS, System Media Transport Controls on Windows).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).

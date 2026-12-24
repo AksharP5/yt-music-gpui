@@ -83,7 +83,7 @@ pub enum PlaybackStatus {
     Paused,
 }
 
-/// Playback actions shown in the tray or menu bar while the window is closed.
+/// Playback actions shown in the tray or menu bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrayControls {
     pub playing: bool,
@@ -228,7 +228,6 @@ struct Published {
     sampled_at: Instant,
     clock: Clock,
     seeked: Option<(u64, i64)>,
-    in_tray: bool,
 }
 
 impl Published {
@@ -340,7 +339,6 @@ impl MediaControls {
                 sampled_at: Instant::now(),
                 clock: Clock::Waiting,
                 seeked: None,
-                in_tray: false,
             })),
             wake: Wake::new(wake),
             events: receiver,
@@ -433,20 +431,6 @@ impl MediaControls {
         if properties_changed || clock_changed {
             self.wake.notify();
         }
-    }
-
-    /// Shows the app in the desktop's notification area, for a player without a window.
-    pub fn show_in_tray(&self, show: bool) {
-        let mut published = self
-            .published
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if published.in_tray == show {
-            return;
-        }
-        published.in_tray = show;
-        drop(published);
-        self.wake.notify();
     }
 
     /// Call after a confirmed seek, after publishing its resulting state.

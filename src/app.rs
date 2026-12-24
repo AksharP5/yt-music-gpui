@@ -343,7 +343,7 @@ pub struct Music {
     /// Keeps a windowless player reachable on Windows; see `lifecycle`.
     #[cfg(windows)]
     notification_icon: Option<crate::notification_area::NotificationIcon>,
-    /// Keeps the macOS menu bar icon's playback items current while windowless.
+    /// Keeps the macOS menu bar icon's playback items current.
     #[cfg(target_os = "macos")]
     menu_bar: Option<menu_bar::MenuBarControls>,
     update_install_kind: InstallKind,

@@ -3,7 +3,7 @@
 
 #[cfg(windows)]
 use super::lifecycle::keep_size;
-use super::lifecycle::{SavedWindow, close_window, leave_background, read_saved_window, screens};
+use super::lifecycle::{SavedWindow, close_window, read_saved_window, screens};
 use super::player_bar::transport_control;
 use super::*;
 #[cfg(target_os = "linux")]
@@ -58,7 +58,6 @@ pub(super) fn toggle(music: Entity<Music>, cx: &mut App) {
             eprintln!("Could not open the mini player: {error:#}");
             return;
         }
-        leave_background(&music, cx);
         if let Some(window) = music.read(cx).window_handle {
             let _ = window.update(cx, |_, window, cx| close_window(window, cx));
         }
