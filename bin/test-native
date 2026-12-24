@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Runs the native window tests, each in its own process with a fresh private runtime, data and
 # cache directory and a private session bus. Pass test names to run only those, or --offline to
-# skip the tests that reach YouTube. --shard K/N then keeps every Nth test, starting at the Kth,
-# so N machines can split the suite. Every test runs even after a failure; the files of each run
-# stay in its runtime directory. On Linux these tests require /tmp to be mounted as tmpfs.
+# skip the tests that reach YouTube. On Linux, --displays N then runs N tests at a time, each on
+# a virtual display of its own, instead of one after another on yours. Every test runs even after
+# a failure; the files of each run stay in its runtime directory. On Linux these tests require
+# /tmp to be mounted as tmpfs.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
@@ -21,25 +22,18 @@ online=(
   app::player_page::comments::tests::native_comments_read_controls_and_playback_cost
 )
 
-# Heaviest tests in software rendering; placing them first ensures round-robin sharding puts
-# them on separate shards instead of stacking two 2-minute tests onto the same runner.
-heavy=(
-  app::native_tests::keyboard::tab_walks_library_cards_and_liked_songs_below_the_screen
-  app::native_tests::render::position_samples_only_render_the_player_bar
-  app::native_tests::keyboard::tab_walks_rows_below_and_above_the_screen
-  app::native_tests::layout::dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet
-)
+# Takes several times longer than any other test, so it starts first.
+slowest=app::native_tests::render::position_samples_only_render_the_player_bar
 
 skip=("${measurements[@]}")
 if [[ ${1:-} == --offline ]]; then
   skip+=("${online[@]}")
   shift
 fi
-shard=1/1
-if [[ ${1:-} == --shard ]]; then
-  shard=$2
-  [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) ||
-    { echo "--shard takes K/N with 1 <= K <= N, not $shard" >&2; exit 1; }
+displays=0
+if [[ ${1:-} == --displays ]]; then
+  displays=$2
+  [[ $displays =~ ^[1-9][0-9]*$ ]] || { echo "--displays takes a number of displays, not $displays" >&2; exit 1; }
   shift 2
 fi
 
@@ -73,16 +67,14 @@ if (($#)); then
   done
 else
   tests=("${native[@]}")
-  for name in "${measurements[@]}" "${online[@]}" "${heavy[@]}"; do
+  for name in "${measurements[@]}" "${online[@]}" "$slowest"; do
     # grep -q would exit at the first match and fail printf with SIGPIPE under pipefail.
     printf '%s\n' "${tests[@]}" | grep -xF -- "$name" >/dev/null ||
       { echo "bin/test-native lists $name, which is not a native test" >&2; exit 1; }
   done
   mapfile -t tests < <(
-    {
-      printf '%s\n' "${heavy[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}") || true
-      printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}" "${heavy[@]}") || true
-    } | awk -v shard="$shard" 'BEGIN { split(shard, s, "/") } (NR - s[1]) % s[2] == 0'
+    printf '%s\n' "$slowest"
+    printf '%s\n' "${tests[@]}" | grep -vxF -f <(printf '%s\n' "${skip[@]}" "$slowest")
   )
 fi
 
@@ -90,29 +82,63 @@ if [[ $(uname) == Linux ]]; then
   export FONTCONFIG_FILE="$PWD/bin/native-fonts.conf"
 fi
 
-failed=()
-for test in "${tests[@]}"; do
+results=$(mktemp -d /tmp/yt-music-native-results.XXXXXX)
+trap 'rm -r -- "$results"' EXIT
+
+run_test() {
+  local test=$1 result=passed started=$SECONDS runtime
   runtime=$(mktemp -d /tmp/yt-music-native.XXXXXX)
   mkdir -p "$runtime/data/yt-music-gpui" "$runtime/cache"
-  started=$SECONDS
   # The display and audio variables keep pointing at the caller's session; some tests compare
   # window pixels through X11 and ImageMagick's import, so Wayland is unset. A hung test is
   # stopped after ten minutes.
-  if env -u WAYLAND_DISPLAY \
+  env -u WAYLAND_DISPLAY \
     PIPEWIRE_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
     PULSE_RUNTIME_PATH="${XDG_RUNTIME_DIR:-}/pulse" \
     XDG_RUNTIME_DIR="$runtime" XDG_DATA_HOME="$runtime/data" XDG_CACHE_HOME="$runtime/cache" \
+    MESA_SHADER_CACHE_DIR="$results/shaders" \
     YT_MUSIC_NATIVE_TESTS=1 \
     timeout --kill-after=30s 10m \
     dbus-run-session --config-file=bin/private-bus.conf -- \
-    "$test_bin" --ignored --exact "$test" --nocapture; then
-    result=passed
-  else
-    result=FAILED
-    failed+=("$test ($runtime)")
-  fi
+    "$test_bin" --ignored --exact "$test" --nocapture || result=FAILED
+  echo "$result ($runtime)" > "$results/$test/result"
   echo "native test $result in $((SECONDS - started)) s: $test ($runtime)"
-done
+}
 
+# Runs the tests that no other worker has taken, each worker on its own display. The windows draw
+# on every refresh and most tests wait for frames, so the display refreshes 240 times a second.
+run_on_new_display() {
+  local display test
+  exec {display}< <(exec Xvfb -displayfd 1 -screen 0 1920x1080x24 -noreset -nolisten tcp 2>/dev/null)
+  trap "kill $!" EXIT
+  read -r DISPLAY <&"$display"
+  export DISPLAY=:$DISPLAY
+  xrandr --newmode 240Hz 528 1920 1930 1940 2000 1080 1085 1090 1100
+  xrandr --addmode screen 240Hz
+  xrandr --output screen --mode 240Hz
+  for test in "${tests[@]}"; do
+    mkdir "$results/$test" 2>/dev/null || continue
+    run_test "$test" > "$results/$test/log" 2>&1
+    cat "$results/$test/log"
+  done
+}
+
+if ((displays)); then
+  for ((worker = 0; worker < displays; worker++)); do
+    run_on_new_display &
+  done
+  wait
+else
+  for test in "${tests[@]}"; do
+    mkdir "$results/$test"
+    run_test "$test"
+  done
+fi
+
+failed=()
+for test in "${tests[@]}"; do
+  result=$(cat "$results/$test/result" 2>/dev/null) || result="FAILED (did not run)"
+  [[ $result == passed* ]] || failed+=("$test ${result#FAILED }")
+done
 echo "${#tests[@]} native tests ran, ${#failed[@]} failed."
 ((${#failed[@]} == 0)) || { printf 'FAILED %s\n' "${failed[@]}"; exit 1; }

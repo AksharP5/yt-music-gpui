@@ -173,6 +173,8 @@ fn popup(
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
         kind: WindowKind::PopUp,
         focus,
+        // A virtual display never activates a window, and GPUI holds inactive ones to 30 fps.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     if let Some(title) = title {

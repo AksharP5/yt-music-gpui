@@ -102,18 +102,18 @@ The screen reader check starts its own AT-SPI bus inside that private session, s
 
 On Linux, `bin/test-native` loads the bundled Roboto before system fonts so a different installed version won't change the pixel checks. It sets `FONTCONFIG_FILE` only for the test run and keeps system fonts available for fallback.
 
-`bin/test-native` runs them that way, one after another, and keeps going after a failure. It unsets `WAYLAND_DISPLAY`, because some tests compare window pixels through X11 and ImageMagick's `import`, and stops a test that hangs for ten minutes.
+`bin/test-native` runs them that way, one after another on your display, and keeps going after a failure. With `--displays N` it runs N at a time, each on its own Xvfb display that refreshes 240 times a second, which finishes the suite in about two minutes on four cores. That needs `xvfb` and `xrandr`. It unsets `WAYLAND_DISPLAY`, because some tests compare window pixels through X11 and ImageMagick's `import`, and stops a test that hangs for ten minutes.
 
 ```sh
 bin/test-native                    # every native test except the two timing measurements below
 bin/test-native --offline          # also skip the tests that reach YouTube
-bin/test-native --offline --shard 2/8  # only every eighth of those, starting with the second
+bin/test-native --offline --displays 8  # on Linux, eight at a time on virtual displays
 bin/test-native app::native_tests::search::tab_reaches_the_clear_button
 ```
 
 Each run's files, including screenshots from the render checks, stay in the `/tmp/yt-music-native.*` directory it prints. Remove them when you are done.
 
-CI runs `bin/test-native --offline` on every pull request in a virtual display, split across eight machines with `--shard K/8`. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
+CI runs `bin/test-native --offline` on every pull request, on eight virtual displays. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
 
 ### Performance checks
 
