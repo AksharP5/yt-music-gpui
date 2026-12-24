@@ -778,8 +778,14 @@ impl Music {
             (Query::Browse(link), CacheKey::Browse(_)) => CacheKey::browse(link) == key,
             _ => false,
         };
-        if default_view {
+        if !default_view {
+            return;
+        }
+        // A reply without the edits confirmed before it is behind them.
+        if self.sync.page_fetched_at.is_some() {
             self.save_page_cache(key);
+        } else {
+            self.disk_page_cache.invalidate(key);
         }
     }
 

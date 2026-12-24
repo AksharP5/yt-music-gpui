@@ -1699,7 +1699,8 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 confirm(view, window, Mutation::RateSong { track, rating: Rating::Like }, cx);
                 visit_explore(view, cx);
                 view.navigate(playlist.clone(), cx);
-                assert!(view.page_loading(), "The reply issued before the rating must not be cached");
+                assert!(view.sync.page_from_disk, "The visit must open its saved copy, not the reply issued before the rating");
+                assert_eq!(view.page.tracks()[0].details.rating, Some(Rating::Like));
                 reply(view, page("Fresh playlist", "fresh-tail"), cx);
                 assert_eq!(super::page_top(view), (0, px(0.)), "Forward navigation resets scroll");
                 view.forward_page.as_mut().unwrap().fetched_at = Some(Instant::now().checked_sub(Duration::from_secs(181)).unwrap());
@@ -2109,6 +2110,7 @@ async fn load_song_visit(
     let tail = head.end..rows.end;
     let mut songs: Vec<_> = head.clone().collect();
     let generation = window.update(cx, |view, _, cx| {
+        view.disk_page_cache.invalidate(CacheKey::Library(Section::Songs));
         view.navigate(LIBRARY_SONGS, cx);
         assert!(view.page_loading(), "An older generation cannot supply a new visit");
         let job = take_page_request(view);

@@ -1288,6 +1288,8 @@ impl Music {
         }
         self.page_cache
             .retain(|entry| !matches_playlist(&entry.route, &metadata.id));
+        self.disk_page_cache
+            .invalidate(CacheKey::browse_id(&playlist_page_id(&metadata.id)));
         if matches_playlist(&self.route, &metadata.id)
             && let Some(active) = &mut self.forward_page
         {
@@ -1498,9 +1500,18 @@ impl Music {
         if self.account.is_none() || !self.disk_page_cache.is_enabled() {
             return;
         }
-        // The page on screen already shows the change, so it can replace its entry.
+        // The page on screen already shows the change, so it can replace its entry. A
+        // playlist whose songs changed waits for a read that confirms its order and totals.
+        let songs_changed = matches!(
+            mutation,
+            Mutation::AddToPlaylist { id, .. }
+                | Mutation::RemoveFromPlaylist { id, .. }
+                | Mutation::MoveInPlaylist { id, .. }
+                if matches_playlist(&self.route, id)
+        );
         let shown = self.page_cache_key().filter(|_| {
-            !self.sync.page_custom_reload
+            !songs_changed
+                && !self.sync.page_custom_reload
                 && !self.page_blank()
                 && self.sync.page_error.is_none()
                 && !self.sync.page_from_disk
