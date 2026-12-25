@@ -2,6 +2,7 @@
 use crate::{
     app::{CatalogRequests, Music, Playback, Startup},
     library::Repeat,
+    os::write_executable,
     player::{Player, PlayerEvent, PlayerOptions, tests::local_song_extractor},
     queue_source::tests::watch,
 };
@@ -10,7 +11,6 @@ use gpui::{AppContext, AsyncApp, WindowOptions};
 use std::{
     cell::Cell,
     fs,
-    os::unix::fs::PermissionsExt as _,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -164,7 +164,7 @@ async fn check_prepared_retry(cx: &mut AsyncApp, repeat: Repeat) {
     let root = directory.path();
     let extractor = local_song_extractor(root, &[(ids[0], 30), (ids[1], 9), (ids[2], 13)]);
     fs::rename(&extractor, root.join("local-extractor")).unwrap();
-    fs::write(
+    write_executable(
         &extractor,
         r#"#!/bin/sh
 for url do :; done
@@ -186,9 +186,7 @@ else
     exec "$dir/local-extractor" "$@"
 fi
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let requests = || fs::read_to_string(root.join("requests")).unwrap_or_default();
     let a_and_prepared_b = format!("{}\n{}\n", ids[0], ids[1]);
     let through_retry = format!("{a_and_prepared_b}{}\n", ids[1]);

@@ -392,6 +392,7 @@ fn swap(staged: &Path, bundle: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::write_executable;
 
     fn bundle_in(dir: &Path, version: &str) -> PathBuf {
         let bundle = dir.join(APP_NAME);
@@ -404,12 +405,10 @@ mod tests {
         let macos = bundle.join("Contents/MacOS");
         fs::create_dir_all(&macos).unwrap();
         let binary = macos.join("yt-music-gpui");
-        fs::write(
+        write_executable(
             &binary,
             format!("#!/bin/sh\necho 'yt-music-gpui {version}'\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         fs::write(
             bundle.join("Contents/Info.plist"),
             format!(

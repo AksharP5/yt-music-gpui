@@ -433,6 +433,24 @@ pub fn wait_readable<const N: usize>(
     }
 }
 
+/// Writes an executable script from a child process. A test here holding it open for
+/// writing could leak the descriptor into another test's new child, and running the
+/// script would then fail with "Text file busy".
+#[cfg(test)]
+pub(crate) fn write_executable(path: &Path, script: impl AsRef<[u8]>) {
+    use std::{io::Write as _, process::Stdio};
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"umask 077 && cat > "$0" && chmod 700 "$0""#])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(script.as_ref()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

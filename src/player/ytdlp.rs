@@ -728,6 +728,8 @@ pub(crate) fn find_ytdlp() -> Result<PathBuf> {
 pub(super) mod tests {
     use super::*;
     #[cfg(unix)]
+    use crate::os::write_executable;
+    #[cfg(unix)]
     use crate::player::stream::tests::resolver_target;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -751,8 +753,7 @@ pub(super) mod tests {
         let directory = home.path().join(".local/share/yt-music-gpui");
         fs::create_dir_all(&directory).unwrap();
         let tool = directory.join("yt-dlp");
-        fs::write(&tool, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&tool, "#!/bin/sh\n");
         let uid = unsafe { libc::geteuid() };
         assert!(trusted_tool(&tool, home.path(), uid));
         for path in [&tool, &directory, home.path()] {
@@ -906,12 +907,10 @@ pub(super) mod tests {
     fn hanging_version_probe_reaps_the_helper_and_uses_guest_streams() {
         let directory = tempfile::tempdir().unwrap();
         let extractor = directory.path().join("extractor");
-        fs::write(
+        write_executable(
             &extractor,
             "#!/bin/sh\n[ \"$3\" = --version ] || exit 1\nprintf '%s' \"$$\" > \"$0.pid\"\nexec /bin/sleep 86400\n",
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let mut notice = None;
         let start = Instant::now();
         let credentials = account_credentials(
@@ -998,8 +997,7 @@ pub(super) mod tests {
     fn cancelling_preparation_reaps_the_signed_in_extractor() {
         let directory = tempfile::tempdir().unwrap();
         let extractor = directory.path().join("extractor");
-        fs::write(&extractor, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&extractor, "#!/bin/sh\nexec sleep 30\n");
         let credentials = signed_in(synthetic_credentials("INVENTED"), directory.path());
         let target = resolver_target("abcdefghijk", 1);
         let job = StreamPreparation::start(target, &extractor, Some(&credentials)).unwrap();
