@@ -1045,8 +1045,26 @@ impl Music {
             assistive_press(cx, move |view, _, cx| view.toggle_like(&assisted_like, cx)),
         );
         let disliked = is_disliked(&self.ratings, track);
-        let dislike_track = track.clone();
-        let assisted_dislike = track.clone();
+        let bounds = HintAnchor::default();
+        let measured = bounds.clone();
+        // The web hangs a guest's sign-in prompt from the Like and Dislike pair, which has
+        // 7.5px of its own space after it.
+        let press_dislike = Rc::new({
+            let track = track.clone();
+            move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                view.toggle_dislike(&track, window, cx);
+                if let Some(overlay) = &mut view.overlay
+                    && matches!(overlay.kind, Overlay::SignInPrompt(_))
+                {
+                    let dislike = bounds.get();
+                    overlay.placement = Some(OverlayPlacement::Button(Bounds::from_corners(
+                        dislike.origin - point(px(36. + 2.5), px(0.)),
+                        dislike.bottom_right() + point(px(7.5), px(0.)),
+                    )));
+                }
+            }
+        });
+        let assisted_dislike = press_dislike.clone();
         let dislike = button(
             ("dislike", index),
             if disliked {
@@ -1062,26 +1080,21 @@ impl Music {
             self.theme,
         )
         .size(px(36.))
-        .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+        .when(self.account.is_none(), |button| {
+            button.child(
+                canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+        })
+        .on_click(cx.listener(move |view, _, window, cx| {
             cx.stop_propagation();
-            view.toggle_dislike(&dislike_track, window, cx);
-            // The web hangs a guest's sign-in prompt below the Like and Dislike pair. From
-            // the keyboard the pointer may be anywhere, so anchor to the pair instead.
-            if let ClickEvent::Keyboard(key) = click
-                && let Some(overlay) = &mut view.overlay
-                && matches!(overlay.kind, Overlay::SignInPrompt(_))
-            {
-                let pair_left = key.bounds.left() - px(36. + 2.5);
-                overlay.placement = Some(OverlayPlacement::Pointer(point(
-                    pair_left,
-                    key.bounds.bottom(),
-                )));
-            }
+            press_dislike(view, window, cx);
         }))
         .on_a11y_action(
             AccessibleAction::Click,
             assistive_press(cx, move |view, window, cx| {
-                view.toggle_dislike(&assisted_dislike, window, cx)
+                assisted_dislike(view, window, cx)
             }),
         );
         (like, dislike)

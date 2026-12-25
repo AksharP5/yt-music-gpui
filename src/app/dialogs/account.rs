@@ -361,6 +361,7 @@ impl Music {
                         ),
                 ),
             );
+        let body = Self::over_live_page(body, cx);
         // The web hangs the prompt from the menu button that opened it: below the button,
         // or above when there's no room, lined up with its left edge, or with its right edge
         // when that would run past the window.
@@ -372,9 +373,7 @@ impl Music {
             };
             // The spacer covers the button, so the anchor's flip to fit lands the prompt
             // just above it.
-            return self
-                .dismiss_layer(Self::close_overlay, cx)
-                .occlude()
+            return div()
                 .child(
                     anchored().position(point(left, button.top())).child(
                         div()
@@ -404,7 +403,8 @@ impl Music {
                 (centered, Anchor::TopLeft)
             }
         };
-        self.anchored_menu_from(position, anchor, px(8.), body, Self::close_overlay, cx)
+        div()
+            .child(self.anchored_body(position, anchor, px(8.), body))
             .id("dialog-focus")
             .role(Role::Dialog)
             .aria_label(title)
