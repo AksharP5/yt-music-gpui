@@ -130,6 +130,16 @@ impl WatchTarget {
         matches!(self.playlist_id.as_deref(), Some("LM" | "SE"))
     }
 
+    /// The album or playlist this plays, rather than a mix.
+    pub(crate) fn playlist(&self) -> Option<&str> {
+        self.playlist_id.as_deref().filter(|id| {
+            *id == "LM"
+                || ["PL", "OLAK5uy", "RDCLAK5uy"]
+                    .iter()
+                    .any(|prefix| id.starts_with(prefix))
+        })
+    }
+
     pub(crate) fn is_generated(&self) -> bool {
         match &self.playlist_id {
             Some(id) => id.starts_with("RD"),
@@ -306,6 +316,10 @@ impl PlaylistTarget {
 
     pub(crate) fn video_id(&self) -> Option<&str> {
         self.0.video_id()
+    }
+
+    pub(crate) fn playlist(&self) -> Option<&str> {
+        self.0.playlist()
     }
 
     pub(super) fn playlist_id(&self) -> Option<&str> {

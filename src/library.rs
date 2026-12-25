@@ -178,6 +178,9 @@ pub struct Queue {
     /// The album, playlist or mix this queue came from, shown as "Playing from".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playing_from: Option<String>,
+    /// The album or playlist this queue plays, whose similar songs autoplay adds after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) playlist: Option<String>,
     /// Local shuffle mixes continuation pages. Service ordering lives in `collection`.
     pub(crate) shuffled: bool,
     /// Rows before this index stay where Play next, Add to queue or a drag put
@@ -221,6 +224,7 @@ impl Queue {
         self.arrangement += 1;
         self.incomplete = false;
         self.playing_from = None;
+        self.playlist = None;
         self.shuffled = false;
         self.placed = 0;
         self.radio_shuffle = None;
