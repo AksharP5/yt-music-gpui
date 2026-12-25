@@ -4,8 +4,8 @@ use super::render::wait_for_presented_frame;
 use crate::{
     account::{self, Effect, Mutation, Section},
     app::{
-        CatalogRequests, CatalogResult, CatalogTarget, Music, PendingNavigation, Query, Route,
-        Search, Startup,
+        CatalogRequests, CatalogResult, CatalogTarget, Music, Overlay, PendingNavigation, Query,
+        Route, Search, Startup,
     },
     catalog::{BrowseLink, Continuation, LibraryFilters, Page, Rating, SortChoice},
     page_cache::CacheKey,
@@ -1481,6 +1481,61 @@ fn pressing_a_link_reads_its_page_but_only_a_click_opens_it() -> Result<()> {
             deliver_page(view, job, Ok(page("Pressed playlist", "pressed-tail")), cx);
             assert!(matches!(&view.route, Route::Browse(opened) if opened.id == link.id));
             assert_eq!(view.page.title, "Pressed playlist");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_page_arriving_leaves_a_search_being_typed_alone() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let (artist, renamed) = (
+            BrowseLink::new("UCarrivingArtistPage0001", "Artist"),
+            BrowseLink::new("UCarrivingArtistPage0001", "Arriving artist"),
+        );
+        let steps = ui.update(|view, window, cx| {
+            view.account = None;
+            view.back.clear();
+            window.focus(&view.focus, cx);
+            view.navigate(Route::Browse(artist), cx);
+            view.back.len()
+        });
+        ui.key("/").await;
+        for key in ["j", "a"] {
+            ui.key(key).await;
+        }
+        ui.update(|view, _, cx| {
+            let job = take_page_request(view);
+            deliver_page(view, job, Ok(page("Arriving artist", "tail")), cx);
+            assert_eq!(view.page.title, "Arriving artist");
+        });
+        ui.key("m").await;
+        ui.update(|view, _, cx| {
+            assert_eq!(view.search.read(cx).value(cx), "jam");
+            assert!(!view.library.muted);
+            assert_eq!(view.back.len(), steps + 1);
+        });
+        ui.key("escape").await;
+        ui.update(|view, window, cx| {
+            // The player bar names the artist, while a song's menu links to just "Artist".
+            view.navigate(Route::Browse(renamed), cx);
+            let job = take_page_request(view);
+            view.open_overlay(Overlay::Selection, window, cx);
+            deliver_page(view, job, Ok(page("Arriving artist", "tail")), cx);
+            assert_eq!(
+                view.back.len(),
+                steps + 1,
+                "The same page again is no step back"
+            );
+            assert!(
+                view.overlay_kind().is_none(),
+                "The selection went with its page"
+            );
+            assert_eq!(
+                view.search.read(cx).value(cx),
+                "",
+                "Nobody is typing any more"
+            );
         });
     })
 }

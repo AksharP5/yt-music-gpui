@@ -181,6 +181,11 @@ impl SearchBox {
                 || (self.session.is_none() && self.typed.trim().is_empty()))
     }
 
+    /// Whether the user is in the field, choosing what to search for.
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Whether an open suggestions dropdown currently lists an item with `url`.
     pub(crate) fn displays_thumbnail(&self, url: &str) -> bool {
         self.open
