@@ -206,6 +206,50 @@ fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Res
     })
 }
 
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn saving_a_playlist_survives_an_older_guide_reply() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        for save in [true, false] {
+            let (before, after) = if save {
+                (guide("beta", "2 tracks"), guide("alpha", "1 track"))
+            } else {
+                (guide("alpha", "1 track"), guide("beta", "2 tracks"))
+            };
+            view.request(Query::SidebarPlaylists, cx);
+            let older = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                .find(|job| job.query.target() == CatalogTarget::Sidebar)
+                .expect("Expected a guide read");
+            let collection = serde_json::from_value(
+                json!({"id":"VLalpha", "title":"alpha", "subtitle":"1 track"}),
+            )
+            .unwrap();
+            confirm(
+                view,
+                window,
+                Mutation::CollectionLibrary { collection, save },
+                cx,
+            );
+            let shows_alpha = |view: &Music| {
+                view.sidebar_playlists
+                    .iter()
+                    .any(|entry| entry.id == "VLalpha")
+            };
+            assert_eq!(shows_alpha(view), save);
+            deliver(view, older, Ok(before), cx);
+            assert_eq!(
+                shows_alpha(view),
+                save,
+                "The older reply must not undo the change"
+            );
+            let newer = view.catalog_requests.pending.try_recv().unwrap();
+            assert!(newer.query.target() == CatalogTarget::Sidebar);
+            deliver(view, newer, Ok(after), cx);
+            assert_eq!(shows_alpha(view), save);
+        }
+    })
+}
+
 // The service can use the same video ID for several independent playlist rows.
 fn recording(occurrence: usize) -> String {
     format!(
