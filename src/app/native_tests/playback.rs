@@ -174,6 +174,59 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
     }
 }
 
+/// Autoplay starts from the song's details, so they load again when they failed the first time.
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic queue and autoplay"]
+fn autoplay_continues_after_a_songs_details_failed_to_load() -> Result<()> {
+    use crate::{
+        app::{PlaybackJob, PlaybackQuery},
+        queue_source::tests::watch,
+        watch::WatchMode,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            view.startup_settled = false;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.library.autoplay = true;
+            view.library.repeat = crate::library::Repeat::Off;
+            let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb"];
+            let details = |view: &Music| -> PlaybackJob {
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(matches!(
+                    &job.query,
+                    PlaybackQuery::Watch { track, mode: WatchMode::Details } if track.id == ids[0]
+                ));
+                job
+            };
+            let fail = |view: &mut Music, cx: &mut gpui::Context<Music>| {
+                let job = details(view);
+                view.playback_result(job.watch_result(Err(anyhow::anyhow!("offline"))), cx);
+            };
+
+            view.play_track(watch(&ids[..1], None, None).queue.remove(0), cx);
+            fail(view, cx);
+            assert!(view.transport().can_go_next);
+            view.next(true, cx);
+            fail(view, cx);
+            assert_eq!(view.playback, Playback::Stopped, "a second failure ends it");
+            assert!(view.playback_jobs.captured().try_recv().is_err());
+
+            view.toggle_play(cx);
+            fail(view, cx);
+            view.next(true, cx);
+            let job = details(view);
+            view.playback_result(job.watch_result(Ok(watch(&ids, None, None))), cx);
+            assert_eq!(view.library.queue.current().unwrap().id, ids[1]);
+            assert!(view.active_id.is_some());
+        });
+    })
+}
+
 /// A recommendation page with no playable rows ends autoplay instead of requesting page after
 /// page while Next waits.
 #[test]
@@ -826,6 +879,36 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
             assert_eq!(requests(), [(70., false)]);
             view.resume_account_position(cx);
             assert_eq!(view.position, 70.);
+
+            // Listening while the episode's details load isn't a newer place to resume from.
+            view.stop_playback(cx);
+            view.library.queue.select(1);
+            view.play_current(cx);
+            let [(start, _)] = requests()[..] else {
+                panic!("Expected one play")
+            };
+            view.position = start + 4.;
+            view.resume_account_position(cx);
+            assert_eq!(view.position, start + 4.);
+            let episode = view.library.queue.current().unwrap().clone();
+            view.library
+                .positions
+                .set("guest", &episode, 90., 100., false);
+            view.resume_account_position(cx);
+            assert_eq!(view.position, 90.);
+            requests();
+
+            // Choosing the restored song starts it over; only Play picks up where it stopped.
+            view.stop_playback(cx);
+            let song = view.library.queue.tracks[0].clone();
+            view.listening.restored = Some(LastPosition {
+                track_id: song.id.clone(),
+                seconds: 7.,
+                duration: None,
+            });
+            view.play_track(song, cx);
+            assert_eq!(requests(), [(0., false)]);
+            view.library.queue.replace(vec![episode], 0);
 
             view.stop_playback(cx);
             let session = super::account::session("episode-resume");

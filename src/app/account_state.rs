@@ -238,30 +238,7 @@ impl Music {
                 }
             }
             Some(PlaybackIntent::Advance(intent)) => {
-                let at_end = self
-                    .library
-                    .queue
-                    .index
-                    .is_none_or(|index| index + 1 >= self.library.queue.tracks.len());
-                if at_end
-                    && !self.library.queue.incomplete
-                    && self.library.repeat == Repeat::Off
-                    && self.library.music_autoplay()
-                    && self.now_playing.is_none()
-                    && let Some(track) = self.library.queue.current().cloned()
-                {
-                    self.pending_advance = Some(PendingAdvance::Autoplay(intent));
-                    self.playback = intent.waiting_playback();
-                    self.playback_request(
-                        PlaybackQuery::Watch {
-                            track: Box::new(track),
-                            mode: WatchMode::Details,
-                        },
-                        cx,
-                    );
-                } else {
-                    self.advance_queue(intent, cx);
-                }
+                self.advance_queue(intent, cx);
             }
             _ if self.active_id.is_none() => self.playback = Playback::Stopped,
             _ => {}

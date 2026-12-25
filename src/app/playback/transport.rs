@@ -114,7 +114,8 @@ impl Music {
             || self.radio.is_some()
             || self.watch_pending.is_some()
             || self.radio_request.is_some()
-            || seed_available;
+            || seed_available
+            || (self.active_id.is_some() && self.now_playing.is_none());
         let transport = Transport::new(
             &self.library,
             self.playback,
