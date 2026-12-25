@@ -1758,7 +1758,7 @@ impl Music {
         };
         div()
             .relative()
-            .mt(px(3.))
+            .mt(px(if text_size < 16. { 3. } else { 3.4 }))
             .w_full()
             .text_size(px(text_size))
             .line_height(relative(1.2))
