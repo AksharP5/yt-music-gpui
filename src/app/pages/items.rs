@@ -901,7 +901,7 @@ impl Music {
 
     fn song_title(&self, index: usize, title: SharedString, cx: &Context<Self>) -> Div {
         div().flex().child(
-            self.song_play_target("song-title", index, title, cx)
+            self.song_play_target("song-title", index, ClampedText::single_line(title), cx)
                 .min_w_0()
                 .truncate(),
         )
@@ -1029,9 +1029,9 @@ impl Music {
                     window.focus(&view.focus, cx);
                     view.navigate(route.clone(), cx);
                 }))
-                .child(title)
+                .child(ClampedText::single_line(title))
                 .into_any_element(),
-            _ => title.into_any_element(),
+            _ => ClampedText::single_line(title).into_any_element(),
         };
         let gap = if text_size >= 16. { 4. } else { 3. };
         row_title(heading, item.title(), text_size, gap, self.theme)
@@ -2086,7 +2086,7 @@ impl Music {
                                 if song && !selecting {
                                     column.child(self.song_title(index, shown.clone(), cx))
                                 } else {
-                                    column.child(shown.clone())
+                                    column.child(ClampedText::single_line(shown.clone()))
                                 }
                             }))
                             // The web ends the title column with its badge, a column gap
@@ -2118,7 +2118,7 @@ impl Music {
                     .truncate()
                     .cursor_pointer()
                     .hover(|title| title.underline())
-                    .child(shown.clone())
+                    .child(ClampedText::single_line(shown.clone()))
                     .page_link(Route::Browse(link.clone()), cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
@@ -2128,7 +2128,7 @@ impl Music {
             } else if song && !selecting {
                 self.song_title(index, shown.clone(), cx).into_any_element()
             } else {
-                shown.clone().into_any_element()
+                ClampedText::single_line(shown.clone()).into_any_element()
             };
             // Below 936px the web gives each Top songs column its own ellipsis.
             let columns = track

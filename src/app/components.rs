@@ -1446,11 +1446,12 @@ pub(in crate::app) fn clamp_lines(
     lines: usize,
     window: &Window,
 ) -> SharedString {
-    const ELLIPSIS: &str = "…";
     let size = style.font_size.to_pixels(window.rem_size());
-    let system = window.text_system();
-    let run = |text: &str| [style.to_run(text.len())];
-    let Ok(shaped) = system.shape_text(text.clone(), size, &run(&text), Some(wrap_width), None)
+    let run = style.to_run(text.len());
+    let Ok(shaped) =
+        window
+            .text_system()
+            .shape_text(text.clone(), size, &[run], Some(wrap_width), None)
     else {
         return text;
     };
@@ -1477,17 +1478,48 @@ pub(in crate::app) fn clamp_lines(
     else {
         return text;
     };
-    let last = last.trim_end();
-    let measure = |text: &str| system.layout_line(text, size, &run(text), None);
-    let room = wrap_width - hanging - measure(ELLIPSIS).width;
-    let line = measure(last);
-    let fitting = last
+    let room = wrap_width - hanging;
+    format!(
+        "{kept}{}",
+        end_with_ellipsis(last.trim_end(), style, room, window)
+    )
+    .into()
+}
+
+/// The text cut to fit one line, at any letter, as CSS's `text-overflow: ellipsis` does.
+fn clamp_line(
+    text: SharedString,
+    style: &TextStyle,
+    width: Pixels,
+    window: &Window,
+) -> SharedString {
+    let size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    let line = window.text_system().layout_line(&text, size, &[run], None);
+    if line.width <= width {
+        return text;
+    }
+    end_with_ellipsis(&text, style, width, window).into()
+}
+
+/// As much of `line` as fits in `width` with an ellipsis after it.
+fn end_with_ellipsis(line: &str, style: &TextStyle, width: Pixels, window: &Window) -> String {
+    const ELLIPSIS: &str = "…";
+    let size = style.font_size.to_pixels(window.rem_size());
+    let measure = |text: &str| {
+        window
+            .text_system()
+            .layout_line(text, size, &[style.to_run(text.len())], None)
+    };
+    let room = width - measure(ELLIPSIS).width;
+    let layout = measure(line);
+    let fitting = line
         .grapheme_indices(true)
         .map(|(index, grapheme)| index + grapheme.len())
-        .take_while(|end| line.x_for_index(*end) <= room)
+        .take_while(|end| layout.x_for_index(*end) <= room)
         .last()
         .unwrap_or(0);
-    format!("{kept}{}{ELLIPSIS}", last.get(..fitting).unwrap_or(last)).into()
+    format!("{}{ELLIPSIS}", line.get(..fitting).unwrap_or(line))
 }
 
 /// The part of a text's range that is left after [`clamp_lines`].
@@ -1498,10 +1530,12 @@ pub(in crate::app) fn range_within(
     text.floor_char_boundary(range.start)..text.floor_char_boundary(range.end)
 }
 
-/// Text of up to `lines` lines that [`clamp_lines`] cuts to the width it gets.
+/// Text that ends in an ellipsis where a browser would put it. GPUI's own ellipsis drops
+/// punctuation before it and letters that would still fit.
 pub(in crate::app) struct ClampedText {
     text: SharedString,
-    lines: usize,
+    /// `None` keeps the text on one line and cuts it at any letter.
+    lines: Option<usize>,
     hanging: bool,
 }
 
@@ -1509,7 +1543,15 @@ impl ClampedText {
     pub(in crate::app) fn new(text: impl Into<SharedString>, lines: usize) -> Self {
         Self {
             text: text.into(),
-            lines,
+            lines: Some(lines),
+            hanging: false,
+        }
+    }
+
+    pub(in crate::app) fn single_line(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            lines: None,
             hanging: false,
         }
     }
@@ -1565,8 +1607,8 @@ impl Element for ClampedText {
                     return layout.size;
                 }
                 let font_size = style.font_size.to_pixels(window.rem_size());
-                let text = match wrap_width {
-                    Some(width) => {
+                let text = match (wrap_width, max_lines) {
+                    (Some(width), Some(max_lines)) => {
                         let space = px(if hanging {
                             hanging_space(font_size.into())
                         } else {
@@ -1574,12 +1616,19 @@ impl Element for ClampedText {
                         });
                         clamp_lines(text.clone(), &style, width, space, max_lines, window)
                     }
-                    None => text.clone(),
+                    (Some(width), None) => clamp_line(text.clone(), &style, width, window),
+                    (None, _) => text.clone(),
                 };
                 let run = style.to_run(text.len());
                 let lines = window
                     .text_system()
-                    .shape_text(text, font_size, &[run], wrap_width, None)
+                    .shape_text(
+                        text,
+                        font_size,
+                        &[run],
+                        wrap_width.filter(|_| max_lines.is_some()),
+                        None,
+                    )
                     .unwrap_or_default();
                 let line_height = window.pixel_snap(
                     style
