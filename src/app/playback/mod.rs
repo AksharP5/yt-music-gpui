@@ -786,12 +786,21 @@ impl Music {
 
     /// Keep player preparation and desktop controls current even when no frame is drawn.
     pub(in crate::app) fn notify_playback(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.overlay_kind(),
-            Some(Overlay::Track { queue_entry: Some(entry), .. })
-                if !entry.belongs_to(&self.library.queue)
-        ) {
-            self.drop_overlay(cx);
+        if let Some(Overlay::Track {
+            track,
+            queue_entry: Some(entry),
+            ..
+        }) = self.overlay_kind()
+        {
+            let listed = match entry {
+                QueueMenuEntry::Autoplay => {
+                    self.autoplay_tracks.iter().any(|next| next.id == track.id)
+                }
+                QueueMenuEntry::Queued { .. } => entry.belongs_to(&self.library.queue),
+            };
+            if !listed {
+                self.drop_overlay(cx);
+            }
         }
         self.prepare_upcoming();
         self.watch_for_stall(cx);

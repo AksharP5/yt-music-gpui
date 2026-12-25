@@ -770,7 +770,12 @@ impl Music {
         }
     }
 
-    fn open_autoplay_menu(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_autoplay_menu(
+        &mut self,
+        track: Track,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_track_menu(track, None, window, cx);
         if let Some(overlay) = &mut self.overlay
             && let Overlay::Track { queue_entry, .. } = &mut overlay.kind

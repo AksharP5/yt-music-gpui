@@ -3919,6 +3919,24 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn an_autoplay_songs_menu_closes_once_the_song_leaves_autoplay() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let tracks = view.page.tracks();
+            view.library.queue.replace(vec![tracks[0].clone()], 0);
+            view.autoplay_tracks = tracks[1..3].to_vec().into();
+            view.open_autoplay_menu(tracks[1].clone(), window, cx);
+            view.notify_playback(cx);
+            assert!(view.overlay.is_some());
+            view.autoplay_tracks.remove(0);
+            view.notify_playback(cx);
+            assert!(view.overlay.is_none());
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic tracks only"]
 fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};

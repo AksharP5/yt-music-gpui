@@ -1928,7 +1928,7 @@ impl Music {
                     style.thumbnail(),
                     item.artwork_shape(),
                     wide,
-                    (!active && (track.is_some() || play.is_some())).then_some(group),
+                    (!active && !selecting && (track.is_some() || play.is_some())).then_some(group),
                     keyboard_controls,
                 )
             }

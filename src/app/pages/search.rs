@@ -420,7 +420,12 @@ impl Music {
                 if click.is_keyboard() {
                     view.play_item(index, cx);
                 }
-            }));
+            }))
+            // Assistive technology presses the middle, where the card has nothing to press.
+            .on_a11y_action(
+                AccessibleAction::Click,
+                assistive_press(cx, move |view, _, cx| view.play_item(index, cx)),
+            );
         let card = if phone {
             card.flex_col()
                 .items_stretch()
