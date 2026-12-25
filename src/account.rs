@@ -406,7 +406,7 @@ pub enum Event {
         operation: Operation,
         session: Arc<Session>,
     },
-    /// Restoring the saved account failed before reaching YouTube.
+    /// YouTube could not be reached, or could not answer, while restoring the saved account.
     RestoreUnreachable { operation: Operation, error: String },
     BrowserReady {
         operation: Operation,
@@ -892,7 +892,7 @@ fn start_with_backend(
                             }).transpose()
                         })();
                         match result {
-                            Err(error) if auth::could_not_reach(&error) => Event::RestoreUnreachable { operation, error: format!("{error:#}") },
+                            Err(error) if auth::could_not_check(&error) => Event::RestoreUnreachable { operation, error: format!("{error:#}") },
                             result => Event::Connected { operation, result: result.map_err(|error| format!("{error:#}")), save_session: refreshed },
                         }
                     }

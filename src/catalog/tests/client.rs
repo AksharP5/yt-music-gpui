@@ -432,6 +432,49 @@ fn hiding_an_artist_acts_for_the_page_reader_and_needs_youtubes_confirmation() {
 }
 
 #[test]
+fn busy_servers_and_broken_replies_may_be_asked_again() {
+    use std::{io::Write as _, net::TcpListener};
+
+    let failure = |reply: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        let error = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}"))
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(anyhow::Error::from)
+            .and_then(read_response)
+            .unwrap_err();
+        server.join().unwrap();
+        error
+    };
+    for reply in [
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{\"contents\":",
+    ] {
+        let error = failure(reply);
+        assert!(temporary_failure(&error), "{reply}: {error:?}");
+    }
+    for reply in [
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"contents\":",
+    ] {
+        let error = failure(reply);
+        assert!(!temporary_failure(&error), "{reply}: {error:?}");
+    }
+}
+
+#[test]
 fn invalid_page_visitors_fail_without_disclosing_the_value() {
     let catalog = Catalog::new().unwrap();
     for visitor in [

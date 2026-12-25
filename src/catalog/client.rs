@@ -522,6 +522,25 @@ pub(crate) fn read_response(response: impl Read) -> Result<Value> {
     serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
 }
 
+/// Whether the same request may succeed when sent again: it never reached YouTube, the reply
+/// broke off, or YouTube was too busy to answer.
+pub(crate) fn temporary_failure(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        // A reply that breaks off fails its read with an IO error around reqwest's own.
+        let broke_off = cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .is_some_and(|inner| inner.is::<reqwest::Error>());
+        broke_off
+            || cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+                error.status().map_or_else(
+                    || !error.is_builder() && !error.is_decode(),
+                    |status| status.is_server_error() || matches!(status.as_u16(), 408 | 429),
+                )
+            })
+    })
+}
+
 /// Whether YouTube processed every feedback token it was sent.
 pub(crate) fn confirm_feedback(response: &Value) -> Result<()> {
     let feedback = response["feedbackResponses"]
