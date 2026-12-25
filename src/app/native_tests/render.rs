@@ -5117,7 +5117,7 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window; synthetic Top songs page only"]
-fn show_all_top_songs_keeps_sort_and_selectable_rows() -> Result<()> {
+fn show_all_top_songs_keeps_sort_and_selects_songs_by_row() -> Result<()> {
     use crate::catalog::{BrowseLink, Continuation, SortChoice};
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -5182,6 +5182,29 @@ fn show_all_top_songs_keeps_sort_and_selectable_rows() -> Result<()> {
             ui.hover(checkbox).await;
             ui.click(checkbox, gpui::MouseButton::Left);
             ui.update(|music, _, _| assert_eq!(music.selected_songs.len(), selected));
+            if selected == 0 {
+                continue;
+            }
+            ui.frame().await;
+            let next_title = ui.update(|music, window, _| {
+                let row = music.detail_list.state.bounds_for_item(2).unwrap();
+                point(
+                    row.left() + super::row_left(music, window) + px(80.),
+                    row.center().y,
+                )
+            });
+            for count in [selected + 1, selected] {
+                ui.click(next_title, gpui::MouseButton::Left);
+                ui.frame().await;
+                ui.update(|music, _, _| {
+                    assert_eq!(
+                        music.selected_songs.len(),
+                        count,
+                        "a title selects its song while songs are selected"
+                    );
+                    assert!(music.library.queue.current().is_none(), "and plays nothing");
+                });
+            }
         }
     })
 }

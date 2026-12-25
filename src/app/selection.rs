@@ -4,7 +4,7 @@ use super::*;
 
 /// The toolbar's size and colors, measured from music.youtube.com.
 const BAR_WIDTH: f32 = 398.;
-const BAR_EDGE: u32 = 0x333333;
+const BAR_EDGE: u32 = 0x484848;
 const BAR_FILL: u32 = 0x212121;
 const CHECKBOX: u32 = 0xaaaaaa;
 
@@ -45,17 +45,22 @@ impl Music {
         }
     }
 
-    /// The 18px box drawn inside a row's 24px checkbox target.
+    /// The 20px box drawn inside a row's 24px checkbox target.
     pub(in crate::app) fn checkbox(&self, checked: bool) -> Div {
         let color = rgb(CHECKBOX);
         div()
-            .size(px(18.))
+            .size(px(20.))
             .rounded(px(2.))
             .flex()
             .items_center()
             .justify_center()
             .when(checked, |checkbox| {
-                checkbox.bg(color).child(icon("check", 16., self.theme.bg))
+                // The web cuts the tick out of the box, so it takes the selected row's color.
+                checkbox.bg(color).child(icon(
+                    "check",
+                    16.,
+                    self.theme.bg.blend(gpui::white().opacity(0.2)),
+                ))
             })
             .when(!checked, |checkbox| checkbox.border_2().border_color(color))
     }
@@ -202,7 +207,7 @@ impl Music {
                                 .child(count),
                         )
                         .child(
-                            action("selection-save", "playlist-add", "Save to playlist")
+                            action("selection-save", "menu-save-playlist", "Save to playlist")
                                 .when(self.account.is_none(), |button| {
                                     button.relative().child(
                                         canvas(

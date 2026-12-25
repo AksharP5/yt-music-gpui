@@ -1739,8 +1739,17 @@ impl Music {
         // button or rating controls, while editable playlists can still reveal its menu.
         let unavailable = track.is_some_and(|track| track.details.unavailable);
         let song = track.is_some() && !unavailable;
+        // Album and playlist songs can be selected, like the web's.
+        let selectable = !unavailable
+            && track.is_some()
+            && (song_table || matches!(style, RowStyle::Album | RowStyle::Playlist));
+        // While songs are selected, a click anywhere on a row selects it, so its play
+        // button and controls stay away.
+        let selecting = selectable && !self.selected_songs.is_empty();
         let group = if unavailable {
             "unavailable-row"
+        } else if selecting {
+            "selecting-row"
         } else {
             "music-row"
         };
@@ -1749,7 +1758,7 @@ impl Music {
         });
         let focus = focus.read(cx);
         let row_focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
-        let keyboard_controls = !unavailable && row_focused;
+        let keyboard_controls = !unavailable && !selecting && row_focused;
         let art = if style == RowStyle::Album {
             div()
                 // Below 616px the web narrows the track number column to 32px.
@@ -1802,7 +1811,7 @@ impl Music {
                 )
             }
         };
-        let art = if !song {
+        let art = if !song || (selecting && !active) {
             art
         } else if active {
             self.current_song_button(art, style != RowStyle::Album, cx)
@@ -1859,11 +1868,7 @@ impl Music {
             }
             (_, None) => (self.collection_subtitle_runs(&item), None),
         };
-        // Album and playlist songs can be selected, like the web's.
-        let selectable =
-            !unavailable && (song_table || matches!(style, RowStyle::Album | RowStyle::Playlist));
-        let selected = selectable && track.is_some_and(|track| self.is_selected(track));
-        let selecting = selectable && !self.selected_songs.is_empty();
+        let selected = selecting && track.is_some_and(|track| self.is_selected(track));
         let mut row = self
             .item_row(
                 div()
@@ -1897,7 +1902,12 @@ impl Music {
             .when(selected, |d| {
                 d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
             });
-        row = if song {
+        row = if let Some(track) = track.filter(|_| selecting) {
+            let track = track.clone();
+            row.role(Role::ListItem)
+                .cursor_default()
+                .on_click(cx.listener(move |view, _, _, cx| view.toggle_selected(&track, cx)))
+        } else if song {
             self.song_row_click(row, index, cx)
         } else {
             row.role(Role::Link)
@@ -1949,7 +1959,7 @@ impl Music {
                             .items_center()
                             .font_weight(FontWeight::MEDIUM)
                             .child(div().flex_1().min_w_0().truncate().map(|column| {
-                                if song {
+                                if song && !selecting {
                                     column.child(self.song_title(index, shown.clone(), cx))
                                 } else {
                                     column.child(shown.clone())
@@ -1991,7 +2001,7 @@ impl Music {
                         view.navigate(Route::Browse(link.clone()), cx);
                     }))
                     .into_any_element()
-            } else if song {
+            } else if song && !selecting {
                 self.song_title(index, shown.clone(), cx).into_any_element()
             } else {
                 shown.clone().into_any_element()
@@ -2079,12 +2089,16 @@ impl Music {
             return wrap_row(row).into_any_element();
         };
         let artist_table = style.artist();
-        let controls_mode = track_controls(
-            unavailable,
-            self.account.is_some(),
-            self.page.editable,
-            style,
-        );
+        let controls_mode = if selecting {
+            TrackControls::None
+        } else {
+            track_controls(
+                unavailable,
+                self.account.is_some(),
+                self.page.editable,
+                style,
+            )
+        };
         let table_controls = song_table && style == RowStyle::ArtistTable;
         let duration = (style != RowStyle::Search && !(artist_table && !song_table)).then(|| {
             let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
@@ -2118,6 +2132,7 @@ impl Music {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .hover(|checkbox| checkbox.bg(gpui::white().opacity(0.1)))
                     .when(!selecting && !keyboard_controls, |checkbox| {
                         checkbox
                             .invisible()
