@@ -18,7 +18,7 @@ impl Music {
             .flex_1()
             .min_w_0()
             .when_some(filters.clear, |chips, landing| {
-                chips.child(
+                chips.clear(
                     search_chip("library-clear", None, false, self.theme)
                         .page_link(Route::of_link(landing.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -26,35 +26,38 @@ impl Music {
                         })),
                 )
             })
-            .children(
+            .labeled(
                 filters
                     .chips
                     .into_iter()
                     .enumerate()
                     .map(|(index, choice)| {
                         let target = choice.target;
-                        search_chip(
+                        let label = SharedString::from(choice.label);
+                        let chip = search_chip(
                             ("library-chip", index),
-                            Some(choice.label.into()),
+                            Some(label.clone()),
                             choice.selected,
                             self.theme,
                         )
                         .page_link(Route::of_link(target.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::of_link(target.clone()), cx)
-                        }))
+                        }));
+                        (label, chip)
                     }),
             )
-            .children(
+            .labeled(
                 filters
                     .reload_chips
                     .into_iter()
                     .enumerate()
                     .map(|(index, choice)| {
                         let reload = choice.reload;
-                        search_chip(
+                        let label = SharedString::from(choice.label);
+                        let chip = search_chip(
                             ("library-reload-chip", index),
-                            Some(choice.label.into()),
+                            Some(label.clone()),
                             choice.selected,
                             self.theme,
                         )
@@ -62,7 +65,8 @@ impl Music {
                             if let Some(reload) = &reload {
                                 view.request(Query::Reload(reload.clone()), cx);
                             }
-                        }))
+                        }));
+                        (label, chip)
                     }),
             );
         let sort = self.page.selected_sort().map(|current| {

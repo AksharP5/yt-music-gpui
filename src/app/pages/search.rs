@@ -618,7 +618,7 @@ impl Music {
                         .flex_shrink_0()
                         .when(search.filter != SearchFilter::All, |chips| {
                             let clear = Search::new(search.query.clone(), search.scope);
-                            chips.child(
+                            chips.clear(
                                 search_chip("search-filter-clear", None, false, self.theme)
                                     .keyboard_focus_style(self.theme, |style| {
                                         style.bg(gpui::white().opacity(0.8))
@@ -629,11 +629,12 @@ impl Music {
                                     })),
                             )
                         })
-                        .children(filters.into_iter().enumerate().map(|(index, chip)| {
+                        .labeled(filters.into_iter().enumerate().map(|(index, chip)| {
                             let selected = chip.filter == search.filter;
-                            search_chip(
+                            let label = SharedString::from(chip.filter.label());
+                            let control = search_chip(
                                 ("search-filter", index),
-                                Some(chip.filter.label().into()),
+                                Some(label.clone()),
                                 selected,
                                 self.theme,
                             )
@@ -658,7 +659,8 @@ impl Music {
                                         view.navigate(Route::Search(next.clone()), cx)
                                     }),
                                 )
-                            })
+                            });
+                            (label, control)
                         })),
                 );
             }
