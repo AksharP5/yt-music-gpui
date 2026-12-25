@@ -461,6 +461,19 @@ pub(super) fn load_command(url: &str, title: &str, gain_db: f64, options: PlayOp
     }})
 }
 
+/// What mpv's HLS workarounds would pass on to the segments' connections: the certificate
+/// check with its roots, and the network timeout in microseconds.
+fn segment_options() -> String {
+    let options = "tls_verify=1,timeout=20000000";
+    #[cfg(windows)]
+    if let Some(roots) = super::ytdlp::bundled_roots()
+        && let Some(roots) = roots.to_str()
+    {
+        return format!("{options},ca_file=%{}%{roots}", roots.len());
+    }
+    options.into()
+}
+
 impl ResolvedStream {
     pub(super) fn load_command(&self, title: &str, options: PlayOptions) -> Value {
         let mut command = load_command(&self.url, title, self.gain_db, options);
@@ -471,8 +484,7 @@ impl ResolvedStream {
             // With its HLS workarounds, mpv first seeks a live stream to the start of its
             // rewind window, often an hour back. FFmpeg 9.1 made these streams seekable.
             options.insert("demuxer-lavf-hacks".into(), json!("no"));
-            // One of the workarounds passed this on to the segments' connections.
-            options.insert("demuxer-lavf-o".into(), json!("tls_verify=1"));
+            options.insert("demuxer-lavf-o".into(), json!(segment_options()));
             if let Some(audio) = &self.live_audio {
                 options.insert("audio-file".into(), json!(audio));
                 // The two playlists can start a segment apart, so keep YouTube's timestamps.

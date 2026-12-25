@@ -212,8 +212,8 @@ pub struct Music {
     forward_page: Option<ForwardPage>,
     /// A route waiting for its first read while the previous page stays on screen.
     pending_navigation: Option<PendingNavigation>,
-    /// Finds the page behind a pasted link; going anywhere else drops it.
-    opening_link: Option<Task<()>>,
+    /// Finds the page or song behind a pasted link; going anywhere else drops it.
+    opening_link: Option<LinkLookup>,
     list_id: usize,
     error: Option<String>,
     notice: Option<String>,

@@ -1136,11 +1136,14 @@ impl Music {
             }
             _ => None,
         };
+        self.live_track = self
+            .live_track
+            .filter(|live| Some(*live) == self.active_id)
+            .map(|_| id);
         self.active_id = Some(id);
         self.seekable = false;
         self.pending_seek = None;
         self.captions_track = None;
-        self.live_track = self.live_track.map(|_| id);
         self.buffered = None;
         self.buffered_redraw = None;
         self.audio_output_reopen = None;
@@ -1540,7 +1543,7 @@ impl Music {
                 self.position = seconds;
                 // Each retry needs real progress since the last one, so a stream that
                 // keeps failing at the same spot stops instead of looping.
-                if self.outage == Some(Outage::Waiting(track_id)) {
+                if self.waiting_since(track_id).is_some() {
                     self.playback = Playback::loading(self.playback.is_paused());
                 } else if !self.progressed_since_retry(seconds) {
                     self.playback_failed(Some(

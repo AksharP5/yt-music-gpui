@@ -686,6 +686,11 @@ pub(in crate::app) struct NavigationState {
     related: Option<Box<suggestions::Suggestions>>,
 }
 
+pub(super) struct LinkLookup {
+    plays: bool,
+    _task: Task<()>,
+}
+
 impl Music {
     pub(super) fn cache_scope(&self) -> CacheScope {
         self.account
@@ -1048,6 +1053,11 @@ impl Music {
         Route::Search(Search::new(query, scope))
     }
 
+    /// Other music was chosen, or playback stopped, before a pasted song link was looked up.
+    pub(in crate::app) fn drop_song_link(&mut self) {
+        self.opening_link.take_if(|link| link.plays);
+    }
+
     /// Opens the page a pasted link leads to, or searches for the link's text without one.
     pub(in crate::app) fn open_link(
         &mut self,
@@ -1059,13 +1069,16 @@ impl Music {
         let resolve = cx
             .background_executor()
             .spawn(async move { Catalog::with_session(session)?.resolve_link(&page) });
-        self.opening_link = Some(cx.spawn(async move |view, cx| {
-            let page = resolve.await;
-            let _ = view.update(cx, |view, cx| match page {
-                Ok(Some(page)) => view.navigate(Route::of_link(page), cx),
-                Ok(None) | Err(_) => view.search_for(query, cx),
-            });
-        }));
+        self.opening_link = Some(LinkLookup {
+            plays: false,
+            _task: cx.spawn(async move |view, cx| {
+                let page = resolve.await;
+                let _ = view.update(cx, |view, cx| match page {
+                    Ok(Some(page)) => view.navigate(Route::of_link(page), cx),
+                    Ok(None) | Err(_) => view.search_for(query, cx),
+                });
+            }),
+        });
     }
 
     /// Plays the song a pasted link leads to, or searches for the link's text without one.
@@ -1081,21 +1094,27 @@ impl Music {
         let resolve = cx
             .background_executor()
             .spawn(async move { Catalog::with_session(session)?.resolve_song(&video_id) });
-        self.opening_link = Some(cx.spawn(async move |view, cx| {
-            let song = resolve.await;
-            let _ = view.update(cx, |view, cx| match (song, start) {
-                (Ok(song), Some(start)) => {
-                    view.close_narrow_search(cx);
-                    view.player_open = true;
-                    view.play_from_timestamp(Some(song), start, cx);
-                }
-                (Ok(song), None) => {
-                    view.close_narrow_search(cx);
-                    view.play_track(song, cx);
-                }
-                (Err(_), _) => view.search_for(query, cx),
-            });
-        }));
+        self.opening_link = Some(LinkLookup {
+            plays: true,
+            _task: cx.spawn(async move |view, cx| {
+                let song = resolve.await;
+                let _ = view.update(cx, |view, cx| match (song, start) {
+                    (Ok(song), Some(start)) => {
+                        view.close_narrow_search(cx);
+                        view.player_open = true;
+                        view.play_from_timestamp(Some(song), start, cx);
+                        if view.playback.is_paused() {
+                            view.toggle_play(cx);
+                        }
+                    }
+                    (Ok(song), None) => {
+                        view.close_narrow_search(cx);
+                        view.play_track(song, cx);
+                    }
+                    (Err(_), _) => view.search_for(query, cx),
+                });
+            }),
+        });
     }
 
     /// Opens Home at once after an account change: the last account's page must not stay
