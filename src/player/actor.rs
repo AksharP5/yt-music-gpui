@@ -1257,6 +1257,8 @@ fn stream_error(track_id: u64, error: &anyhow::Error, events: &async_channel::Se
 pub(super) mod tests {
     use super::*;
     #[cfg(unix)]
+    use crate::os::write_executable;
+    #[cfg(unix)]
     use crate::player::stream::tests::resolver_target;
     use crate::player::{
         PlaybackSpeed, command_channel, find_ytdlp,
@@ -1421,12 +1423,10 @@ pub(super) mod tests {
     fn one_shot_exit_wakes_the_actor_without_mpv_or_commands() {
         let directory = tempfile::tempdir().unwrap();
         let extractor = directory.path().join("extractor");
-        fs::write(
+        write_executable(
             &extractor,
             "#!/bin/sh\nsleep 0.15\nprintf '%s\\n' 'https://rr1.googlevideo.com/audio'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let mut resolver = StreamResolver::new(&extractor, None, None);
         resolver
             .start(resolver_target("abcdefghijk", 1), None)
@@ -1787,8 +1787,7 @@ pub(super) mod tests {
             ),
             crate::player::ytdlp::REVIEWED_YTDLP,
         );
-        fs::write(&extractor, script).unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&extractor, script);
 
         let start = Instant::now();
         let mut support = AccountSupport::start_probe(&extractor);

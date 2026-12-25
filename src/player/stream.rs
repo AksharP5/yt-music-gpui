@@ -862,6 +862,8 @@ pub(super) mod tests {
     use crate::auth::PlaybackCredentials;
     #[cfg(unix)]
     use crate::os::IpcStream;
+    #[cfg(unix)]
+    use crate::os::write_executable;
     use crate::player::PlayOptions;
     use crate::player::command_channel;
     #[cfg(unix)]
@@ -875,7 +877,7 @@ pub(super) mod tests {
     };
     use serde_json::json;
     #[cfg(unix)]
-    use std::{fs, io::Write, os::unix::fs::PermissionsExt};
+    use std::{fs, io::Write};
 
     pub(crate) fn resolver_target(id: &str, track_id: u64) -> PreparedTarget {
         PreparedTarget {
@@ -1115,8 +1117,12 @@ YtMusicAccountIE._real_extract = extract
             // The loudness shape ytdlp_resolver.py reported for fJ9rUzIMcZQ.
             "printf '%s\\n' '{\"urls\":[\"https://rr1.googlevideo.com/full\"],\"loudness\":{\"audioConfig\":{\"trackAbsoluteLoudnessLkfs\":-11.71,\"loudnessTargetLkfs\":-14},\"format\":{\"loudnessDb\":2.29,\"trackAbsoluteLoudnessLkfs\":-11.71}}}'".into()
         };
-        fs::write(&interpreter, format!("#!/bin/sh\nprintf '%s\\n' '{{\"ready\":true}}'\nprintf '%s\\n' \"$$\" > \"${{0%/*}}/warm.pid\"\nwhile IFS= read -r request; do {response}; done\n")).unwrap();
-        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(
+            &interpreter,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' '{{\"ready\":true}}'\nprintf '%s\\n' \"$$\" > \"${{0%/*}}/warm.pid\"\nwhile IFS= read -r request; do {response}; done\n"
+            ),
+        );
         let extractor = directory.join("extractor");
         fs::write(&extractor, format!("#!{}\n", interpreter.display())).unwrap();
         extractor
@@ -1337,8 +1343,7 @@ YtMusicAccountIE._real_extract = extract
     fn resolver_startup_and_request_deadlines_wake_without_output() {
         let directory = tempfile::tempdir().unwrap();
         let interpreter = directory.path().join("python3");
-        fs::write(&interpreter, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&interpreter, "#!/bin/sh\nexec sleep 60\n");
         let extractor = directory.path().join("extractor");
         fs::write(&extractor, format!("#!{}\n", interpreter.display())).unwrap();
         let (socket, _mpv) = IpcStream::pair().unwrap();
@@ -1387,25 +1392,21 @@ YtMusicAccountIE._real_extract = extract
             let ytdlp = directory.path().join("yt-dlp");
             let interpreter = if fails_start {
                 let path = directory.path().join("python3");
-                fs::write(
+                write_executable(
                     &path,
                     "#!/bin/sh\nif [ \"$1\" = -I ]; then exit 23; fi\nexec /bin/sh \"$@\"\n",
-                )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+                );
                 path
             } else {
                 PathBuf::from("/bin/sh")
             };
-            fs::write(
+            write_executable(
                 &ytdlp,
                 format!(
                     "#!{}\nprintf '%s\\n' 'https://rr1.googlevideo.com/audio?mode=oneshot'\n",
                     interpreter.display()
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&ytdlp, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let mut resolver = StreamResolver::new(&ytdlp, None, None);
             resolver
                 .start(resolver_target("abcdefghijk", 1), None)
@@ -1440,15 +1441,13 @@ YtMusicAccountIE._real_extract = extract
         );
         let script = if warm {
             let interpreter = directory.path().join("python3");
-            fs::write(
+            write_executable(
                 &interpreter,
                 format!(
                     "#!/bin/sh\n{record}case \"$*\" in *--use-extractors*) IFS= read -r line; printf '%s\\n' \"$line\" > {report}.stdin;; esac\nprintf '%s\\n' '{{\"ready\":true}}'\nwhile IFS= read -r request; do [ -e {report}.stdin ] || printf '%s\\n' \"$request\" > {report}.stdin; printf '%s\\n' '{{\"urls\":[\"https://rr1.googlevideo.com/warm\"]}}'; done\n",
                     report = report.display()
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             format!("#!{}\n", interpreter.display())
         } else {
             format!(
@@ -1457,8 +1456,7 @@ YtMusicAccountIE._real_extract = extract
             )
         };
         let extractor = directory.path().join("extractor");
-        fs::write(&extractor, script).unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&extractor, script);
         let mut resolver = StreamResolver::new(&extractor, credentials, None);
         assert_eq!(resolver.warm.is_some(), warm);
         resolver
@@ -1507,15 +1505,14 @@ YtMusicAccountIE._real_extract = extract
             (false, "exit 0"),
         ] {
             let extractor = directory.path().join("extractor");
-            if warm {
+            let script = if warm {
                 let interpreter = directory.path().join("python3");
-                fs::write(&interpreter, format!("#!/bin/sh\n{behaviour}\n")).unwrap();
-                fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
-                fs::write(&extractor, format!("#!{}\n", interpreter.display())).unwrap();
+                write_executable(&interpreter, format!("#!/bin/sh\n{behaviour}\n"));
+                format!("#!{}\n", interpreter.display())
             } else {
-                fs::write(&extractor, format!("#!/bin/sh\n{behaviour}\n")).unwrap();
-            }
-            fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+                format!("#!/bin/sh\n{behaviour}\n")
+            };
+            write_executable(&extractor, script);
             let start = Instant::now();
             let mut resolver = StreamResolver::new(&extractor, Some(&credentials), None);
             assert_eq!(resolver.warm.is_some(), warm);
@@ -1797,14 +1794,12 @@ YtMusicAccountIE._real_extract = extract
         } else {
             String::new()
         };
-        fs::write(
+        write_executable(
             &interpreter,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' '{{\"ready\":true}}'\ncall=0\nwhile IFS= read -r request; do call=$((call + 1)); {sleep}printf '%s\\n' \"{{\\\"urls\\\":[\\\"https://rr1.googlevideo.com/full?call=$call\\\"]}}\"; done\n"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let extractor = directory.join("extractor");
         fs::write(&extractor, format!("#!{}\n", interpreter.display())).unwrap();
         extractor

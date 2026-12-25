@@ -989,10 +989,10 @@ pub(crate) mod tests {
     };
     use super::*;
     use crate::os::ipc_path;
+    #[cfg(unix)]
+    use crate::os::write_executable;
     #[cfg(target_os = "linux")]
     use std::io::Read;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
     use std::{
         fs::{self, File},
         io::Write,
@@ -1572,7 +1572,7 @@ assert all(choose(s, [progressive[1]]) is None for s in video_selectors)
     #[cfg(unix)]
     fn local_extractor_player(directory: &Path) -> Player {
         let extractor = directory.join("extractor");
-        fs::write(
+        write_executable(
             &extractor,
             r#"#!/bin/sh
 if [ "$3" = --version ]; then echo 2026.12.12; exit; fi
@@ -1589,9 +1589,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
 ' "$@"
 "#
             .replace("READY_PATH", directory.join("ready").to_str().unwrap()),
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         Player::with_extractor(
             PlayerOptions {
                 credentials: Some(synthetic_credentials("INVENTED_FIRST")),
@@ -1909,8 +1907,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 ),
                 REVIEWED_YTDLP,
             );
-            fs::write(&extractor, script).unwrap();
-            fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+            write_executable(&extractor, script);
             let path = silent_audio(directory.path(), 10);
             let player = Player::with_extractor(
                 PlayerOptions {
@@ -2599,8 +2596,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let path = directory.path().join("silence?expire=1.wav");
         fs::rename(silent_audio(directory.path(), 120), &path).unwrap();
         let extractor = directory.path().join("extractor");
-        fs::write(&extractor, "#!/bin/sh\necho 2026.12.12\n").unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&extractor, "#!/bin/sh\necho 2026.12.12\n");
         let player = Player::with_extractor(silent_options(), extractor).unwrap();
         // The 1.9 MB file fits the default buffer but not a 64 KiB one.
         for (buffer, reload) in [("32MiB", false), ("64KiB", true)] {
@@ -2644,7 +2640,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         // As yt-dlp reports a pre-roll ad: "delayed…" streams open 4 s after
         // extraction, "served…" ones already have, the rest report nothing.
         let extractor = directory.path().join("extractor");
-        fs::write(
+        write_executable(
             &extractor,
             format!(
                 r#"#!/bin/sh
@@ -2660,9 +2656,7 @@ printf 'file://%s\n' '{}'
                 calls.display(),
                 path.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let resolutions = || fs::read_to_string(&calls).map_or(0, |calls| calls.lines().count());
         let player = Player::with_extractor(silent_options(), extractor.clone()).unwrap();
         // Seconds from `since` until `id` plays, failing on any other track starting.
@@ -2747,7 +2741,7 @@ printf 'file://%s\n' '{}'
             fs::rename(silent_audio(dir, *seconds), path).unwrap();
         }
         let extractor = dir.join("extractor");
-        fs::write(
+        write_executable(
             &extractor,
             r#"#!/bin/sh
 for url do :; done
@@ -2757,9 +2751,7 @@ file="${0%/*}/$id.test-stream.wav"
 echo "$id" >> "${0%/*}/calls"
 printf 'file://%s\n' "$file"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         extractor
     }
 
@@ -2927,8 +2919,10 @@ printf 'file://%s\n' "$file"
         let directory = tempfile::tempdir().unwrap();
         let path = silent_audio(directory.path(), 120);
         let extractor = directory.path().join("extractor");
-        fs::write(&extractor, "#!/bin/sh\nif [ \"$3\" = --version ]; then echo 2026.12.12; exit; fi\nprintf 'https://rr1.googlevideo.com/audio?expire=%s\\n' \"$(($(date +%s) + 62))\"\n").unwrap();
-        fs::set_permissions(&extractor, fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(
+            &extractor,
+            "#!/bin/sh\nif [ \"$3\" = --version ]; then echo 2026.12.12; exit; fi\nprintf 'https://rr1.googlevideo.com/audio?expire=%s\\n' \"$(($(date +%s) + 62))\"\n",
+        );
         let player = Player::with_extractor(silent_options(), extractor).unwrap();
         player
             .command(json!(["set_property", "prefetch-playlist", false]))
