@@ -3987,6 +3987,59 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
     })
 }
 
+/// Dragging selects past the visible end of a long link and goes on outside the field,
+/// while a double-clicked word stays selected when the hand moves a little.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn dragging_selects_text_beyond_the_field() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(500.), px(800.)));
+            view.share_track(&super::account::track("M_lVZIpgnjU"), window, cx);
+        });
+        ui.frame().await;
+        let selection = |view: &mut crate::app::Music, cx: &gpui::App| {
+            let Some(Overlay::Share(share)) = view.overlay_kind() else {
+                panic!("Share is open");
+            };
+            share.link.read(cx).drawn_selection()
+        };
+        let (field, _) = ui.update(|view, _, cx| selection(view, cx));
+        let start = point(field.left() + px(1.), field.center().y);
+
+        ui.press(start).await;
+        let beyond = point(field.right() + px(30.), field.bottom() + px(20.));
+        for step in 0..20 {
+            ui.drag_to(beyond + point(px((step % 2) as f32), px(0.)))
+                .await;
+        }
+        ui.release(beyond);
+        let (_, all) = ui.update(|view, _, cx| selection(view, cx));
+        assert!(
+            all.starts_with("https://") && all.contains("M_lVZIpgnjU"),
+            "{all}"
+        );
+        ui.hover(start).await;
+        let (_, after) = ui.update(|view, _, cx| selection(view, cx));
+        assert_eq!(after, all, "releasing outside the field ends the drag");
+
+        ui.click(start, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.second_press(start).await;
+        let (_, word) = ui.update(|view, _, cx| selection(view, cx));
+        assert!(word.len() > 1 && word.len() < all.len(), "{word}");
+        ui.drag_to(start + point(px(1.), px(0.))).await;
+        ui.release(start);
+        let (_, after) = ui.update(|view, _, cx| selection(view, cx));
+        assert_eq!(
+            after, word,
+            "a small movement keeps the double-clicked word"
+        );
+    })
+}
+
 /// A Share link too long for a narrow dialog shows its start, as on the web, when the
 /// dialog opens, when Tab reaches it and when Copy selects it; End still reveals the rest.
 /// Tab's selection waits on a focus event that an inactive window, like one in Xvfb

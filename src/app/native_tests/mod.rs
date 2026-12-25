@@ -117,6 +117,17 @@ impl NativeWindow<'_> {
         self.frame().await;
     }
 
+    async fn second_press(&mut self, position: Point<Pixels>) {
+        self.dispatch([PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 2,
+            first_mouse: false,
+            modifiers: Default::default(),
+        })]);
+        self.frame().await;
+    }
+
     async fn drag_to(&mut self, position: Point<Pixels>) {
         self.dispatch([PlatformInput::MouseMove(MouseMoveEvent {
             position,
