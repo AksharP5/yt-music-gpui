@@ -734,6 +734,7 @@ impl Music {
             .cursor_pointer()
             .child(content)
             .page_link(self.row_route(index), cx)
+            .play_press(self.row_item(index).and_then(Item::track), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 window.focus(&view.focus, cx);
@@ -1428,6 +1429,7 @@ impl Music {
                     .inset_0()
                     .rounded(px(radius))
                     .group_hover("music-card", |layer| layer.bg(rgba(0x00000080)))
+                    .play_press(self.row_item(id).and_then(Item::track), cx)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1517,7 +1519,9 @@ impl Music {
                 }))
                 .into_any_element()
         } else {
-            heading.into_any_element()
+            heading
+                .play_press(self.row_item(id).and_then(Item::track), cx)
+                .into_any_element()
         };
         div()
             .id(("card", id))
@@ -1537,6 +1541,7 @@ impl Music {
             .child(art.when(!artist, |art| {
                 art.child(
                     self.menu_button(("card-menu", id), cx, open_menu.clone())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .when_some(controls.as_ref(), |button, (_, menu)| {
                             button.track_focus(menu)
                         })

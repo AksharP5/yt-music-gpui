@@ -1258,6 +1258,7 @@ impl Music {
                 )
             })
             .child(self.play_scrim("episode-row", 4.))
+            .play_press(Some(&track), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
                 view.play_item(id, cx);

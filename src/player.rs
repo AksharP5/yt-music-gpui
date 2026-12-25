@@ -38,7 +38,7 @@ pub use stats::PlaybackStats;
 pub(crate) use stream::CONNECTION_FAILED;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
 #[cfg(all(test, unix))]
-pub(crate) use tests::{record_mpv_commands, record_play_requests};
+pub(crate) use tests::{record_mpv_commands, record_play_requests, record_song_requests};
 #[cfg(all(test, unix))]
 pub(crate) use ytdlp::TEST_YTDLP;
 #[cfg(any(target_os = "macos", windows))]
@@ -338,6 +338,7 @@ enum PlayerCommand {
     /// Load libmpv now. Any command loads it; this one does nothing else.
     Load,
     Prepare(Option<PreparedTarget>),
+    LookUp(StreamKey),
     Play {
         track_id: u64,
         url: String,
@@ -480,6 +481,25 @@ impl Player {
             title,
             options,
         )
+    }
+
+    /// Starts finding a song's stream without playing it. If [`Self::play`] follows, it takes
+    /// over the lookup or its result. Does nothing while another song is being looked up.
+    pub fn look_up(
+        &self,
+        video_id: &str,
+        quality: AudioQuality,
+        video: Option<VideoQuality>,
+    ) -> Result<()> {
+        ensure!(
+            crate::catalog::valid_video_id(video_id),
+            "Invalid YouTube video ID"
+        );
+        self.send(PlayerCommand::LookUp(StreamKey {
+            url: format!("https://music.youtube.com/watch?v={video_id}"),
+            quality,
+            video,
+        }))
     }
 
     /// Resolve only the next candidate. Replacing/clearing it cancels old work.
@@ -1041,6 +1061,19 @@ pub(crate) mod tests {
     pub(crate) fn record_play_requests() -> (Player, impl Fn() -> Vec<(f64, bool)>) {
         record_requests(|command| match command {
             PlayerCommand::Play { options, .. } => Some((options.start, options.paused)),
+            _ => None,
+        })
+    }
+
+    /// The videos looked up ahead of a play and those played, in order.
+    #[cfg(unix)]
+    pub(crate) fn record_song_requests() -> (Player, impl Fn() -> Vec<(&'static str, String)>) {
+        fn id(url: &str) -> String {
+            url.rsplit_once("v=").unwrap().1.to_owned()
+        }
+        record_requests(|command| match command {
+            PlayerCommand::LookUp(key) => Some(("look up", id(&key.url))),
+            PlayerCommand::Play { url, .. } => Some(("play", id(&url))),
             _ => None,
         })
     }

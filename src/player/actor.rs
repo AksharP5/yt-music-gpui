@@ -294,6 +294,7 @@ pub(super) fn run(
         stats: None,
         next: NextTrack::None,
         pending_play: None,
+        looking_up: None,
         resolver,
         credentials,
         account_supported,
@@ -312,6 +313,7 @@ pub(super) fn run(
             match first.take().map_or_else(|| commands.try_recv(), Ok) {
                 Ok(PlayerCommand::Load) => {}
                 Ok(PlayerCommand::Prepare(target)) => actor.prepare(target)?,
+                Ok(PlayerCommand::LookUp(key)) => actor.look_up(key),
                 Ok(PlayerCommand::Play {
                     track_id,
                     url,
@@ -416,6 +418,8 @@ struct Actor<'a> {
     stats: Option<StatsPoll>,
     next: NextTrack,
     pending_play: Option<PendingPlay>,
+    // A song being looked up before anything asks to play it. Playing or preparing ends it.
+    looking_up: Option<PreparedTarget>,
     // Cancel/reap the resolver before credentials or the core can drop.
     resolver: StreamResolver,
     credentials: Option<ExtractorCredentials>,
@@ -456,6 +460,7 @@ impl Actor<'_> {
             self.quality = target.key.quality;
             self.video_quality = target.key.video;
         }
+        self.looking_up = None;
         let previous = std::mem::replace(&mut self.next, NextTrack::None);
         let reusable = match (&target, previous) {
             (
@@ -501,6 +506,34 @@ impl Actor<'_> {
         Ok(())
     }
 
+    fn look_up(&mut self, key: StreamKey) {
+        let resolving = self.pending_play.is_some() || self.next.resolving().is_some();
+        let known = [
+            self.current_stream.as_ref(),
+            self.next.resolved().map(|(_, stream)| stream),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|stream| stream.plays_again(&key))
+            || self.recent.contains(&key);
+        let lane = key.lane(false, self.credentials.is_some());
+        if resolving || known || lane == ResolverLane::Full {
+            return;
+        }
+        let target = PreparedTarget {
+            lane,
+            key,
+            track_id: 0,
+            start: 0.,
+            preparing: false,
+        };
+        self.looking_up = self
+            .resolver
+            .start(target.clone(), self.credentials.as_ref())
+            .is_ok()
+            .then_some(target);
+    }
+
     /// Whether YouTube holds a prepared stream for an ad so long that a click's own lookup,
     /// whose streams have no hold, plays the song sooner.
     fn lookup_beats_hold(&self, stream: &ResolvedStream) -> bool {
@@ -535,6 +568,7 @@ impl Actor<'_> {
             quality: options.quality,
             video: options.video,
         };
+        self.looking_up = None;
         let pending_play = self.pending_play.take();
         let same_url = pending_play
             .as_ref()
@@ -700,6 +734,7 @@ impl Actor<'_> {
     ) -> Result<()> {
         // Reap even an idle resolver: it holds the old account in memory.
         self.resolver.stop();
+        self.looking_up = None;
         self.pending_play = None;
         self.current_stream = None;
         self.recent.clear();
@@ -796,6 +831,7 @@ impl Actor<'_> {
 
     fn stop(&mut self) -> Result<()> {
         self.resolver.cancel();
+        self.looking_up = None;
         self.pending_play = None;
         if let Some(stream) = self.current_stream.take() {
             self.recent.keep(stream);
@@ -811,7 +847,10 @@ impl Actor<'_> {
     /// Load a resolved click, or keep a resolved preparation for appending.
     fn load_resolved(&mut self) -> Result<()> {
         self.resolver.retain(
-            self.pending_play.as_ref().map(|play| &play.target),
+            self.pending_play
+                .as_ref()
+                .map(|play| &play.target)
+                .or(self.looking_up.as_ref()),
             self.next.resolving(),
         );
         let Some((target, result)) = self.resolver.finish(
@@ -820,6 +859,16 @@ impl Actor<'_> {
         ) else {
             return Ok(());
         };
+        if self
+            .looking_up
+            .take_if(|pressed| pressed.key == target.key)
+            .is_some()
+        {
+            if let Ok(stream) = result {
+                self.recent.keep(stream);
+            }
+            return Ok(());
+        }
         if let Some(play) = self.pending_play.as_mut().filter(|play| {
             play.stream.is_none()
                 && play.target.track_id == target.track_id
@@ -1750,6 +1799,7 @@ pub(super) mod tests {
             stats: None,
             next: NextTrack::None,
             pending_play: None,
+            looking_up: None,
             resolver,
             credentials: None,
             account_supported: AccountSupport::Unknown,
@@ -2525,6 +2575,99 @@ pub(super) mod tests {
                 .collect();
             assert_eq!(loads.len(), 1);
             assert_eq!(loads[0]["command"]["url"] == held, waits);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_play_takes_over_the_lookup_its_press_started() {
+        let id = "abcdefghijk";
+        let url = format!("https://music.youtube.com/watch?v={id}");
+        for found_before_play in [false, true] {
+            let (client, mut mpv) = IpcStream::pair().unwrap();
+            let (commands, _received) = command_channel().unwrap();
+            let (events, _received) = async_channel::unbounded();
+            let expire = SystemTime::now() + Duration::from_secs(6 * 60 * 60);
+            let expire = expire
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let streams = native::tests::fixture().to_string();
+            let streams = streams.replace("?itag=", &format!("?expire={expire}&itag="));
+            // The server answers one lookup, so a second one would fail.
+            let (lookup, server) = native::tests::server(vec![native::tests::homepage(), streams]);
+            let resolver = StreamResolver::new(
+                Path::new("unused"),
+                None,
+                Some(NativeResolver::new(lookup, commands.wake.clone())),
+            );
+            let mut actor = test_actor(
+                MpvConnection::new(client),
+                resolver,
+                &commands.wake,
+                &events,
+                Path::new("unused"),
+            );
+            let key = StreamKey {
+                url: url.clone(),
+                quality: AudioQuality::Normal,
+                video: None,
+            };
+            let upcoming = StreamKey {
+                url: "https://music.youtube.com/watch?v=upcoming000".into(),
+                ..key.clone()
+            };
+            actor.next = NextTrack::Resolved {
+                target: PreparedTarget {
+                    lane: ResolverLane::Fast,
+                    key: upcoming.clone(),
+                    track_id: 1,
+                    start: 0.,
+                    preparing: true,
+                },
+                stream: ResolvedStream {
+                    key: upcoming.clone(),
+                    url: "https://rr1.googlevideo.com/upcoming".into(),
+                    gain_db: 0.,
+                    expires: SystemTime::now() + Duration::from_secs(6 * 60 * 60),
+                    available: None,
+                    captions: None,
+                },
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let settle = |actor: &mut Actor, waiting: fn(&Actor) -> bool| {
+                while waiting(actor) {
+                    actor.load_resolved().unwrap();
+                    assert!(Instant::now() < deadline, "the lookup never finished");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+
+            actor.look_up(key.clone());
+            if found_before_play {
+                settle(&mut actor, |actor| actor.looking_up.is_some());
+                // Pressing the same song again finds it already known.
+                actor.look_up(key.clone());
+                assert!(actor.looking_up.is_none());
+            }
+            assert!(
+                actor.next.matches_resolved(1, &upcoming),
+                "a press leaves the upcoming song ready"
+            );
+            assert!(
+                drain_socket_commands(&mut mpv).is_empty(),
+                "a press leaves the playing song alone"
+            );
+            actor
+                .play(2, url.clone(), "Pressed".into(), PlayOptions::default())
+                .unwrap();
+            settle(&mut actor, |actor| actor.pending_play.is_some());
+            let loads = drain_socket_commands(&mut mpv)
+                .into_iter()
+                .filter(|message| message["command"]["name"] == "loadfile")
+                .count();
+            assert_eq!(loads, 1);
+            assert_eq!(actor.state.desired, Some(2));
             server.join().unwrap();
         }
     }

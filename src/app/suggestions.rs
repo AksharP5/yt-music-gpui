@@ -360,6 +360,7 @@ impl Music {
                     .cursor_pointer()
                     .flex_shrink_0()
                     .child(thumbnail)
+                    .play_press(Some(&track), cx)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         if view.list_id == visit {

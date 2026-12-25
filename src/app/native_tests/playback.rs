@@ -3381,3 +3381,95 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
         });
     })
 }
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; no player"]
+fn pressing_a_song_looks_it_up_and_only_its_click_plays_it() -> Result<()> {
+    use crate::catalog::ShelfLayout;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, requests) = crate::player::record_song_requests();
+        let mut player = Some(player);
+        let elsewhere = point(px(2.), px(2.));
+        for (layout, spot) in [
+            (ShelfLayout::Songs, point(px(32.), px(28.))),
+            (ShelfLayout::Cards, point(px(80.), px(80.))),
+        ] {
+            ui.update(|view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                view.library.video = false;
+                view.library.queue = Default::default();
+                if let Some(player) = player.take() {
+                    view.player = Some(player);
+                }
+                view.route = Route::Home;
+                view.page = crate::app::sync::tests::page(8, false);
+                view.page.shelves[0].layout = layout;
+                view.player_open = false;
+                view.shelf_scroll.clear();
+                view.catalog_requests.cancel(CatalogTarget::Page);
+                view.rebuild_rows();
+                cx.notify();
+            });
+            let mut shelf = None;
+            for _ in 0..10 {
+                ui.frame().await;
+                shelf = ui.update(|view, _, _| view.shelf_scroll.get(&0)?.bounds_for_item(0));
+                if shelf.is_some() {
+                    break;
+                }
+            }
+            let first = shelf.expect("the shelf is drawn");
+            let song = first.origin + spot;
+            let id = "00000000000".to_owned();
+            requests();
+
+            ui.hover(song).await;
+            ui.press(song).await;
+            assert_eq!(requests(), [("look up", id.clone())], "{layout:?}");
+            ui.release(elsewhere);
+            ui.frame().await;
+            assert_eq!(requests(), [], "{layout:?}");
+
+            if layout == ShelfLayout::Cards {
+                let card = ui.update(|view, window, _| view.page_layout(window).card_width());
+                let menu = first.origin + point(px(card - 22.), px(26.));
+                ui.hover(menu).await;
+                ui.click(menu, gpui::MouseButton::Left);
+                ui.frame().await;
+                ui.update(|view, _, cx| {
+                    assert!(
+                        view.overlay_kind()
+                            .is_some_and(crate::app::Overlay::is_more_menu)
+                    );
+                    view.drop_overlay(cx);
+                });
+                ui.frame().await;
+                assert_eq!(requests(), [], "opening a card's menu plays nothing");
+            }
+
+            ui.hover(song).await;
+            ui.click(song, gpui::MouseButton::Left);
+            ui.frame().await;
+            assert_eq!(
+                requests(),
+                [("look up", id.clone()), ("play", id)],
+                "{layout:?}"
+            );
+        }
+
+        ui.update(|view, _, cx| {
+            let songs = crate::app::sync::tests::page(4, false).tracks();
+            view.library.queue.replace(songs, 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        let queue = ui.update(|view, _, _| view.player_page.queue_bounds.get());
+        let row = queue.top() + px(57. * 2. + 28.);
+        ui.hover(point(queue.left() + px(80.), row)).await;
+        ui.press(point(queue.left() + px(80.), row)).await;
+        assert_eq!(requests(), [("look up", "00000000002".to_owned())]);
+    })
+}

@@ -262,6 +262,7 @@ impl Music {
                             action.flex_1().min_w(px(83.)).px(px(12.))
                         })
                         .page_link(self.row_route(index), cx)
+                        .play_press(item.track(), cx)
                         .on_click(cx.listener(
                             move |view, _, window, cx| {
                                 cx.stop_propagation();

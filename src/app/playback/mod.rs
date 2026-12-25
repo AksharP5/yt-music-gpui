@@ -501,6 +501,17 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn press_song(&self, id: &str) {
+        if let Some(player) = &self.player {
+            // The click that follows reports what goes wrong.
+            let _ = player.look_up(
+                id,
+                self.library.quality,
+                self.library.video.then_some(self.library.video_quality),
+            );
+        }
+    }
+
     pub(in crate::app) fn retire_stream(&mut self) {
         self.active_id = None;
         self.seekable = false;
