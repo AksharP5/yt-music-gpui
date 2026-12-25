@@ -5,11 +5,11 @@
 //! folder beside the running one. The two swap in a single rename as the app
 //! quits, so the running copy never runs on the new release's files.
 
+use super::Version;
 use super::release::{
     self, ReleaseSource, SUBPROCESS_TIMEOUT, path_to_cstr, run_command_with_timeout,
     verify_provenance_native,
 };
-use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
 use std::{
     ffi::{OsStr, OsString},
@@ -38,9 +38,9 @@ struct StagedUpdate {
 
 static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
 
-pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
+pub fn install_release(version: Version) -> Result<()> {
     let bundle = check_can_install()?;
-    let client = release::download_client().map_err(InstallFailure::from)?;
+    let client = release::download_client()?;
     let source = ReleaseSource {
         client,
         api_base: release::GITHUB_API_BASE,
@@ -48,7 +48,7 @@ pub fn install_release(version: Version) -> std::result::Result<(), InstallFailu
         enforce_allowlist: true,
         verify_provenance: &verify_provenance_native,
     };
-    let staged = install_bundle(&bundle, version, &source).map_err(InstallFailure::from)?;
+    let staged = install_bundle(&bundle, version, &source)?;
     let earlier = STAGED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -64,19 +64,19 @@ pub fn install_blocker() -> Option<String> {
     check_can_install().err().map(|failure| failure.to_string())
 }
 
-fn check_can_install() -> std::result::Result<PathBuf, InstallFailure> {
-    let bundle = running_bundle().map_err(InstallFailure::from)?;
+fn check_can_install() -> Result<PathBuf> {
+    let bundle = running_bundle()?;
     let folder = bundle
         .parent()
-        .ok_or_else(|| InstallFailure("The app has no enclosing folder.".into()))?;
+        .context("The app has no enclosing folder.")?;
     if !is_writable(folder) {
-        return Err(InstallFailure(unwritable_folder_message(folder)));
+        bail!(unwritable_folder_message(folder));
     }
     if !can_swap_in(folder) {
-        return Err(InstallFailure(format!(
+        bail!(
             "The disk holding {} can't replace apps in place. Update from the release page.",
             folder.display()
-        )));
+        );
     }
     Ok(bundle)
 }

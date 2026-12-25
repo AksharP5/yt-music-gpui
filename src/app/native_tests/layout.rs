@@ -2352,6 +2352,7 @@ fn a_long_update_failure_keeps_settings_sections_and_open_release_in_place() -> 
                          /home/a-rather-long-user-name/.local/share/licenses/yt-music-gpui/\
                          LICENSE-APACHE.yt-music-update-0123456789abcdef"
                     .into(),
+                retry: false,
             };
             cx.notify();
         });

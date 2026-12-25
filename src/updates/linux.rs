@@ -9,13 +9,13 @@
 //! manifest and targets atomically with rollback support. Never downloads or
 //! executes `install.sh`, and never falls back to checksum-only installation.
 
+use super::Version;
 use super::release::{
     BINARY_CHECK_TIMEOUT, GITHUB_API_BASE, GITHUB_RELEASE_DOWNLOAD_BASE, ReleaseSource,
     VerifyProvenanceFn, download_bytes, download_client, find_safe_tool_on_path, is_sha256_hex,
     open_safe_dir, path_to_cstr, run_command_with_timeout, sha256_hex, stat_fd,
     verify_provenance_native,
 };
-use super::{InstallFailure, Version};
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::{DeflateDecoder, GzDecoder};
 use serde::{Deserialize, Serialize};
@@ -1036,10 +1036,10 @@ fn install_release_with(
     )
 }
 
-pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
-    let paths = InstallPaths::from_env().map_err(InstallFailure::from)?;
+pub fn install_release(version: Version) -> Result<()> {
+    let paths = InstallPaths::from_env()?;
     let path_env = std::env::var_os("PATH");
-    let client = download_client().map_err(InstallFailure::from)?;
+    let client = download_client()?;
 
     let mut write_file = atomic_write_safe;
     let mut hooks = InstallHooks {
@@ -1055,7 +1055,7 @@ pub fn install_release(version: Version) -> std::result::Result<(), InstallFailu
         write_file: &mut write_file,
     };
 
-    install_release_with(&paths, version, &mut hooks).map_err(InstallFailure::from)
+    install_release_with(&paths, version, &mut hooks)
 }
 
 #[cfg(test)]

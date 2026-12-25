@@ -8,6 +8,7 @@ use super::{
     Version,
     sigstore::{self, ExpectedProvenance},
 };
+use crate::catalog::temporary_failure;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -201,7 +202,9 @@ fn validate_allowed_url(url: &reqwest::Url) -> Result<()> {
 fn read_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     let mut limited = reader.by_ref().take((max_bytes as u64).saturating_add(1));
-    limited.read_to_end(&mut buf)?;
+    limited
+        .read_to_end(&mut buf)
+        .context("Download was interrupted")?;
     if buf.len() > max_bytes {
         bail!("Downloaded file exceeded size limit ({max_bytes} bytes)");
     }
@@ -225,18 +228,6 @@ pub(super) fn download_bytes(
     )
 }
 
-/// How a download attempt failed: `Retry` when repeating it may succeed.
-enum AttemptError {
-    Retry(anyhow::Error),
-    Fail(anyhow::Error),
-}
-
-impl From<anyhow::Error> for AttemptError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Fail(error)
-    }
-}
-
 fn download_with_retries(
     client: &reqwest::blocking::Client,
     initial_url: &str,
@@ -249,13 +240,10 @@ fn download_with_retries(
     loop {
         match download_once(client, initial_url, accept, max_bytes, enforce_allowlist) {
             Ok(bytes) => return Ok(bytes),
-            Err(AttemptError::Retry(error)) => {
-                let Some(&delay) = delays.next() else {
-                    return Err(error);
-                };
-                std::thread::sleep(delay);
-            }
-            Err(AttemptError::Fail(error)) => return Err(error),
+            Err(error) => match delays.next() {
+                Some(&delay) if temporary_failure(&error) => std::thread::sleep(delay),
+                _ => return Err(error),
+            },
         }
     }
 }
@@ -266,7 +254,7 @@ fn download_once(
     accept: Option<&str>,
     max_bytes: usize,
     enforce_allowlist: bool,
-) -> Result<Vec<u8>, AttemptError> {
+) -> Result<Vec<u8>> {
     let mut url = reqwest::Url::parse(initial_url).context("Invalid download URL")?;
     for _ in 0..=MAX_REDIRECTS {
         if enforce_allowlist {
@@ -276,17 +264,11 @@ fn download_once(
         if let Some(accept) = accept {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
-        let response = request.send().map_err(|error| {
-            let retry = !error.is_builder();
-            let error = anyhow!(error).context(format!(
+        let response = request.send().with_context(|| {
+            format!(
                 "Download request failed for {}",
                 url.host_str().unwrap_or("host")
-            ));
-            if retry {
-                AttemptError::Retry(error)
-            } else {
-                AttemptError::Fail(error)
-            }
+            )
         })?;
         let status = response.status();
         if status.is_redirection() {
@@ -295,40 +277,25 @@ fn download_once(
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
             else {
-                return Err(anyhow!("Redirect response missing Location header").into());
+                bail!("Redirect response missing Location header");
             };
             url = url.join(location).context("Invalid redirect URL")?;
             continue;
         }
-        if !status.is_success() {
-            let error = anyhow!(
+        let response = response.error_for_status().with_context(|| {
+            format!(
                 "GitHub returned HTTP {} while downloading the update",
                 status.as_u16()
-            );
-            let transient = status.is_server_error()
-                || status == reqwest::StatusCode::REQUEST_TIMEOUT
-                || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
-            return Err(if transient {
-                AttemptError::Retry(error)
-            } else {
-                AttemptError::Fail(error)
-            });
-        }
+            )
+        })?;
         if let Some(len) = response.content_length()
             && len > max_bytes as u64
         {
-            return Err(anyhow!("Update asset exceeds maximum allowed size").into());
+            bail!("Update asset exceeds maximum allowed size");
         }
-        // A connection that drops mid-body is worth retrying; the size limit is not.
-        return read_limited(response, max_bytes).map_err(|error| {
-            if error.is::<std::io::Error>() {
-                AttemptError::Retry(error.context("Download was interrupted"))
-            } else {
-                AttemptError::Fail(error)
-            }
-        });
+        return read_limited(response, max_bytes);
     }
-    Err(anyhow!("Too many redirects while downloading update").into())
+    bail!("Too many redirects while downloading update")
 }
 
 #[derive(Deserialize)]
