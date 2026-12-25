@@ -272,7 +272,7 @@ fn pressing_a_name_under_a_card_loads_that_page_not_the_cards() -> anyhow::Resul
 fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CollectionDetails, CreditRun, Item};
 
-    let artist = |name: &str| {
+    let artist = |name: &str, explicit| {
         Item::Collection(Collection {
             id: "MPREfixture".into(),
             title: "An album".into(),
@@ -283,6 +283,7 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
                     CreditRun::Plain("Album • ".into()),
                     CreditRun::Link(BrowseLink::new("UCfixture-artist", name)),
                 ],
+                explicit,
                 ..Default::default()
             },
         })
@@ -296,9 +297,10 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
             let shelf = &mut view.page.shelves[0];
             shelf.layout = ShelfLayout::Cards;
             shelf.items = vec![
-                artist("Al Bo"),
-                artist("Maestro Blinkers"),
-                artist("The Longest Name Any Band Has Ever Had"),
+                artist("Al Bo", false),
+                artist("Maestro Blinkers", false),
+                artist("The Longest Name Any Band Has Ever Had", false),
+                artist("Mo Blinkersons", true),
             ];
             view.rebuild_rows();
             cx.notify();
@@ -306,7 +308,7 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
         ui.frame().await;
         let drawn = ui.update(|_, _, cx| {
             let layouts = &cx.global::<CardSubtitles>().layouts;
-            layouts[layouts.len() - 3..]
+            layouts[layouts.len() - 4..]
                 .iter()
                 .map(|layout| layout.wrapped_text().replace('\u{a0}', " "))
                 .collect::<Vec<_>>()
@@ -317,6 +319,11 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
             drawn[2].starts_with("Album • \nThe Longest"),
             "a name wider than the card starts its own line: {:?}",
             drawn[2]
+        );
+        // After an explicit mark the web wraps a name like plain text.
+        assert_eq!(
+            drawn[3].trim_start_matches('\u{200a}'),
+            "Album • Mo \nBlinkersons"
         );
     })
 }
