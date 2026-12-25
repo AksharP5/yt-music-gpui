@@ -254,6 +254,11 @@ fn main() {
     drop(_instance);
     #[cfg(not(target_os = "macos"))]
     if let Some(exe) = updates::take_relaunch() {
+        // This session already handled --connect.
+        let startup = match startup {
+            app::Startup::Connect => app::Startup::Restore,
+            startup => startup,
+        };
         relaunch(&exe, startup);
     }
 }
@@ -261,8 +266,14 @@ fn main() {
 #[cfg(not(target_os = "macos"))]
 fn relaunch(exe: &std::path::Path, startup: app::Startup) -> ! {
     let mut command = std::process::Command::new(exe);
-    if startup == app::Startup::Guest {
-        command.arg("--guest");
+    match startup {
+        app::Startup::Guest => {
+            command.arg("--guest");
+        }
+        app::Startup::Connect => {
+            command.arg("--connect");
+        }
+        app::Startup::Restore => {}
     }
     #[cfg(unix)]
     let error = std::os::unix::process::CommandExt::exec(&mut command);
