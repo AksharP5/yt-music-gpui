@@ -1,6 +1,6 @@
 [package]
 name = "yt-music-gpui"
-version = "0.2.75"
+version = "0.2.76"
 edition = "2024"
 description = "A native YouTube Music player for Linux, macOS and Windows, built with GPUI."
 license = "MIT"
