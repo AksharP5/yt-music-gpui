@@ -1,8 +1,8 @@
 use super::{
     credits::{self, CreditRun, Credits},
     json::{
-        duration, entries, find, run_browse_id, single_spaced, text, thumbnail, valid_artist_id,
-        valid_video_id,
+        duration, entries, find, listed_thumbnail, run_browse_id, single_spaced, text, thumbnail,
+        valid_artist_id, valid_video_id,
     },
     podcast::episode_context,
     types::{
@@ -216,35 +216,22 @@ fn pinned(row: &Value) -> bool {
 }
 
 fn thumbnail_info(row: &Value) -> (Option<String>, bool) {
-    let Some(thumbnails) = find(row, "thumbnails").and_then(Value::as_array) else {
+    let Some(thumbnails) = find(row, "thumbnails") else {
         return (None, false);
     };
-    let url = thumbnails
-        .iter()
-        .filter(|t| {
-            t["url"]
-                .as_str()
-                .is_some_and(|url| url.starts_with("https://"))
-        })
-        .min_by_key(|t| t["width"].as_u64().unwrap_or(0).abs_diff(360))
-        .and_then(|t| t["url"].as_str().map(str::to_owned));
-    let wide = thumbnails.last().is_some_and(|thumbnail| {
-        let width = thumbnail["width"].as_u64().unwrap_or(0);
-        let height = thumbnail["height"].as_u64().unwrap_or(0);
-        height > 0 && width * 10 > height * 13
-    });
-    (url, wide)
+    (listed_thumbnail(thumbnails), listed_wide(thumbnails))
 }
 
 pub(crate) fn wide_thumbnail(row: &Value) -> bool {
-    find(row, "thumbnails")
-        .and_then(Value::as_array)
-        .and_then(|thumbnails| thumbnails.last())
-        .is_some_and(|thumbnail| {
-            let width = thumbnail["width"].as_u64().unwrap_or(0);
-            let height = thumbnail["height"].as_u64().unwrap_or(0);
-            height > 0 && width * 10 > height * 13
-        })
+    find(row, "thumbnails").is_some_and(listed_wide)
+}
+
+fn listed_wide(thumbnails: &Value) -> bool {
+    entries(thumbnails).last().is_some_and(|thumbnail| {
+        let width = thumbnail["width"].as_u64().unwrap_or(0);
+        let height = thumbnail["height"].as_u64().unwrap_or(0);
+        height > 0 && width * 10 > height * 13
+    })
 }
 
 fn item_rating(row: &Value) -> Option<Rating> {
