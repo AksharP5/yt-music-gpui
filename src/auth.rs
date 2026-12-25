@@ -367,11 +367,19 @@ impl Session {
         write_fallback_session(&directory, &self.saved_value()?)
     }
     pub fn disconnect() -> Result<()> {
+        let directory = crate::dirs::data();
         #[cfg(target_os = "linux")]
-        clear_keyring(&KEYRING_ATTRIBUTES)?;
+        let cleared = clear_keyring(&KEYRING_ATTRIBUTES);
         #[cfg(target_os = "macos")]
-        delete_from_keychain()?;
-        crate::dirs::data().map_or(Ok(()), |directory| forget_saved(&directory))
+        let cleared = delete_from_keychain();
+        #[cfg(unix)]
+        {
+            finish_disconnect(directory.as_deref(), cleared)
+        }
+        #[cfg(windows)]
+        {
+            directory.map_or(Ok(()), |directory| forget_saved(&directory))
+        }
     }
     pub(crate) fn resume_scope(&self) -> String {
         format!("{:x}", Sha1::digest(self.data_sync_id.as_bytes()))
@@ -771,6 +779,38 @@ fn read_session_file(path: &Path) -> Result<Option<Session>> {
 #[cfg(windows)]
 use windows::{read_session_file, write_session_file};
 
+/// Removes the session file even when the keyring item could not be removed. The marker then
+/// stays, so the account still counts as saved and signing out again retries the keyring.
+#[cfg(unix)]
+fn finish_disconnect(directory: Option<&Path>, cleared: Result<()>) -> Result<()> {
+    let Some(directory) = directory else {
+        return cleared;
+    };
+    let Err(error) = cleared else {
+        return forget_saved(directory);
+    };
+    let tool_missing = error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let service_missing = error.is::<KeyringUnavailable>();
+    // Then only the marker tells whether the keyring may hold an account.
+    if (tool_missing || service_missing) && matches!(directory.join(MARKER).try_exists(), Ok(false))
+    {
+        return forget_saved(directory);
+    }
+    remove_if_present(&directory.join(SESSION_FILE))
+        .with_context(|| format!("{error:#}. Could not remove the saved account file"))?;
+    Err(if tool_missing {
+        error.context(
+            "Install secret-tool and sign out again to remove the account from the desktop keyring",
+        )
+    } else if service_missing {
+        error.context("Start the desktop keyring and sign out again to remove the account from it")
+    } else {
+        error
+    })
+}
+
 /// Removes everything the app saved about the account outside the keyring.
 fn forget_saved(directory: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -812,11 +852,12 @@ fn clear_keyring(attributes: &[&str]) -> Result<()> {
     let mut command = Command::new("/usr/bin/secret-tool");
     command.arg("clear").args(attributes).stdin(Stdio::null());
     let output = AccountProcess::output(&mut command, None, Duration::from_secs(30))?;
+    if secret_service_missing(&output) {
+        return Err(KeyringUnavailable.into());
+    }
     // secret-tool returns a silent status 1 when a previous cleanup removed the item.
-    // Without a Secret Service there is no keyring item to remove.
-    let absent = output.status.code() == Some(1)
-        && output.stdout.is_empty()
-        && (output.stderr.is_empty() || secret_service_missing(&output));
+    let absent =
+        output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty();
     ensure!(
         output.status.success() || absent,
         "Could not remove the saved account from the keyring"
@@ -2271,6 +2312,41 @@ mod tests {
         forget_saved(directory.path()).unwrap();
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
         forget_saved(directory.path()).unwrap();
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signing_out_without_a_keyring_removes_the_file_but_never_hides_a_keyring_account() {
+        let missing_tool = || {
+            AccountProcess::output(
+                &mut Command::new("/nonexistent/secret-tool"),
+                None,
+                Duration::from_secs(1),
+            )
+            .map(|_| ())
+        };
+        let missing_service = || Err(KeyringUnavailable.into());
+        let locked = || Err(anyhow::anyhow!("The keyring is locked"));
+        for (keyring_account, cleared, signed_out) in [
+            (false, missing_tool(), true),
+            (true, missing_tool(), false),
+            (false, missing_service(), true),
+            (true, missing_service(), false),
+            (true, locked(), false),
+            (false, locked(), false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join(SESSION_FILE);
+            let marker = directory.path().join(MARKER);
+            write_session_file(&path, &session("SAPISID=synthetic").saved_value().unwrap())
+                .unwrap();
+            if keyring_account {
+                record_saved_account(Some(&marker));
+            }
+            let result = finish_disconnect(Some(directory.path()), cleared);
+            assert_eq!(result.is_ok(), signed_out, "{result:?}");
+            assert!(!path.exists(), "The saved session file must always go");
+            assert_eq!(marker.exists(), keyring_account);
+        }
     }
     #[cfg(unix)]
     #[test]
