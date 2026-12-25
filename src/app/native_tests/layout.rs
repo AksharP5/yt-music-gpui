@@ -1701,16 +1701,50 @@ fn player_error_does_not_paint_over_the_side_panel() -> anyhow::Result<()> {
             assert!(!queue.is_empty());
             let edge = f32::from(queue.left()) * win.scale_factor();
             let image = capture(win, "player-error");
-            let mut message = image.enumerate_pixels().filter(|(_, _, pixel)| {
-                let [r, g, b, _] = pixel.0;
-                r > 180 && g > 100 && r.saturating_sub(g) > 60 && g.abs_diff(b) < 20
-            });
-            assert!(
-                message.clone().next().is_some(),
-                "the error must remain visible"
-            );
-            assert!(message.all(|(x, _, _)| (x as f32) < edge));
+            let message = error_text(&image);
+            assert!(!message.is_empty(), "the error must remain visible");
+            assert!(message.iter().all(|&(x, _)| (x as f32) < edge));
         });
+    })
+}
+
+fn error_text(image: &image::RgbaImage) -> Vec<(u32, u32)> {
+    image
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| {
+            let [r, g, b, _] = pixel.0;
+            r > 180 && g > 100 && r.saturating_sub(g) > 60 && g.abs_diff(b) < 20
+        })
+        .map(|(x, y, _)| (x, y))
+        .collect()
+}
+
+/// The full-window player page hides the player bar and the page under it, so it has to
+/// show why playback stopped itself, over the art and in the raised sheet.
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn the_mobile_player_page_shows_a_playback_error() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(400.), px(800.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            view.error = Some("Could not play this song. Try another one.".into());
+            cx.notify();
+        });
+        for sheet in [false, true] {
+            ui.update(|view, _, cx| view.set_sheet(sheet, cx));
+            for _ in 0..30 {
+                ui.frame().await;
+            }
+            ui.update(|_, win, _| {
+                let image = capture(win, &format!("mobile-player-error-{sheet}"));
+                assert!(
+                    !error_text(&image).is_empty(),
+                    "the error must be visible with the sheet raised: {sheet}"
+                );
+            });
+        }
     })
 }
 

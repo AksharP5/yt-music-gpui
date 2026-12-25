@@ -150,6 +150,8 @@ impl Music {
         };
         let sign_in = div()
             .id("guest-empty-sign-in")
+            .role(Role::Button)
+            .aria_label("Sign in")
             .keyboard_control(self.theme)
             .mt(px(24.))
             .h(px(36.))

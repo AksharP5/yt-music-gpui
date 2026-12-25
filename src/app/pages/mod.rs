@@ -1239,10 +1239,56 @@ impl Music {
         } else {
             layout.inset
         };
+        enum BannerAction {
+            Install(updates::ReleaseInfo),
+            OpenUrl(String),
+            Restart,
+            Busy,
+        }
+        let banner = match &self.update_status {
+            UpdateStatus::Available(release) if self.update_dismissed != Some(release.version) => {
+                Some((
+                    release.version,
+                    format!("Version {} is available.", release.version),
+                    if self.update_install_kind.supports_self_update() {
+                        Some(("Install update", BannerAction::Install(release.clone())))
+                    } else {
+                        Some(("Open release", BannerAction::OpenUrl(release.url.clone())))
+                    },
+                ))
+            }
+            UpdateStatus::Installing(release) if self.update_dismissed != Some(release.version) => {
+                Some((
+                    release.version,
+                    format!("Installing version {}…", release.version),
+                    Some(("Installing…", BannerAction::Busy)),
+                ))
+            }
+            UpdateStatus::ReadyToRestart(release)
+                if self.update_dismissed != Some(release.version) =>
+            {
+                Some((
+                    release.version,
+                    format!("Version {} is installed.", release.version),
+                    Some(("Restart to update", BannerAction::Restart)),
+                ))
+            }
+            UpdateStatus::ManualRequired { release, .. }
+                if self.update_dismissed != Some(release.version) =>
+            {
+                Some((
+                    release.version,
+                    format!("Version {} is available.", release.version),
+                    Some(("Open release", BannerAction::OpenUrl(release.url.clone()))),
+                ))
+            }
+            _ => None,
+        };
         let floating_back = stacked
             && self.error.is_none()
             && self.sync.page_error.is_none()
-            && self.notice.is_none();
+            && self.notice.is_none()
+            && banner.is_none();
         // Library pages open on their chips, without a back button or heading.
         let library = !collection && matches!(self.route, Route::Saved | Route::Library(_));
         let mut content = div()
@@ -1432,51 +1478,6 @@ impl Music {
                     .child(notice.clone()),
             );
         }
-        enum BannerAction {
-            Install(updates::ReleaseInfo),
-            OpenUrl(String),
-            Restart,
-            Busy,
-        }
-        let banner = match &self.update_status {
-            UpdateStatus::Available(release) if self.update_dismissed != Some(release.version) => {
-                Some((
-                    release.version,
-                    format!("Version {} is available.", release.version),
-                    if self.update_install_kind.supports_self_update() {
-                        Some(("Install update", BannerAction::Install(release.clone())))
-                    } else {
-                        Some(("Open release", BannerAction::OpenUrl(release.url.clone())))
-                    },
-                ))
-            }
-            UpdateStatus::Installing(release) if self.update_dismissed != Some(release.version) => {
-                Some((
-                    release.version,
-                    format!("Installing version {}…", release.version),
-                    Some(("Installing…", BannerAction::Busy)),
-                ))
-            }
-            UpdateStatus::ReadyToRestart(release)
-                if self.update_dismissed != Some(release.version) =>
-            {
-                Some((
-                    release.version,
-                    format!("Version {} is installed.", release.version),
-                    Some(("Restart to update", BannerAction::Restart)),
-                ))
-            }
-            UpdateStatus::ManualRequired { release, .. }
-                if self.update_dismissed != Some(release.version) =>
-            {
-                Some((
-                    release.version,
-                    format!("Version {} is available.", release.version),
-                    Some(("Open release", BannerAction::OpenUrl(release.url.clone()))),
-                ))
-            }
-            _ => None,
-        };
         if let Some((version, text, action)) = banner {
             content = content.child(
                 div()
