@@ -3404,6 +3404,19 @@ fn arrowing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
                 "Up next scrolls the strip back to its start"
             );
         });
+        // As the wheel does over a still pointer.
+        ui.update(|music, _, cx| {
+            let strip = &music.player_page.tabs_scroll;
+            strip.set_offset(point(-strip.max_offset().x, px(0.)));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.tabs_scroll.offset().x < px(0.),
+                "The strip must stay scrolled while Up next keeps focus"
+            );
+        });
     })
 }
 
@@ -3968,7 +3981,7 @@ fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
         ui.frame().await;
         // The playing song is the shelf's second row: 48px rows 16px apart, art 8px in.
         let art = ui.update(|music, _, _| {
-            let carousel = music.related_carousel(0);
+            let carousel = music.related_carousel(0).0.bounds();
             point(carousel.left() + px(32.), carousel.top() + px(88.))
         });
         ui.hover(art).await;
@@ -3982,6 +3995,53 @@ fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
                 assert!(play_requests().is_empty(), "The song must not restart");
             });
         }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_related_carousel_can_scroll_away_from_the_focused_song() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            super::isolate_playback(music);
+            music.account = None;
+            let related = crate::app::sync::tests::page(40, false);
+            let song = related.tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            music.now_playing = Some(crate::watch::Watch {
+                related: Some("MPTRrelated".into()),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::Related, cx);
+            music.show_related("MPTRrelated", related, cx);
+        });
+        ui.frame().await;
+        key(ui.window, ui.cx, "tab").await;
+        ui.update(|music, window, cx| {
+            let (_, songs) = music.related_carousel(0);
+            window.focus(&songs[39], cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert!(window.last_input_was_keyboard());
+            let (scroll, _) = music.related_carousel(0);
+            assert!(
+                scroll.offset().x < px(0.),
+                "Focusing the last song scrolls it into view"
+            );
+            // As the wheel does over a still pointer.
+            scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.related_carousel(0).0.offset().x,
+                px(0.),
+                "The carousel must stay where it was scrolled"
+            );
+        });
     })
 }
 

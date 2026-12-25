@@ -329,6 +329,29 @@ fn reveal_with_ring(scroll: &ScrollHandle, index: usize) {
     ));
 }
 
+/// The focused control, when the keyboard has moved focus since `key` was last drawn. Scrolling
+/// it into view only then lets the wheel and arrows move on from it.
+pub(in crate::app) fn keyboard_focus_moved(
+    key: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<FocusHandle> {
+    let followed = window
+        .use_keyed_state(key, cx, |_, _| {
+            Rc::<std::cell::RefCell<Option<WeakFocusHandle>>>::default()
+        })
+        .read(cx)
+        .clone();
+    if !window.last_input_was_keyboard() {
+        return None;
+    }
+    let focused = window.focused(cx)?;
+    followed
+        .replace(Some(focused.downgrade()))
+        .is_none_or(|last| last != focused)
+        .then_some(focused)
+}
+
 /// Keep handles for rendered controls and the next keyboard target. Tab creates its handle before
 /// scrolling it into the virtualized tree, without constructing offscreen rows.
 pub(in crate::app) struct VirtualListFocus<K = usize> {

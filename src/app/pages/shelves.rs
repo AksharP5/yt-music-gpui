@@ -459,17 +459,7 @@ impl Music {
         };
         // Tabbing onto a clipped column scrolls it into view, as a browser does. Only a
         // change of focus does, so Left, Right and the wheel can still move the shelf on.
-        let followed = window
-            .use_keyed_state(("carousel-followed-focus", index), cx, |_, _| {
-                Rc::<std::cell::RefCell<Option<WeakFocusHandle>>>::default()
-            })
-            .read(cx)
-            .clone();
-        if window.last_input_was_keyboard()
-            && let Some(focused) = window.focused(cx)
-            && followed
-                .replace(Some(focused.downgrade()))
-                .is_none_or(|last| last != focused)
+        if let Some(focused) = keyboard_focus_moved(("carousel-followed-focus", index), window, cx)
         {
             let shown = -f32::from(scroll.offset().x);
             let rendered = carousel_columns(count, shown - card_lead, viewport, stride);
