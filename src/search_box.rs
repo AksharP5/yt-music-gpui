@@ -405,6 +405,7 @@ impl SearchBox {
         self.suggestions.clear();
         self.hovered = None;
         self.answered.clear();
+        self.removed.clear();
         self.error = None;
         self.select(None, cx);
         cx.notify();

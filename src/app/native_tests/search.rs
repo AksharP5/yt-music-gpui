@@ -899,6 +899,8 @@ fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<(
         assert_eq!(field(window, ui.cx), "");
         ui.key(crate::input::secondary!("z")).await;
         assert_eq!(field(window, ui.cx), "");
+        // Deleting back from the start removes nothing, so there is still a step to redo.
+        ui.key(crate::input::secondary!("backspace")).await;
         ui.key(crate::input::secondary!("shift-z")).await;
         assert_eq!(field(window, ui.cx), "lofi");
         ui.key(crate::input::secondary!("shift-z")).await;
