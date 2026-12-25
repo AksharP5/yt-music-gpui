@@ -1215,6 +1215,16 @@ impl Music {
             }
             PlayerEvent::AudioDevices(devices) => {
                 self.audio_devices = devices;
+                // The system can rename an output, so the saved choice takes its new label.
+                if let Some(chosen) = &mut self.library.audio_device
+                    && let Some(listed) = self
+                        .audio_devices
+                        .iter()
+                        .find(|device| device.name == chosen.name && *device != chosen)
+                {
+                    *chosen = listed.clone();
+                    self.save_preferences();
+                }
                 self.sync_audio_device();
             }
             PlayerEvent::Stats(stats) => {

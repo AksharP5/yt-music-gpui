@@ -542,6 +542,21 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
             view.player_event(both(), cx);
             assert_eq!(outputs(), ["pipewire/headset"]);
 
+            let renamed = AudioDevice {
+                description: "Renamed headset".into(),
+                ..device("headset")
+            };
+            view.player_event(
+                PlayerEvent::AudioDevices(vec![device("speakers"), renamed.clone()]),
+                cx,
+            );
+            assert!(outputs().is_empty());
+            assert_eq!(
+                view.library.audio_device,
+                Some(renamed),
+                "Settings selects the output by its listed label"
+            );
+
             view.set_audio_device(None, cx);
             assert_eq!(outputs(), ["auto"]);
         });
