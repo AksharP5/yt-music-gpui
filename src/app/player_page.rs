@@ -360,10 +360,13 @@ impl Music {
         self.player_details_loaded(event, cx);
     }
 
-    /// Where a Related shelf's carousel was laid out on the last frame.
+    /// A Related shelf's carousel and the focus handle of each of its items.
     #[cfg(all(test, unix))]
-    pub(in crate::app) fn related_carousel(&self, shelf: usize) -> Bounds<Pixels> {
-        self.player_page.related_controls[shelf].0.bounds()
+    pub(in crate::app) fn related_carousel(
+        &self,
+        shelf: usize,
+    ) -> &(ScrollHandle, Vec<FocusHandle>) {
+        &self.player_page.related_controls[shelf]
     }
 
     pub(in crate::app) fn select_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
@@ -983,7 +986,7 @@ impl Music {
         &mut self,
         width: f32,
         sheet: Option<bool>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = |tab: PlayerTab| match sheet {
@@ -1000,10 +1003,10 @@ impl Music {
             .clone();
         let scroll = self.player_page.tabs_scroll.clone();
         // Tabbing onto a clipped tab scrolls it into view, as a browser does.
-        if window.last_input_was_keyboard()
+        if let Some(focused) = keyboard_focus_moved("player-tabs-followed-focus", window, cx)
             && let Some(tab) = focus
                 .iter()
-                .position(|handle| handle.is_focused(window))
+                .position(|handle| *handle == focused)
                 .and_then(|index| scroll.bounds_for_item(index))
         {
             let strip = scroll.bounds();
@@ -1591,7 +1594,7 @@ impl Music {
         index: usize,
         width: f32,
         side: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(Ok(SongText::Related(page))) = self
@@ -1626,8 +1629,8 @@ impl Music {
         let rows = if songs { 4 } else { 1 };
         let count = shelf.items.len().div_ceil(rows);
         // Tabbing onto a clipped column scrolls it into view, as a browser does.
-        if window.last_input_was_keyboard()
-            && let Some(item) = focus.iter().position(|item| item.is_focused(window))
+        if let Some(focused) = keyboard_focus_moved(("related-followed-focus", index), window, cx)
+            && let Some(item) = focus.iter().position(|item| *item == focused)
         {
             let left = (item / rows) as f32 * stride;
             let shown = -f32::from(scroll.offset().x);
