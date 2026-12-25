@@ -1930,15 +1930,10 @@ impl Music {
         {
             return;
         }
-        // Like the web, a banner along the bottom says when YouTube Music can't be reached.
         match (&result.result, self.network) {
-            (Err(error), Network::Online | Network::BackOnline(_)) if pages::is_offline(error) => {
-                self.network = Network::Offline(Instant::now());
-                self.network_recheck = Some(self.recheck_network(cx));
-                cx.notify();
-            }
+            (Err(error), _) if pages::is_offline(error) => self.connection_lost(cx),
             (Ok(_), Network::Offline(_)) => {
-                self.reconnected();
+                self.reconnected(cx);
                 self.network_recheck = None;
             }
             _ => {}

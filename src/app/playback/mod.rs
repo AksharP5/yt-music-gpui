@@ -2,11 +2,13 @@
 
 pub(in crate::app) mod desktop;
 pub(in crate::app) mod listening;
+mod outage;
 pub(in crate::app) mod queue;
 pub(in crate::app) mod sleep;
 pub(in crate::app) mod transport;
 
 use super::*;
+pub(in crate::app) use outage::Outage;
 pub(in crate::app) use queue::{PlaybackChannels, PlaybackJobs};
 
 #[derive(Clone)]
@@ -530,7 +532,7 @@ impl Music {
             player.warm_up();
         }
         cx.background_executor()
-            .spawn(async { crate::catalog::reachable() })
+            .spawn(async { crate::catalog::warm_up() })
             .detach();
     }
 
@@ -785,6 +787,7 @@ impl Music {
             self.drop_overlay(cx);
         }
         self.prepare_upcoming();
+        self.watch_for_stall(cx);
         self.sync_high_res_position();
         self.publish_desktop();
         self.update_background_lifetime(cx);
@@ -1120,6 +1123,12 @@ impl Music {
         {
             *retry_id = id;
         }
+        self.outage = match self.outage {
+            Some(Outage::Resumed(resumed)) if Some(resumed) == self.active_id => {
+                Some(Outage::Resumed(id))
+            }
+            _ => None,
+        };
         self.active_id = Some(id);
         self.seekable = false;
         self.pending_seek = None;
@@ -1315,6 +1324,13 @@ impl Music {
                         Err(error) => message = format!("{message} Retry failed: {error}"),
                     }
                 }
+                if let Some(id) = track_id
+                    && message == crate::player::CONNECTION_FAILED
+                    && self.outage != Some(Outage::Resumed(id))
+                {
+                    self.wait_for_connection(id, cx);
+                    return;
+                }
                 // A failed lookup for that reopen says nothing about the output, which
                 // still has to come back before anything plays.
                 if lookup_failed && track_id.is_some() && track_id == self.audio_output_reopen {
@@ -1335,6 +1351,7 @@ impl Music {
             } if Some(track_id) == self.active_id => {
                 self.captions_track = captions.then_some(track_id);
                 self.age_restricted = None;
+                self.outage = None;
                 self.playback = Playback::Loaded {
                     paused,
                     buffering: false,
@@ -1470,6 +1487,7 @@ impl Music {
             } if Some(track_id) == self.active_id => {
                 self.playback = self.playback.with_buffering(buffering);
                 self.sample_listening();
+                self.outage = self.outage.filter(|_| buffering);
             }
             PlayerEvent::Buffered { track_id, seconds } if Some(track_id) == self.active_id => {
                 // mpv buffers about two seconds of audio a second, playing or paused, so
@@ -1507,10 +1525,9 @@ impl Music {
                 self.position = seconds;
                 // Each retry needs real progress since the last one, so a stream that
                 // keeps failing at the same spot stops instead of looping.
-                let stalled = self.interruption_retry.is_some_and(|(id, at)| {
-                    Some(id) == self.active_id && seconds < at + RETRY_PROGRESS_SECONDS
-                });
-                if stalled {
+                if self.outage == Some(Outage::Waiting(track_id)) {
+                    self.playback = Playback::loading(self.playback.is_paused());
+                } else if !self.progressed_since_retry(seconds) {
                     self.playback_failed(Some(
                         if no_audio_output {
                             crate::player::NO_AUDIO_OUTPUT
