@@ -1356,7 +1356,12 @@ impl Music {
 
     /// The title of a page without a collection header, such as Charts with
     /// its country menu. Explore's pages have no play button on the web.
-    pub(in crate::app) fn browse_heading(&mut self, inset: f32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::app) fn browse_heading(
+        &mut self,
+        layout: PageLayout,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (title_size, title_line) = layout.title();
         let play = !matches!(self.route, Route::Browse(_))
             && self.row_items().any(|item| matches!(item, Item::Track(_)));
         let country = self
@@ -1367,7 +1372,7 @@ impl Music {
             .map(|choice| choice.label.clone())
             .or_else(|| (!self.page.countries.is_empty()).then(|| "Country".into()));
         div()
-            .px(px(inset))
+            .px(px(layout.inset))
             .pt(px(16.))
             // The web leaves 24px under the country menu.
             .pb(px(if country.is_some() { 24. } else { 16. }))
@@ -1385,8 +1390,8 @@ impl Music {
                     .aria_label(self.page.title.clone())
                     .keyboard_control(self.theme)
                     .self_stretch()
-                    .text_size(px(28.))
-                    .line_height(px(38.))
+                    .text_size(px(title_size))
+                    .line_height(px(title_line))
                     .font_weight(FontWeight::BOLD)
                     .child(left_to_right(self.page.title.clone())),
             )
