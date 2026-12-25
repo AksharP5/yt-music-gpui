@@ -328,11 +328,25 @@ fn resolve_native_stream(lookup: &native::Lookup, key: StreamKey) -> Result<Reso
     ResolvedStream::select(key, selection)
 }
 
+/// When the lookup a worker is running began.
+#[derive(Clone, Default)]
+struct BusySince(Arc<Mutex<Option<Instant>>>);
+
+impl BusySince {
+    fn get(&self) -> Option<Instant> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, since: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = since;
+    }
+}
+
 struct NativeWorker {
     requests: Sender<(u64, StreamKey)>,
-    /// When the lookup this worker is running began. A request can wait behind a superseded
-    /// lookup, so its own timer says nothing about whether the network stalled.
-    busy_since: Arc<Mutex<Option<Instant>>>,
+    /// A request can wait behind superseded lookups, so its own timer says nothing about
+    /// whether the network stalled.
+    busy_since: BusySince,
     #[cfg(test)]
     thread: thread::JoinHandle<()>,
 }
@@ -342,6 +356,8 @@ pub(super) struct NativeResolver {
     wake: Arc<Waker>,
     play_worker: Option<NativeWorker>,
     prepare_worker: Option<NativeWorker>,
+    /// The worker left to finish a superseded lookup so that the next one could start at once.
+    superseded: BusySince,
     sender: Sender<(u64, Result<ResolvedStream>)>,
     receiver: Receiver<(u64, Result<ResolvedStream>)>,
     target: Option<PreparedTarget>,
@@ -358,6 +374,7 @@ impl NativeResolver {
             wake,
             play_worker: None,
             prepare_worker: None,
+            superseded: BusySince::default(),
             sender,
             receiver,
             target: None,
@@ -379,7 +396,7 @@ impl NativeResolver {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let latest = self.generation.clone();
-        let busy_since = Arc::new(Mutex::new(None));
+        let busy_since = BusySince::default();
         let busy = busy_since.clone();
         let name = if preparing {
             "stream-prepare"
@@ -396,9 +413,9 @@ impl NativeResolver {
                 if generation != latest.load(Ordering::Acquire) {
                     continue;
                 }
-                *busy.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+                busy.set(Some(Instant::now()));
                 let result = resolve_native_stream(&lookup, key);
-                *busy.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                busy.set(None);
                 if generation == latest.load(Ordering::Acquire)
                     && sender.send((generation, result)).is_ok()
                 {
@@ -439,6 +456,12 @@ impl NativeResolver {
         } else {
             &mut self.play_worker
         };
+        // One at a time, so skipping quickly through songs does not look all of them up.
+        if self.superseded.get().is_none()
+            && let Some(busy) = worker.take_if(|worker| worker.busy_since.get().is_some())
+        {
+            self.superseded = busy.busy_since;
+        }
         let sent = worker
             .as_ref()
             .is_some_and(|worker| worker.requests.send((generation, key.clone())).is_ok());
@@ -478,8 +501,7 @@ impl NativeResolver {
             if worker.as_ref().is_some_and(|worker| {
                 worker
                     .busy_since
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                    .get()
                     .is_some_and(|since| since.elapsed() >= native::BUDGET)
             }) {
                 self.lookup.stalled();
@@ -1912,7 +1934,7 @@ YtMusicAccountIE._real_extract = extract
     }
 
     #[test]
-    fn persistent_native_resolver_reuses_worker_across_sequential_and_cancelled_lookups() {
+    fn native_lookups_share_a_worker_and_never_wait_for_a_superseded_one() {
         use std::{
             io::{BufRead, BufReader, Read, Write},
             net::TcpListener,
@@ -1922,9 +1944,8 @@ YtMusicAccountIE._real_extract = extract
         let lookup =
             native::tests::lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
         let (in_flight_tx, in_flight_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
         let server = thread::spawn(move || {
-            let mut served = Vec::new();
+            let mut unanswered = None;
             for step in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -1954,15 +1975,13 @@ YtMusicAccountIE._real_extract = extract
                 let response = if line.starts_with("GET / ") {
                     native::tests::homepage()
                 } else {
-                    let id = video_id.clone().unwrap();
-                    served.push(id.clone());
                     if step == 2 {
-                        // Hold the cancelled lookup open until the caller cancels and queues the next one.
                         in_flight_tx.send(()).unwrap();
-                        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        unanswered = Some(stream);
+                        continue;
                     }
                     let mut player = native::tests::fixture();
-                    player["videoDetails"]["videoId"] = json!(id);
+                    player["videoDetails"]["videoId"] = json!(video_id.unwrap());
                     player.to_string()
                 };
                 write!(
@@ -1972,7 +1991,7 @@ YtMusicAccountIE._real_extract = extract
                 )
                 .unwrap();
             }
-            served
+            unanswered
         });
 
         let (commands, _received) = command_channel().unwrap();
@@ -1999,27 +2018,20 @@ YtMusicAccountIE._real_extract = extract
         );
         let worker_id = native.play_worker.as_ref().unwrap().thread.thread().id();
 
-        // Cancel an in-flight lookup, queue a superseded one, then submit the final target.
         native.start(resolver_target("track222222", 2)).unwrap();
         in_flight_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        native.cancel();
-        native.start(resolver_target("track333333", 3)).unwrap();
-        native.start(resolver_target("track444444", 4)).unwrap();
-        release_tx.send(()).unwrap();
-
-        let (target, stream) = wait_result(&mut native);
-        assert_eq!(target.track_id, 4);
-        assert!(stream.url.contains("itag=251"));
         assert_eq!(
             native.play_worker.as_ref().unwrap().thread.thread().id(),
             worker_id,
-            "sequential and cancelled lookups must reuse the same worker thread"
+            "sequential lookups must reuse the same worker thread"
         );
-        // The worker must have skipped track333333 completely because track444444 superseded it.
-        assert_eq!(
-            server.join().unwrap(),
-            vec!["track111111", "track222222", "track444444"]
-        );
+
+        // YouTube has not answered for the last song yet.
+        native.start(resolver_target("track333333", 3)).unwrap();
+        let (target, stream) = wait_result(&mut native);
+        assert_eq!(target.track_id, 3);
+        assert!(stream.url.contains("itag=251"));
+        drop(server.join().unwrap());
 
         // Dropping the request sender shuts the persistent worker thread down cleanly.
         native.cancel();
@@ -2049,7 +2061,7 @@ YtMusicAccountIE._real_extract = extract
             let (requests, _jobs) = mpsc::channel();
             native.play_worker = Some(NativeWorker {
                 requests,
-                busy_since: Arc::new(Mutex::new(busy)),
+                busy_since: BusySince(Arc::new(Mutex::new(busy))),
                 thread: thread::spawn(|| {}),
             });
             native.target = Some(resolver_target("abcdefghijk", 1));
@@ -2237,17 +2249,12 @@ YtMusicAccountIE._real_extract = extract
         let lookup = native::Lookup::new().unwrap();
         let mut native = NativeResolver::new(lookup, commands.wake);
 
-        // Simulate a running prepare_worker that has exceeded BUDGET, with no play_worker.
         let (requests, _jobs) = mpsc::channel();
-        let busy_since = Arc::new(Mutex::new(Some(
-            Instant::now()
-                .checked_sub(native::BUDGET + Duration::from_secs(1))
-                .unwrap_or_else(Instant::now),
-        )));
+        let busy_since = BusySince::default();
         let thread = thread::spawn(|| {});
         native.prepare_worker = Some(NativeWorker {
             requests,
-            busy_since,
+            busy_since: busy_since.clone(),
             thread,
         });
 
@@ -2255,6 +2262,8 @@ YtMusicAccountIE._real_extract = extract
         prep.preparing = true;
         native.start(prep).unwrap();
         assert!(native.dispatched_to_prepare);
+        // The worker has been on this lookup for longer than its budget.
+        busy_since.set(Instant::now().checked_sub(native::BUDGET + Duration::from_secs(1)));
 
         // Promote the same key to an interactive play; it still runs on prepare_worker.
         let play = resolver_target("stalled0002", 2);
