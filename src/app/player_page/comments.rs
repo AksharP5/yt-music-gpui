@@ -234,6 +234,11 @@ fn prune_focus<V>(focus: &mut HashMap<Control, V>, controls: &[(usize, Control)]
     });
 }
 
+fn comment_text_width(panel: Pixels, depth: usize) -> Pixels {
+    let avatar = if depth == 0 { 36. } else { 24. };
+    (panel - px(comment_indent(depth) + avatar + 16. + COMMENT_END)).max(px(1.))
+}
+
 fn comment_is_long_without_shaping(text: &str, available: f32) -> Option<bool> {
     let mut hard_lines = 1usize;
     let mut max_line_bytes = 0usize;
@@ -532,6 +537,11 @@ impl State {
                 )
             },
             |text, available| {
+                if reads_right_to_left(text) {
+                    let style = sized_style(14., window);
+                    let text = BrokenText::new(text.to_owned().into(), &style, available, window);
+                    return Some(text.rows() > 4);
+                }
                 let run = TextRun {
                     len: text.len(),
                     font: roboto(),
@@ -582,12 +592,7 @@ impl State {
                 entry.max_line_width = None;
             }
             let text = &entry.thread.comment.text;
-            let available = (width
-                - px(comment_indent(entry.depth)
-                    + if entry.depth == 0 { 36. } else { 24. }
-                    + 16.
-                    + COMMENT_END))
-            .max(px(1.));
+            let available = comment_text_width(width, entry.depth);
             let available_px = f32::from(available);
             let long = if let Some(quick) = comment_is_long_without_shaping(text, available_px) {
                 quick
@@ -2024,9 +2029,18 @@ impl Music {
                 CommentLink::Timestamp { video_id, .. } => Some(video_id.as_str()) == current,
             })
             .collect();
+        let comments = &self.player_page.comments;
+        let text = match comments.measured_width {
+            Some(panel) => {
+                let width = comment_text_width(panel, comments.entries[index].depth);
+                BrokenText::new(text.into(), &sized_style(14., window), width, window)
+            }
+            None => BrokenText::unbroken(text.into()),
+        };
         if links.is_empty() {
-            return text.into_any_element();
+            return text.text.into_any_element();
         }
+        let links = text.links(links);
         let highlights = links.iter().map(|(range, _)| {
             (
                 range.clone(),
@@ -2036,7 +2050,7 @@ impl Music {
                 },
             )
         });
-        let text = StyledText::new(text).with_highlights(highlights);
+        let text = StyledText::new(text.text).with_highlights(highlights);
         #[cfg(all(test, unix))]
         crate::app::native_tests::keyboard::observe_comment_text(text.layout(), cx);
         let music = cx.weak_entity();
@@ -2348,7 +2362,7 @@ impl Music {
             .gap(px(4.))
             .text_color(color)
             .font_weight(FontWeight::MEDIUM)
-            .child(comment.author.clone())
+            .child(left_to_right(comment.author.clone()))
             .children(badge.map(|badge| div().mt(px(3.)).child(icon(badge, 12., color.into()))));
         let Some(channel) = comment.channel.clone() else {
             return author;

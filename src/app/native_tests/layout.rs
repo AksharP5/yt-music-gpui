@@ -285,6 +285,12 @@ fn clamped_text_ends_after_whole_words() -> anyhow::Result<()> {
                 "Bing Crosby, Frank Sinatra, Gene Autr…",
             ),
             ("One\nTwo\nThree", "One\nTwo…"),
+            // Hebrew breaks into lines in reading order.
+            ("אחת שתיים שלוש", "אחת שתיים שלוש"),
+            (
+                "אחת שתיים שלוש ארבע חמש שש שבע שמונה תשע עשר",
+                "אחת שתיים שלוש\nארבע חמש שש שב…",
+            ),
         ] {
             let clamped = ui.update(|_, window, _| {
                 let style = gpui::TextStyle {
@@ -300,9 +306,30 @@ fn clamped_text_ends_after_whole_words() -> anyhow::Result<()> {
                     2,
                     window,
                 )
+                .text
             });
             assert_eq!(clamped, shown);
         }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn links_in_hebrew_text_stay_on_their_words() -> anyhow::Result<()> {
+    use crate::app::right_to_left::{BrokenText, sized_style};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|_, window, _| {
+            let text = "אחת שתיים 1:23 ארבע חמש https://example.com/a שמונה תשע";
+            let style = sized_style(14., window);
+            let broken = BrokenText::new(text.into(), &style, px(170.), window);
+            assert!(broken.rows() > 2);
+            for link in ["1:23", "https://example.com/a", "שמונה"] {
+                let start = text.find(link).unwrap();
+                let range = broken.range(start..start + link.len());
+                assert_eq!(broken.text.get(range), Some(link));
+            }
+        });
     })
 }
 

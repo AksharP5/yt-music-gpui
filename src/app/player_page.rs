@@ -1384,7 +1384,7 @@ impl Music {
                 div()
                     .min_h(px(20.))
                     .mb(px(top(index + 1) - top(index) - 20.))
-                    .child(line.to_owned())
+                    .child(wrapping_text(line.to_owned()))
             }))
             .when_some(source.cloned(), |body, source| {
                 body.child(div().my(px(16.)).text_color(rgb(0xaaaaaa)).child(source))
@@ -1533,7 +1533,7 @@ impl Music {
                                                 line.text_color(theme.text.opacity(0.85))
                                             }),
                                         })
-                                        .child(text)
+                                        .child(wrapping_text(text))
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.player_page.lyrics_follow.resume = None;
                                             view.play_from_timestamp(None, start, cx);
@@ -2214,19 +2214,15 @@ impl Music {
     ) -> AnyElement {
         let heading_size = related_heading_size(width);
         let open = self.player_page.related_about_open;
-        let clamped = clamp_biography(&about.description, side, window);
-        let expandable = clamped.is_some();
-        let (text, end) = match clamped {
-            Some((text, end)) if !open => (text, end),
-            _ => (about.description.clone().into(), about.description.len()),
-        };
-        let links: Vec<_> = about
-            .links
-            .iter()
-            .filter(|(range, _)| range.start < end)
-            .map(|(range, url)| (range.start..range.end.min(end), url.clone()))
-            .collect();
-        let text = StyledText::new(text).with_highlights(links.iter().map(|(range, _)| {
+        let description = SharedString::from(about.description.clone());
+        let (style, side) = (sized_style(14., window), px(side));
+        let mut text = clamp_lines(description.clone(), &style, side, px(0.), 4, window);
+        let expandable = text.cut;
+        if open {
+            text = BrokenText::new(description, &style, side, window);
+        }
+        let links = text.links(about.links.iter().cloned());
+        let text = StyledText::new(text.text).with_highlights(links.iter().map(|(range, _)| {
             let color = Some(rgb(0x3ea6ff).into());
             (
                 range.clone(),
@@ -2320,43 +2316,6 @@ impl Music {
             self.play_track(track.clone(), cx);
         }
     }
-}
-
-/// The start of a biography that wraps to more than four lines at `width`, cut to end the
-/// fourth with an ellipsis, and how many bytes of the biography it keeps.
-fn clamp_biography(text: &str, width: f32, window: &Window) -> Option<(SharedString, usize)> {
-    const LINES: usize = 4;
-    let shape = |text: SharedString, width| {
-        let run = window.text_style().to_run(text.len());
-        window
-            .text_system()
-            .shape_text(text, px(14.), &[run], width, None)
-            .unwrap_or_default()
-    };
-    let mut rows = Vec::new();
-    let mut line_start = 0;
-    for line in shape(SharedString::from(text.to_owned()), Some(px(width))) {
-        rows.push(line_start);
-        rows.extend(line.wrap_boundaries.iter().map(|wrap| {
-            line_start + line.unwrapped_layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index
-        }));
-        line_start += line.len() + 1;
-    }
-    let start = *rows.get(LINES - 1)?;
-    let last = text.get(start..*rows.get(LINES)?)?.trim_end();
-    let kept = last
-        .char_indices()
-        .map(|(index, ch)| index + ch.len_utf8())
-        .rev()
-        .find(|end| {
-            let row = format!("{}…", last.get(..*end).unwrap_or_default());
-            shape(row.into(), None)
-                .iter()
-                .all(|line| line.width() <= px(width))
-        })
-        .unwrap_or(0);
-    let end = start + kept;
-    Some((format!("{}…", text.get(..end)?).into(), end))
 }
 
 /// The web grows the Related tab's shelf titles to 24px from 1150px, well before

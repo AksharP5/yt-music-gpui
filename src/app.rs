@@ -58,6 +58,7 @@ mod playback;
 mod player_bar;
 mod player_page;
 mod queue_panel;
+mod right_to_left;
 mod scrolling;
 mod selection;
 mod sidebar;
@@ -91,6 +92,7 @@ use playback::queue::adopt_watch_queue;
 use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
+use right_to_left::*;
 use scrolling::{RowEstimate, ScrollAreas, Scrollbars, Scroller};
 use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide, ToastView};
 

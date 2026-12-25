@@ -1442,17 +1442,31 @@ impl Music {
             color: Some(white),
             ..Default::default()
         };
-        let styled = StyledText::new(text.to_owned())
+        // The web keeps 40 px beside the dialog and 24 px above and below it.
+        let viewport = window.viewport_size();
+        let width = (viewport.width - px(80.)).min(px(648.));
+        let width = match title {
+            Some(_) => width,
+            None => width.min(longest.ceil() + px(48.)),
+        };
+        let style = sized_style(14., window);
+        let broken = BrokenText::new(text.to_owned().into(), &style, width - px(47.), window);
+        let text = broken.text.clone();
+        let links: Vec<_> = links
+            .iter()
+            .map(|(range, url, focus)| (broken.range(range.clone()), url, focus))
+            .collect();
+        let styled = StyledText::new(text.clone())
             .with_highlights(links.iter().map(|(range, ..)| (range.clone(), highlight)));
         let layout = styled.layout().clone();
         let ranges = links.iter().map(|(range, ..)| range.clone()).collect();
-        let urls: Vec<_> = links.iter().map(|(_, url, _)| url.clone()).collect();
+        let urls: Vec<_> = links.iter().map(|(_, url, _)| (*url).clone()).collect();
         // Like the web's links, each is a Tab stop after the close button that Enter opens.
         let stops = links
             .iter()
             .enumerate()
             .map(|(index, (range, url, focus))| {
-                let url = url.clone();
+                let url = (*url).clone();
                 div()
                     .id(("description-link", index))
                     .track_focus(focus)
@@ -1462,12 +1476,12 @@ impl Music {
                     .size(px(0.))
                     .on_click(move |_, _, cx| cx.open_url(url.as_str()))
             });
-        let text = text.to_owned();
         let rings: Vec<_> = links
             .iter()
-            .map(|(range, _, focus)| (range.clone(), focus.clone()))
+            .map(|(range, _, focus)| (range.clone(), (*focus).clone()))
             .collect();
         let scroll = self.overlay_scroll.clone();
+        let shown = text.clone();
         let ring = canvas(
             |_, _, _| {},
             move |_, _, window, _| {
@@ -1475,7 +1489,7 @@ impl Music {
                 else {
                     return;
                 };
-                let fragments = link_fragments(&layout, &text, range.clone());
+                let fragments = link_fragments(&layout, &shown, range.clone());
                 // Keep the focused link in view when the text scrolls.
                 let view = scroll.bounds();
                 if let (Some(first), Some(last)) = (fragments.first(), fragments.last()) {
@@ -1516,13 +1530,6 @@ impl Music {
         )
         .absolute()
         .inset_0();
-        // The web keeps 40 px beside the dialog and 24 px above and below it.
-        let viewport = window.viewport_size();
-        let width = (viewport.width - px(80.)).min(px(648.));
-        let width = match title {
-            Some(_) => width,
-            None => width.min(longest.ceil() + px(48.)),
-        };
         let close = self.overlay_close_button("close-overlay", cx);
         let body = overlay_surface()
             .id("overlay-body")
@@ -1590,7 +1597,7 @@ impl Music {
                 .mb(px(18.))
                 .text_size(px(18.))
                 .font_weight(FontWeight::BOLD)
-                .child(track.title.clone()),
+                .child(wrapping_text(left_to_right(track.title.clone()))),
         );
         let Some(episode) = &track.details.episode else {
             return self.backdrop("Chapters", body.into_any_element(), cx);
@@ -1619,7 +1626,12 @@ impl Music {
                         .text_color(self.theme.muted)
                         .child(clock(seconds as f64)),
                 )
-                .child(div().flex_1().min_w_0().child(chapter.title.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(wrapping_text(chapter.title.clone())),
+                )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.close_overlay(window, cx);
                     view.play_from_timestamp(Some((*selected).clone()), seconds as f64, cx);
