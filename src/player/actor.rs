@@ -133,7 +133,14 @@ enum NextTrack {
         target: PreparedTarget,
         stream: ResolvedStream,
     },
+    /// The connection dropped during its lookup, which runs again at `retry`.
+    Unreachable {
+        target: PreparedTarget,
+        retry: Instant,
+    },
 }
+
+const PREPARE_RETRY: Duration = Duration::from_secs(10);
 
 impl NextTrack {
     fn resolving(&self) -> Option<&PreparedTarget> {
@@ -359,6 +366,7 @@ pub(super) fn run(
         actor.stop_after_failure()?;
         actor.append_prepared()?;
         actor.refresh_expired_preparation()?;
+        actor.retry_preparation();
         actor.enable_video(check_video_status);
         check_video_status = false;
         actor.deliver_account_notice();
@@ -374,6 +382,7 @@ pub(super) fn run(
             .into_iter()
             .chain(actor.expiry())
             .chain(actor.opens_at())
+            .chain(actor.preparation_retry())
             .chain(actor.stats.as_ref().map(|poll| poll.due))
             .min();
         if actor.connection.has_message() {
@@ -898,10 +907,53 @@ impl Actor<'_> {
         {
             match result {
                 Ok(stream) => self.next = NextTrack::Resolved { target, stream },
-                Err(_) => self.next = NextTrack::None,
+                Err(error) => self.preparation_failed(target, &error),
             }
         }
         Ok(())
+    }
+
+    /// The song in progress plays on, so only a dropped connection is worth another lookup.
+    fn preparation_failed(&mut self, target: PreparedTarget, error: &anyhow::Error) {
+        self.next = if error.is::<ConnectionFailed>() {
+            NextTrack::Unreachable {
+                target,
+                retry: Instant::now() + PREPARE_RETRY,
+            }
+        } else {
+            NextTrack::None
+        };
+    }
+
+    /// When an unreachable next song is looked up again. It can wait until a song plays, and
+    /// a lookup for a click comes first.
+    fn preparation_retry(&self) -> Option<Instant> {
+        let playing = self.state.loaded_track().is_some() && !self.state.paused;
+        match &self.next {
+            NextTrack::Unreachable { retry, .. }
+                if playing && self.pending_play.is_none() && self.looking_up.is_none() =>
+            {
+                Some(*retry)
+            }
+            _ => None,
+        }
+    }
+
+    fn retry_preparation(&mut self) {
+        if self
+            .preparation_retry()
+            .is_none_or(|retry| Instant::now() < retry)
+        {
+            return;
+        }
+        if let NextTrack::Unreachable { target, .. } =
+            std::mem::replace(&mut self.next, NextTrack::None)
+        {
+            let _ = self
+                .resolver
+                .start(target.clone(), self.credentials.as_ref());
+            self.next = NextTrack::Resolving(target);
+        }
     }
 
     /// Load the resolved click once YouTube serves its stream. Any other play,
@@ -1880,6 +1932,71 @@ pub(super) mod tests {
                 (2, vec![("Audio codec", "aac".to_owned())]),
             ]
         );
+    }
+
+    #[test]
+    fn a_next_song_that_could_not_be_reached_is_looked_up_again_while_music_plays() {
+        let (client, _mpv) = IpcStream::pair().unwrap();
+        let (commands, _received) = command_channel().unwrap();
+        let (events, _received) = async_channel::unbounded();
+        let (lookup, server) = native::tests::server(vec![
+            native::tests::homepage(),
+            native::tests::fixture().to_string(),
+        ]);
+        let resolver = StreamResolver::new(
+            Path::new("unused"),
+            None,
+            Some(NativeResolver::new(lookup, commands.wake.clone())),
+        );
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+        let next = PreparedTarget {
+            lane: ResolverLane::Fast,
+            key: StreamKey {
+                url: "https://music.youtube.com/watch?v=abcdefghijk".into(),
+                quality: AudioQuality::Normal,
+                video: None,
+            },
+            track_id: 2,
+            start: 0.,
+            preparing: true,
+        };
+
+        actor.state.current = Some(1);
+        actor.state.loaded = true;
+        actor.state.set_desired(Some(1));
+        actor.preparation_failed(next.clone(), &AgeRestricted.into());
+        assert!(actor.preparation_retry().is_none());
+
+        actor.preparation_failed(next, &ConnectionFailed.into());
+        actor.retry_preparation();
+        assert!(
+            actor.next.resolving().is_none(),
+            "an outage is not retried at once"
+        );
+        let NextTrack::Unreachable { retry, .. } = &mut actor.next else {
+            panic!("the unreachable song was given up");
+        };
+        *retry = Instant::now();
+        actor.state.paused = true;
+        assert!(actor.preparation_retry().is_none());
+        actor.retry_preparation();
+        assert!(actor.next.resolving().is_none(), "a paused song can wait");
+
+        actor.state.paused = false;
+        actor.retry_preparation();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while actor.next.resolved().is_none() {
+            actor.load_resolved().unwrap();
+            assert!(Instant::now() < deadline, "The next song did not resolve");
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.join().unwrap();
     }
 
     #[test]
