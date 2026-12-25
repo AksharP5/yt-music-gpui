@@ -1123,3 +1123,21 @@ fn music_videos_offer_no_song_credits() {
         Some("MPTCabcdefghijk")
     );
 }
+
+#[test]
+fn a_song_without_an_artist_does_not_show_its_length_as_one() {
+    let row = json!({"musicResponsiveListItemRenderer":{
+        "flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Untitled"}]}}}
+        ],
+        "fixedColumns":[
+            {"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"3:45"}]}}}
+        ],
+        "playlistItemData":{"videoId":"abcdefghijk"}
+    }});
+    let Some(Item::Track(track)) = parse_item(&row) else {
+        panic!("expected a song");
+    };
+    assert_eq!(track.artist, "YouTube Music");
+    assert_eq!(track.duration, Some(225));
+}
