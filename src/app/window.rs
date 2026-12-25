@@ -1168,7 +1168,8 @@ impl Music {
     }
 
     /// Messages that only said YouTube could not be reached are out of date once it can
-    /// be. A song the outage interrupted goes on; a stopped player stays stopped.
+    /// be. A song the outage interrupted, or one from the rest of a playlist that could
+    /// not load, goes on; a stopped player stays stopped.
     pub(super) fn reconnected(&mut self, cx: &mut Context<Self>) {
         self.resume_after_outage(cx);
         self.network = Network::BackOnline(Instant::now());

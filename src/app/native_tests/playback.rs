@@ -1416,6 +1416,21 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
             view.stalled(track_id, true, cx);
             assert_eq!(requests(), []);
 
+            // Seeking past the buffer while offline. mpv stops calling it buffering, and the
+            // song reopens where the listener seeked.
+            view.seek_current(300., cx);
+            view.stalled(track_id, false, cx);
+            view.player_event(
+                PlayerEvent::Buffering {
+                    track_id,
+                    buffering: false,
+                },
+                cx,
+            );
+            view.back_online(cx);
+            assert_eq!(requests(), [(300., false)]);
+            let track_id = play_to(view, cx, 310.);
+
             // Music never starts unexpectedly long after it stopped.
             view.stalled(track_id, false, cx);
             let hour_ago = std::time::Instant::now()
@@ -1426,7 +1441,7 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
                 since: hour_ago,
             });
             view.back_online(cx);
-            assert_eq!(requests(), [(121., true)]);
+            assert_eq!(requests(), [(310., true)]);
         });
     })
 }
@@ -2899,13 +2914,28 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
             .no_proxy()
             .build()
             .unwrap();
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", busy.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            for stream in busy.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1024]).unwrap();
+                stream
+                    .write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+            }
+        });
         let mut calls = 0;
         let (source, events) = crate::queue_source::Worker::with_page_loader(move || {
             calls += 1;
             if calls <= 4 {
                 let error = client
-                    .get("http://127.0.0.1:0")
+                    .get(&address)
                     .send()
+                    .and_then(reqwest::blocking::Response::error_for_status)
                     .unwrap_err()
                     .without_url();
                 return Err(error).context("The continuation request for the remaining playlist tracks failed before the next page arrived");
@@ -2955,7 +2985,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                 view.pending_advance,
                 Some(crate::app::PendingAdvance::Queue {
                     intent,
-                    failed: true
+                    failed_at: Some(_)
                 }) if !intent.playback.is_paused()
             ));
             assert!(view.queue_source.error().is_some());
@@ -2972,7 +3002,7 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
                 view.pending_advance,
                 Some(crate::app::PendingAdvance::Queue {
                     intent,
-                    failed: false
+                    failed_at: None
                 }) if !intent.playback.is_paused()
             ));
             assert!(
@@ -2991,6 +3021,93 @@ fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result
             assert!(view.pending_advance.is_none());
             assert!(view.error.is_none());
         });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic queue and local connection failures only"]
+fn the_rest_of_a_playlist_loads_once_the_connection_returns() -> Result<()> {
+    use crate::app::{PendingAdvance, window::Network};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        for (waited, plays) in [
+            (None, None),
+            (Some(0), Some(true)),
+            (Some(3600), Some(false)),
+        ] {
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap();
+            let offline = Arc::new(AtomicBool::new(true));
+            let connection = offline.clone();
+            let (source, events) = crate::queue_source::Worker::with_page_loader(move || {
+                if connection.load(Ordering::Relaxed) {
+                    let error = client.get("http://127.0.0.1:0").send().unwrap_err();
+                    return Err(error).context("The rest of the playlist could not load");
+                }
+                Ok(continuation_page(1..2, None))
+            });
+            ui.update(move |view, _, cx| {
+                super::isolate_playback(view);
+                view.account = None;
+                view.account_operation = None;
+                view.library.autoplay = false;
+                view.network = Network::Online;
+                view.error = None;
+                view.queue_source = source;
+                view.queue_source.replace_queue(
+                    &mut view.library.queue,
+                    &continuation_page(0..1, Some("tail")),
+                    0,
+                    PageRequest::Collection("VLqueue-outage".into()),
+                    None,
+                );
+                view.playback = Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+                match waited {
+                    None => view.prefetch_queue(cx),
+                    Some(_) => view.next(true, cx),
+                }
+            });
+            for _ in 0..2 {
+                let event = events.recv().await.unwrap();
+                ui.update(move |view, _, cx| view.queue_source_result(event, cx));
+            }
+            offline.store(false, Ordering::Relaxed);
+            ui.update(|view, _, cx| {
+                assert!(matches!(view.network, Network::Offline(_)));
+                assert_eq!(view.error, None, "The banner already says so");
+                if let Some(seconds) = waited {
+                    assert_eq!(view.playback, Playback::Stopped);
+                    let Some(PendingAdvance::Queue { failed_at, .. }) = &mut view.pending_advance
+                    else {
+                        panic!("The next song waits for the rest of the playlist")
+                    };
+                    *failed_at = failed_at.unwrap().checked_sub(Duration::from_secs(seconds));
+                }
+                view.back_online(cx);
+                assert_eq!(view.error, None);
+                if let Some(plays) = plays {
+                    assert_eq!(view.playback, Playback::loading(!plays));
+                }
+            });
+            let event = events.recv().await.unwrap();
+            ui.update(move |view, _, cx| {
+                view.queue_source_result(event, cx);
+                assert_eq!(view.library.queue.tracks.len(), 2);
+                assert_eq!(
+                    view.library.queue.index,
+                    Some(usize::from(waited.is_some()))
+                );
+            });
+        }
     })
 }
 
@@ -3578,7 +3695,7 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
             assert!(view.audio_output_reopen.is_none());
         });
 
-        // 4. PendingAdvance::Queue { failed: true } stops advertising CanPause: true over MPRIS.
+        // 4. PendingAdvance::Queue { failed_at: Some(_) } stops advertising CanPause: true over MPRIS.
         ui.update(move |view, _, cx| {
             view.library.autoplay = false;
             view.queue_source = source;
@@ -3597,7 +3714,10 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
             view.next(false, cx);
             assert!(matches!(
                 view.pending_advance,
-                Some(PendingAdvance::Queue { failed: false, .. })
+                Some(PendingAdvance::Queue {
+                    failed_at: None,
+                    ..
+                })
             ));
         });
         assert!(
@@ -3610,7 +3730,10 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
             assert_eq!(view.playback, Playback::Stopped);
             assert!(matches!(
                 view.pending_advance,
-                Some(PendingAdvance::Queue { failed: true, .. })
+                Some(PendingAdvance::Queue {
+                    failed_at: Some(_),
+                    ..
+                })
             ));
         });
         assert!(

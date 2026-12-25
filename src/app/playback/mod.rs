@@ -188,7 +188,10 @@ impl QueueAdvance {
 /// An advance waiting for more songs from either the queue source or autoplay.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app) enum PendingAdvance {
-    Queue { intent: QueueAdvance, failed: bool },
+    Queue {
+        intent: QueueAdvance,
+        failed_at: Option<Instant>,
+    },
     Autoplay(QueueAdvance),
 }
 
@@ -206,7 +209,13 @@ impl PendingAdvance {
     }
 
     pub(in crate::app) fn is_active(self) -> bool {
-        !matches!(self, Self::Queue { failed: true, .. })
+        !matches!(
+            self,
+            Self::Queue {
+                failed_at: Some(_),
+                ..
+            }
+        )
     }
 
     pub(in crate::app) fn is_autoplay(self) -> bool {
@@ -1196,7 +1205,7 @@ impl Music {
 
         if let Some(PendingAdvance::Queue {
             intent,
-            failed: true,
+            failed_at: Some(_),
         }) = &mut self.pending_advance
         {
             intent.playback = intent.playback.with_pause(false);
@@ -1438,6 +1447,9 @@ impl Music {
                         != (seconds > transport::PREVIOUS_RESTART_SECONDS);
                 changed = self.position.floor() != seconds.floor();
                 self.position = seconds;
+                if self.playback.is_advancing() {
+                    self.outage = None;
+                }
                 self.sample_listening();
                 if let Some(service) = &self.media_controls {
                     service.position_sample(track_id, seconds);
@@ -1514,7 +1526,9 @@ impl Music {
             } if Some(track_id) == self.active_id => {
                 self.playback = self.playback.with_buffering(buffering);
                 self.sample_listening();
-                self.outage = self.outage.filter(|_| buffering);
+                self.outage = self
+                    .outage
+                    .filter(|_| buffering || self.pending_seek.is_some());
             }
             PlayerEvent::Buffered { track_id, seconds } if Some(track_id) == self.active_id => {
                 // mpv buffers about two seconds of audio a second, playing or paused, so
