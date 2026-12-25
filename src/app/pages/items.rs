@@ -1025,7 +1025,7 @@ impl Music {
         let liked = self.is_liked(track);
         let like_track = track.clone();
         let assisted_like = track.clone();
-        let like = button(
+        let like = tinted_button(
             ("like", index),
             if liked { "thumb-up-filled" } else { "thumb-up" },
             if liked {
@@ -1033,6 +1033,7 @@ impl Music {
             } else {
                 "Like song"
             },
+            rgb(0xf1f1f1),
             self.theme,
         )
         .size(px(36.))
@@ -1065,7 +1066,7 @@ impl Music {
             }
         });
         let assisted_dislike = press_dislike.clone();
-        let dislike = button(
+        let dislike = tinted_button(
             ("dislike", index),
             if disliked {
                 "thumb-down-filled"
@@ -1077,6 +1078,7 @@ impl Music {
             } else {
                 "Dislike song"
             },
+            rgb(0xf1f1f1),
             self.theme,
         )
         .size(px(36.))

@@ -19,6 +19,7 @@ impl Music {
     ) -> AnyElement {
         let viewport = window.viewport_size();
         let muted = gpui::white().opacity(0.7);
+        let text_size = self.page_layout(window).text_size();
         let credits = match content {
             Some(Ok(SongText::Credits(credits))) => Some(credits),
             _ => None,
@@ -81,7 +82,9 @@ impl Music {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(1.5))
+                                .gap(px(2.))
+                                .text_size(px(text_size))
+                                .line_height(relative(1.2))
                                 .child(
                                     div()
                                         .truncate()
@@ -115,6 +118,7 @@ impl Music {
                         .child(
                             div()
                                 .mt(px(4.))
+                                .text_size(px(text_size))
                                 .line_height(px(20.))
                                 .text_color(muted)
                                 .child(section.names.clone()),
