@@ -1154,6 +1154,7 @@ mod focus_return {
         view.page.shelves = vec![Shelf {
             rows_per_column: None,
             strapline: String::new(),
+            link: None,
             title: String::new(),
             thumbnail: None,
             items: vec![Item::Track(track)],

@@ -1688,6 +1688,7 @@ impl Music {
             shelves: vec![Shelf {
                 rows_per_column: None,
                 strapline: String::new(),
+                link: None,
                 layout: ShelfLayout::Cards,
                 title: String::new(),
                 thumbnail: None,

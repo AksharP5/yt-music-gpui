@@ -181,7 +181,10 @@ fn mixed_listen_again_shelf_stays_square_and_parses_header_avatar_and_pins() {
         &json!({"contents":[{"musicCarouselShelfRenderer":{
             "header":{"musicCarouselShelfBasicHeaderRenderer":{
                 "strapline":{"simpleText":"BECAUSE YOU LISTENED TO"},
-                "title":{"simpleText":"Album"},
+                "title":{"runs":[{
+                    "text":"Album",
+                    "navigationEndpoint":{"browseEndpoint":{"browseId":"MPRElistened"}}
+                }]},
                 "thumbnail":{"musicThumbnailRenderer":{
                     "thumbnail":{"thumbnails":[{"url":"https://lh3.googleusercontent.com/album-cover=w120-h120","width":120,"height":120}]},
                     "thumbnailCrop":"MUSIC_THUMBNAIL_CROP_UNSPECIFIED"
@@ -196,6 +199,11 @@ fn mixed_listen_again_shelf_stays_square_and_parses_header_avatar_and_pins() {
         "Home",
     )
     .unwrap();
+    assert_eq!(
+        album_header.shelves[0].link,
+        Some(BrowseLink::new("MPRElistened", "Album")),
+        "the title opens the album it names"
+    );
     assert_eq!(
         album_header.shelves[0].thumbnail,
         Some(ShelfThumbnail {

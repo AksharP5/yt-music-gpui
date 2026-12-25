@@ -11,6 +11,7 @@ pub(super) fn cards(count: usize) -> Shelf {
     Shelf {
         rows_per_column: None,
         strapline: String::new(),
+        link: None,
         title: "Albums".into(),
         thumbnail: None,
         layout: ShelfLayout::Cards,

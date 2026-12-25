@@ -440,6 +440,7 @@ impl Music {
         }
         let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
+        let link = shelf.link.clone();
         let header_thumbnail = shelf.thumbnail.clone();
         let more = shelf.more.clone();
         let layout = shelf.layout;
@@ -709,8 +710,9 @@ impl Music {
             } else {
                 0.
             });
-        let header_avatar = header_thumbnail
-            .map(|thumbnail| self.shelf_avatar(&thumbnail, index, header_avatar_size));
+        let header_avatar = header_thumbnail.map(|thumbnail| {
+            self.shelf_avatar(&thumbnail, index, link.clone(), header_avatar_size, cx)
+        });
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
             let motion = arrow_scroll.clone();
@@ -764,46 +766,11 @@ impl Music {
                 }))
             })
         };
-        let title_link = match &more {
+        let title_link = link.or_else(|| match &more {
             Some(ShelfMore::Browse(link)) => Some(link.clone()),
             _ => None,
-        };
-        let heading_title = {
-            let text = div()
-                .max_w_full()
-                // The web wraps long titles to a second line, then clips them.
-                .line_clamp(2)
-                .text_size(px(heading_size))
-                .line_height(relative(1.2))
-                .font_weight(FontWeight::BOLD)
-                .child(left_to_right(title.clone()));
-            if let Some(link) = title_link {
-                div()
-                    .flex()
-                    .min_w_0()
-                    .child(
-                        text.id(("shelf-title", index))
-                            .role(Role::Link)
-                            .aria_label(title)
-                            .tab_index(0)
-                            .focus_visible(|style| style.underline())
-                            .cursor_pointer()
-                            .hover(|title| title.underline())
-                            .page_link(Route::Browse(link.clone()), cx)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                window.focus(&view.focus, cx);
-                                view.navigate(Route::Browse(link.clone()), cx);
-                            })),
-                    )
-                    .into_any_element()
-            } else {
-                text.id(("shelf-title", index))
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .aria_label(title)
-                    .into_any_element()
-            }
-        };
+        });
+        let heading_title = self.shelf_title(index, title, title_link, heading_size, cx);
         let element = div()
             .id(("shelf", index))
             .w_full()
@@ -943,11 +910,53 @@ impl Music {
 }
 
 impl Music {
+    pub(in crate::app) fn shelf_title(
+        &self,
+        index: usize,
+        title: String,
+        link: Option<BrowseLink>,
+        text_size: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let text = div()
+            .max_w_full()
+            // The web wraps long titles to a second line, then clips them.
+            .line_clamp(2)
+            .text_size(px(text_size))
+            .line_height(relative(1.2))
+            .font_weight(FontWeight::BOLD)
+            .child(left_to_right(title.clone()))
+            .id(("shelf-title", index))
+            .aria_label(title);
+        let Some(link) = link else {
+            return text.role(Role::Heading).aria_level(2).into_any_element();
+        };
+        let route = Route::Browse(link);
+        div()
+            .flex()
+            .min_w_0()
+            .child(
+                text.role(Role::Link)
+                    .tab_index(0)
+                    .focus_visible(|style| style.underline())
+                    .cursor_pointer()
+                    .hover(|title| title.underline())
+                    .page_link(Some(route.clone()), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.focus, cx);
+                        view.navigate(route.clone(), cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(in crate::app) fn shelf_avatar(
         &mut self,
         thumbnail: &ShelfThumbnail,
         index: usize,
+        link: Option<BrowseLink>,
         edge: f32,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let radius = if thumbnail.circle { edge / 2. } else { 4. };
         let image = self.artwork.get(&thumbnail.url, size(px(edge), px(edge)));
@@ -958,6 +967,16 @@ impl Music {
             .rounded(px(radius))
             .overflow_hidden()
             .bg(self.theme.raised)
+            .when_some(link, |avatar, link| {
+                let route = Route::Browse(link);
+                avatar
+                    .cursor_pointer()
+                    .page_link(Some(route.clone()), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.focus, cx);
+                        view.navigate(route.clone(), cx);
+                    }))
+            })
             .children(image.map(|image| {
                 img(image)
                     .size_full()

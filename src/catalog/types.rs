@@ -754,6 +754,8 @@ pub struct Shelf {
     /// The small caps line the web prints above some titles, such as "JUST UPDATED".
     pub strapline: String,
     pub title: String,
+    /// The page a title such as an artist's name opens.
+    pub link: Option<BrowseLink>,
     /// Optional profile avatar or cover beside a carousel shelf's heading (e.g. Listen again).
     pub thumbnail: Option<ShelfThumbnail>,
     pub items: Vec<Item>,

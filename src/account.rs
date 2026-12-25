@@ -1677,6 +1677,7 @@ mod tests {
             shelves: vec![crate::catalog::Shelf {
                 rows_per_column: None,
                 strapline: String::new(),
+                link: None,
                 layout: crate::catalog::ShelfLayout::Songs,
                 title: "Songs".into(),
                 thumbnail: None,
