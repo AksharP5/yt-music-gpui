@@ -645,13 +645,13 @@ impl Music {
                         .w(size.width)
                         .h(size.height)
                         .flex_shrink_0()
-                        .rounded(px(8.))
+                        .rounded(px(12.))
                         .object_fit(ObjectFit::Cover)
                         .into_any_element(),
                     None => div()
                         .w(size.width)
                         .h(size.height)
-                        .rounded(px(8.))
+                        .rounded(px(12.))
                         .bg(self.theme.raised)
                         .into_any_element(),
                 });
@@ -1136,12 +1136,7 @@ impl Music {
         let art = div()
             .w(px(48.))
             .h(px(27.))
-            .rounded(px(4.))
-            .overflow_hidden()
-            .bg(self.theme.raised)
-            .when_some(image, |frame, image| {
-                frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
-            })
+            .picture(image, 4., self.theme.raised)
             .when(text_size >= 16., |frame| frame.mt(px(1.)));
         // The web darkens the whole 48px square around the 16:9 thumbnail on hover.
         let play = div()
@@ -1157,7 +1152,7 @@ impl Music {
             .items_center()
             .cursor_pointer()
             .child(art)
-            .child(self.play_scrim(group, 2., 24.))
+            .child(self.play_scrim(group, 24.))
             .play_press(Some(track), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
@@ -1184,15 +1179,12 @@ impl Music {
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.navigate(Route::Browse(link.clone()), cx);
             }));
-        let byline = [
-            track.details.byline.as_deref(),
-            Some(episode.duration_text.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" • ");
+        let released = track.details.byline.clone().unwrap_or_default();
+        let duration = if released.is_empty() || episode.duration_text.is_empty() {
+            episode.duration_text.clone()
+        } else {
+            format!(" • {}", episode.duration_text)
+        };
         div()
             .w_full()
             .px(px(inset))
@@ -1238,15 +1230,19 @@ impl Music {
                                 .child(ClampedText::hanging(&description, 2)),
                         )
                     })
-                    .when(!byline.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .text_size(px(14.))
-                                .line_height(px(19.))
-                                .text_color(self.theme.muted)
-                                .child(left_to_right(byline)),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(px(14.))
+                            .line_height(px(19.))
+                            .text_color(self.theme.muted)
+                            .child(
+                                div()
+                                    .text_color(rgb(0xaaaaaa))
+                                    .child(left_to_right(released)),
+                            )
+                            .child(left_to_right(duration)),
+                    )
                     // Like the web, the menu floats over the title's end rather
                     // than taking width from it.
                     .child(

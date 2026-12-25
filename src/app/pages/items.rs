@@ -6,7 +6,9 @@ use crate::catalog::{ChartMovement, ChartRank, CreditRun};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Web row thumbnails dim to this on hover behind the play glyph.
-const THUMBNAIL_SCRIM: u32 = 0x000000cc;
+pub(in crate::app) const THUMBNAIL_SCRIM: u32 = 0x000000cc;
+/// The web rounds the shade over a picture less than the picture itself.
+pub(in crate::app) const THUMBNAIL_SCRIM_RADIUS: f32 = 2.;
 
 impl Item {
     pub(in crate::app) fn track(&self) -> Option<&Track> {
@@ -478,11 +480,7 @@ impl Music {
     ) -> AnyElement {
         let height = if wide { edge * 9. / 16. } else { edge };
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(height))));
-        let radius = match shape {
-            ArtworkShape::Square => 4.,
-            ArtworkShape::Circle => edge / 2.,
-            ArtworkShape::Rounded(radius) => radius,
-        };
+        let radius = shape.radius(edge);
         let frame = div()
             .size(px(edge))
             .flex_shrink_0()
@@ -512,19 +510,19 @@ impl Music {
         frame
             .child(art)
             .children(group.map(|group| {
-                self.play_scrim(group, radius, 24.)
+                self.play_scrim(group, 24.)
                     .when(focused, |scrim| scrim.visible())
             }))
             .into_any_element()
     }
 
-    pub(super) fn play_scrim(&self, group: &'static str, radius: f32, glyph: f32) -> Div {
+    pub(super) fn play_scrim(&self, group: &'static str, glyph: f32) -> Div {
         div()
             .invisible()
             .group_hover(group, |style| style.visible())
             .absolute()
             .inset_0()
-            .rounded(px(radius))
+            .rounded(px(THUMBNAIL_SCRIM_RADIUS))
             .bg(rgba(THUMBNAIL_SCRIM))
             .flex()
             .items_center()
@@ -922,7 +920,10 @@ impl Music {
             .flex()
             .items_center()
             .justify_center()
-            .when(scrim, |d| d.rounded(px(4.)).bg(rgba(THUMBNAIL_SCRIM)));
+            .when(scrim, |d| {
+                d.rounded(px(THUMBNAIL_SCRIM_RADIUS))
+                    .bg(rgba(THUMBNAIL_SCRIM))
+            });
         let overlay = if playing {
             overlay
                 .child(glyph("volume").group_hover("current-song", |d| d.invisible()))
@@ -1478,29 +1479,18 @@ impl Music {
                 None => view.open_item_menu(id, window, cx),
             }
         };
+        let radius = if artist { width / 2. } else { 8. };
         let mut art = div()
             .relative()
             .w(px(width))
             .h(px(height))
-            .rounded(px(8.))
-            .when(artist, |d| d.rounded_full())
-            .overflow_hidden()
-            .bg(self.theme.raised);
-        // GPUI clips children to rectangles, so the image carries its own corners.
-        let radius = if artist { width / 2. } else { 8. };
-        art = if let Some(image) = image {
-            art.child(
-                img(image)
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(ObjectFit::Cover),
-            )
-        } else {
-            art.flex()
-                .items_center()
-                .justify_center()
-                .child(icon("music", 32., self.theme.muted))
-        };
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(image.is_none(), |art| {
+                art.child(icon("music", 32., self.theme.muted))
+            })
+            .picture(image, radius, self.theme.raised);
         // One hover layer holds the web's top scrim and play button.
         let mut hover = div()
             .when(!keyboard_focus, |layer| {

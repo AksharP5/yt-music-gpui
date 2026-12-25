@@ -2100,15 +2100,7 @@ impl Music {
                         .child(
                             div()
                                 .size(px(PICKER_RECENT_COVER))
-                                .rounded(px(4.))
-                                .overflow_hidden()
-                                .bg(theme.raised)
-                                .children(cover.map(|image| {
-                                    img(image)
-                                        .size_full()
-                                        .rounded(px(4.))
-                                        .object_fit(ObjectFit::Cover)
-                                })),
+                                .picture(cover, 4., theme.raised),
                         )
                         .child(
                             div()
@@ -2241,14 +2233,7 @@ impl Music {
                                                 .size(px(PICKER_COVER))
                                                 .mr(px(16.))
                                                 .flex_shrink_0()
-                                                .rounded(px(2.))
-                                                .overflow_hidden()
-                                                .bg(view.theme.raised)
-                                                .children(cover.map(|image| {
-                                                    img(image)
-                                                        .size_full()
-                                                        .object_fit(ObjectFit::Cover)
-                                                })),
+                                                .picture(cover, 2., view.theme.raised),
                                         )
                                         .child(
                                             div()

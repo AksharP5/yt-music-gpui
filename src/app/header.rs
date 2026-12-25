@@ -98,22 +98,12 @@ impl Music {
         div()
             .size(px(edge))
             .flex_shrink_0()
-            .rounded_full()
-            .overflow_hidden()
-            .bg(rgb(0x3f3f3f))
             .flex()
             .items_center()
             .justify_center()
             .text_size(px(edge * 0.5))
-            .when_some(image.clone(), |avatar, image| {
-                avatar.child(
-                    img(image)
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                        .rounded_full(),
-                )
-            })
             .when(image.is_none(), |avatar| avatar.child(initial))
+            .picture(image, edge / 2., rgb(0x3f3f3f).into())
             .into_any_element()
     }
 
