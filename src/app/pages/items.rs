@@ -369,7 +369,7 @@ fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Th
 /// A card's title, wrapped onto at most two lines.
 pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> Div {
     div()
-        .w_full()
+        .max_w_full()
         .text_size(px(text_size))
         .line_height(relative(1.2))
         .font_weight(FontWeight::MEDIUM)
@@ -379,6 +379,16 @@ pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> D
         .overflow_hidden()
         .when(artist, |title| title.text_center())
         .child(left_to_right(title.to_owned()))
+}
+
+/// The line under a card's picture that holds its title link.
+pub(in crate::app) fn card_title_line(title: impl IntoElement, artist: bool) -> Div {
+    div()
+        .mt(px(16.))
+        .w_full()
+        .flex()
+        .when(artist, |line| line.justify_center())
+        .child(title)
 }
 
 impl Music {
@@ -1509,46 +1519,48 @@ impl Music {
                 cx,
             ));
         }
-        let open =
-            move |view: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
-                window.focus(&view.focus, cx);
-                if let Some(collection) = &collection {
-                    view.navigate(
-                        Route::Browse(BrowseLink::new(
-                            collection.id.clone(),
-                            collection.title.clone(),
-                        )),
-                        cx,
-                    );
-                } else {
-                    view.play_item(id, cx);
-                }
-            };
-        let heading = card_title(&title, text_size, artist).mt(px(16.));
-        let heading = if controls.is_some() {
-            let open = open.clone();
-            heading
-                .id(("card-title", id))
-                .role(Role::Link)
-                .aria_label(title)
-                .tab_index(0)
-                .focus_visible(|style| {
-                    style.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
-                            .spread_radius(px(1.))
-                            .inset(),
-                    ])
-                })
-                .on_click(cx.listener(move |view, event, window, cx| {
-                    cx.stop_propagation();
-                    open(view, event, window, cx);
-                }))
-                .into_any_element()
-        } else {
-            heading
-                .play_press(self.row_item(id).and_then(Item::track), cx)
-                .into_any_element()
+        let open = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            window.focus(&view.focus, cx);
+            if let Some(collection) = &collection {
+                view.navigate(
+                    Route::Browse(BrowseLink::new(
+                        collection.id.clone(),
+                        collection.title.clone(),
+                    )),
+                    cx,
+                );
+            } else {
+                view.play_item(id, cx);
+            }
         };
+        // As on the web, a card opens from its picture or its title, which reaches only as far
+        // as its text. The rest of the card does nothing.
+        let press = |target: Stateful<Div>| {
+            let open = open.clone();
+            target
+                .cursor_pointer()
+                .page_link(link_route.clone(), cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    open(view, window, cx);
+                }))
+        };
+        let heading = press(card_title(&title, text_size, artist).id(("card-title", id)))
+            .play_press(self.row_item(id).and_then(Item::track), cx)
+            .hover(|title| title.underline())
+            .when(controls.is_some(), |heading| {
+                heading
+                    .role(Role::Link)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .focus_visible(|style| {
+                        style.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), rgb(0x3ea6ff).into())
+                                .spread_radius(px(1.))
+                                .inset(),
+                        ])
+                    })
+            });
         div()
             .id(("card", id))
             // A playable collection's card leaves its play button and title link to speak.
@@ -1557,36 +1569,38 @@ impl Music {
             })
             .track_focus(&focus)
             .keyboard_focus_style(self.theme, |style| style)
-            .group("music-card")
             .w(px(width))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .cursor_pointer()
             .when(artist, |card| card.items_center())
-            .child(art.when(!artist, |art| {
-                art.child(
-                    div()
-                        .absolute()
-                        .right(px(4.))
-                        .top(px(8.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            self.menu_button(("card-menu", id), cx, open_menu.clone())
-                                .when_some(controls.as_ref(), |button, (_, menu)| {
-                                    button.track_focus(menu)
-                                })
-                                .size(px(36.))
-                                .opacity(0.)
-                                .group_hover("music-card", |style| style.opacity(1.))
-                                .when(keyboard_focus && !play_focused, |menu| menu.opacity(1.))
-                                .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
-                                    style.opacity(1.)
-                                }),
-                        ),
-                )
-            }))
-            .child(heading)
+            .child(
+                press(art.id(("card-art", id)).group("music-card")).when(!artist, |art| {
+                    art.child(
+                        div()
+                            .absolute()
+                            .right(px(4.))
+                            .top(px(8.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                self.menu_button(("card-menu", id), cx, open_menu.clone())
+                                    .when_some(controls.as_ref(), |button, (_, menu)| {
+                                        button.track_focus(menu)
+                                    })
+                                    .size(px(36.))
+                                    .opacity(0.)
+                                    .group_hover("music-card", |style| style.opacity(1.))
+                                    .when(keyboard_focus && !play_focused, |menu| menu.opacity(1.))
+                                    .menu_focus_style(
+                                        self.theme,
+                                        self.quiet_menu_button,
+                                        |style| style.opacity(1.),
+                                    ),
+                            ),
+                    )
+                }),
+            )
+            .child(card_title_line(heading, artist))
             .child(subtitle)
             .on_mouse_down(
                 MouseButton::Right,
@@ -1595,8 +1609,11 @@ impl Music {
                     open_menu(view, window, cx);
                 }),
             )
-            .page_link(link_route, cx)
-            .on_click(cx.listener(open))
+            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+                if click.is_keyboard() {
+                    open(view, window, cx);
+                }
+            }))
             .into_any_element()
     }
 

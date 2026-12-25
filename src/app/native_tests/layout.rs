@@ -1993,7 +1993,8 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
                 cx.notify();
             });
             ui.frame().await;
-            let (center, corner) = ui.update(|view, win, _| {
+            let (center, corner, below, title) = ui.update(|view, win, _| {
+                view.library.queue = Default::default();
                 let shelf = view.shelf_scroll[&0].bounds_for_item(0).unwrap();
                 let layout = view.page_layout(win);
                 let edge = layout.card_width();
@@ -2001,7 +2002,16 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
                 (
                     point(left + px(edge / 2.), shelf.top() + px(edge / 2.)),
                     point(left + px(edge - 32.), shelf.top() + px(edge - 32.)),
+                    point(left + px(edge - 4.), shelf.top() + px(edge + 24.)),
+                    point(left + px(4.), shelf.top() + px(edge + 24.)),
                 )
+            });
+            ui.click(below, MouseButton::Left);
+            ui.update(|view, _, _| {
+                assert!(
+                    view.library.queue.current().is_none(),
+                    "card {i} must ignore a click past its title's text"
+                );
             });
             assert!(
                 glyph_after_move(&mut ui, center, corner, 150).await,
@@ -2011,7 +2021,7 @@ fn card_and_transport_play_controls_remain_visible_on_hover() -> anyhow::Result<
                 !glyph_after_move(&mut ui, corner, corner, 150).await,
                 "card {i} must not add a second Play control on hover"
             );
-            ui.click(center, MouseButton::Left);
+            ui.click(if i == 0 { title } else { center }, MouseButton::Left);
             ui.update(|view, _, _| {
                 let track = view.library.queue.current().unwrap();
                 assert_eq!(

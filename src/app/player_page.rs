@@ -2146,22 +2146,38 @@ impl Music {
                 .keyboard_focus_style(self.theme, |style| style.opacity(1.)),
             );
         }
+        // As on the web, only the picture and the title's own text open the card.
+        let press = |part: Stateful<Div>| {
+            let target = item.clone();
+            part.cursor_pointer()
+                .page_link(Route::of_item(item), cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&view.focus, cx);
+                    view.open_related(&target, cx)
+                }))
+        };
+        let title = press(
+            pages::items::card_title(item.title(), text_size, artist)
+                .id(("related-card-title", card_id)),
+        )
+        .hover(|title| title.underline());
         let target = item.clone();
         let menu_target = item.clone();
         div()
             .id(("related-card", card_id))
             .role(item.role())
             .aria_label(item.spoken_name())
-            .group("related-card")
             .track_focus(focus)
             .keyboard_control(self.theme)
             .w(px(width))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .cursor_pointer()
-            .child(art)
-            .child(pages::items::card_title(item.title(), text_size, artist).mt(px(16.)))
+            .child(press(
+                art.id(("related-card-art", card_id)).group("related-card"),
+            ))
+            .child(pages::items::card_title_line(title, artist))
             .child(self.card_subtitle(item, width, text_size, 2, cx))
             .on_mouse_down(
                 MouseButton::Right,
@@ -2170,10 +2186,11 @@ impl Music {
                     view.open_related_menu(&menu_target, window, cx);
                 }),
             )
-            .page_link(Route::of_item(&target), cx)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
-                view.open_related(&target, cx)
+            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+                if click.is_keyboard() {
+                    window.focus(&view.focus, cx);
+                    view.open_related(&target, cx)
+                }
             }))
             .into_any_element()
     }
