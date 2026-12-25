@@ -861,12 +861,14 @@ impl Music {
         let active = current.is_some();
         let playing = current == Some(true);
         let phone = self.mobile_layout;
-        let (edge, shape) = if phone {
-            (48., ArtworkShape::Rounded(2.))
-        } else {
-            (32., ArtworkShape::Square)
-        };
-        let art = self.art(track.thumbnail.as_deref(), edge, shape);
+        let art = self.row_thumbnail(
+            track.thumbnail.as_deref(),
+            if phone { 48. } else { 32. },
+            ArtworkShape::Rounded(2.),
+            track.details.wide_thumbnail,
+            None,
+            false,
+        );
         let overlay = |name: &'static str| {
             div()
                 .absolute()
@@ -874,7 +876,8 @@ impl Music {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::black().opacity(0.8))
+                .rounded(px(pages::items::THUMBNAIL_SCRIM_RADIUS))
+                .bg(rgba(pages::items::THUMBNAIL_SCRIM))
                 .child(icon(name, 24., gpui::white()))
         };
         let theme = self.theme;
@@ -947,7 +950,6 @@ impl Music {
                 div()
                     .group("up-next-art")
                     .relative()
-                    .size(px(edge))
                     .flex_shrink_0()
                     .child(art)
                     .when(active, |thumb| {

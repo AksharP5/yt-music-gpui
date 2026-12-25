@@ -739,11 +739,14 @@ impl SearchBox {
                 let playable = !round && !matches!(item.as_ref(), Item::Navigation(_));
                 let edge = 32.;
                 // A video's 16:9 still sits inside the square, as on the web.
-                let height = match item.as_ref() {
-                    Item::Track(track) if track.details.wide_thumbnail => edge * 9. / 16.,
-                    _ => edge,
+                let wide =
+                    matches!(item.as_ref(), Item::Track(track) if track.details.wide_thumbnail);
+                let height = if wide { edge * 9. / 16. } else { edge };
+                let radius = match (round, wide) {
+                    (true, _) => edge / 2.,
+                    (false, true) => 0.,
+                    (false, false) => 4.,
                 };
-                let radius = if round { edge / 2. } else { 2. };
                 let image = match (item.thumbnail().map(str::to_owned), &self.artwork) {
                     (Some(url), Some(lookup)) => lookup(&url, size(px(edge), px(height)), cx),
                     _ => None,
@@ -773,7 +776,7 @@ impl SearchBox {
                             div()
                                 .absolute()
                                 .inset_0()
-                                .rounded(px(radius))
+                                .rounded(px(2.))
                                 .bg(rgba(0x000000cc))
                                 .flex()
                                 .items_center()

@@ -716,6 +716,38 @@ pub(in crate::app) enum ArtworkShape {
     Rounded(f32),
 }
 
+pub(in crate::app) trait PictureFrame {
+    /// Fills this frame with a picture, or with `placeholder` until the picture arrives.
+    /// The color under a picture would show as a thin line around it.
+    fn picture(self, image: Option<Arc<RenderImage>>, radius: f32, placeholder: Hsla) -> Self;
+}
+
+impl<E: Styled + ParentElement> PictureFrame for E {
+    fn picture(self, image: Option<Arc<RenderImage>>, radius: f32, placeholder: Hsla) -> Self {
+        let frame = self.rounded(px(radius)).overflow_hidden();
+        match image {
+            // GPUI clips children to rectangles, so the picture carries its own corners.
+            Some(image) => frame.child(
+                img(image)
+                    .size_full()
+                    .rounded(px(radius))
+                    .object_fit(ObjectFit::Cover),
+            ),
+            None => frame.bg(placeholder),
+        }
+    }
+}
+
+impl ArtworkShape {
+    pub(in crate::app) fn radius(self, edge: f32) -> f32 {
+        match self {
+            Self::Square => 4.,
+            Self::Circle => edge / 2.,
+            Self::Rounded(radius) => radius,
+        }
+    }
+}
+
 impl Music {
     pub(in crate::app) fn art(
         &mut self,
@@ -723,31 +755,19 @@ impl Music {
         edge: f32,
         shape: ArtworkShape,
     ) -> AnyElement {
-        let radius = match shape {
-            ArtworkShape::Square => 5.,
-            ArtworkShape::Circle => edge / 2.,
-            ArtworkShape::Rounded(radius) => radius,
-        };
+        let radius = shape.radius(edge);
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(edge))));
-        let mut element = div()
+        div()
             .size(px(edge))
             .flex_shrink_0()
-            .rounded(px(radius))
-            .overflow_hidden()
-            .bg(self.theme.raised);
-        element = if let Some(image) = image {
-            element.child(
-                img(image)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .rounded(px(radius)),
-            )
-        } else {
-            element.flex().items_center().justify_center().child(
-                icon("music", edge.min(32.) * 0.6, self.theme.muted).text_color(self.theme.muted),
-            )
-        };
-        element.into_any_element()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(image.is_none(), |frame| {
+                frame.child(icon("music", edge.min(32.) * 0.6, self.theme.muted))
+            })
+            .picture(image, radius, self.theme.raised)
+            .into_any_element()
     }
 }
 

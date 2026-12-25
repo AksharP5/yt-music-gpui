@@ -975,9 +975,7 @@ impl Music {
             .id(("shelf-header-avatar", index))
             .size(px(edge))
             .flex_shrink_0()
-            .rounded(px(radius))
-            .overflow_hidden()
-            .bg(self.theme.raised)
+            .picture(image, radius, self.theme.raised)
             .when_some(link, |avatar, link| {
                 let route = Route::Browse(link);
                 avatar
@@ -988,12 +986,6 @@ impl Music {
                         view.navigate(route.clone(), cx);
                     }))
             })
-            .children(image.map(|image| {
-                img(image)
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(ObjectFit::Cover)
-            }))
     }
 
     fn shelf_card_height(&mut self, index: usize, size: ShelfSize, window: &Window) -> f32 {
@@ -1328,18 +1320,8 @@ impl Music {
             .w(frame.width)
             .h(frame.height)
             .flex_shrink_0()
-            .rounded(px(4.))
-            .overflow_hidden()
-            .bg(self.theme.raised)
-            .when_some(image, |frame, image| {
-                frame.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(4.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .child(self.play_scrim("episode-row", 4., 24.))
+            .picture(image, 4., self.theme.raised)
+            .child(self.play_scrim("episode-row", 24.))
             .play_press(Some(&track), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);

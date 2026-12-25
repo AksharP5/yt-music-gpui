@@ -925,21 +925,13 @@ impl Music {
             .max_h(px(edge))
             .aspect_ratio(1.)
             .flex_shrink_0()
-            .rounded(px(4.))
-            .overflow_hidden()
-            .bg(self.theme.raised)
             .flex()
             .items_center()
             .justify_center()
-            .map(|art| match image {
-                Some(image) => art.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(4.))
-                        .object_fit(ObjectFit::Cover),
-                ),
-                None => art.child(icon("music", 64., self.theme.muted)),
+            .when(image.is_none(), |art| {
+                art.child(icon("music", 64., self.theme.muted))
             })
+            .picture(image, 4., self.theme.raised)
             .children(self.stats_picture())
             .into_any_element()
     }
@@ -2035,21 +2027,13 @@ impl Music {
         let frame = div()
             .size(px(width))
             .flex_shrink_0()
-            .rounded(px(radius))
-            .overflow_hidden()
-            .bg(self.theme.raised)
             .flex()
             .items_center()
             .justify_center()
-            .map(|frame| match image {
-                Some(image) => frame.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(radius))
-                        .object_fit(ObjectFit::Cover),
-                ),
-                None => frame.child(icon("music", 32., self.theme.muted)),
-            });
+            .when(image.is_none(), |frame| {
+                frame.child(icon("music", 32., self.theme.muted))
+            })
+            .picture(image, radius, self.theme.raised);
         let mut art = div().relative().size(px(width)).child(frame);
         let mut hover = div()
             .invisible()

@@ -923,22 +923,11 @@ impl Music {
             .flex()
             .items_center()
             .gap(px(24.))
-            .child(
-                div()
-                    .size(px(photo))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(self.theme.raised)
-                    .when_some(image, |frame, image| {
-                        frame.child(
-                            img(image)
-                                .size_full()
-                                .rounded_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    }),
-            )
+            .child(div().size(px(photo)).flex_shrink_0().picture(
+                image,
+                photo / 2.,
+                self.theme.raised,
+            ))
             .child(details)
             .into_any_element()
     }

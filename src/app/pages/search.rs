@@ -97,7 +97,7 @@ impl Music {
             let wide = item
                 .track()
                 .is_some_and(|track| track.details.wide_thumbnail);
-            let shape = ArtworkShape::Rounded(0.);
+            let shape = ArtworkShape::Rounded(2.);
             self.row_thumbnail(item.thumbnail(), art_size, shape, wide, None, false)
         };
         let art = div()
@@ -107,7 +107,7 @@ impl Music {
             .child(art)
             .when(item.track().is_some() || play.is_some(), |art| {
                 art.child(
-                    self.play_scrim("featured-art", 0., 32.)
+                    self.play_scrim("featured-art", 32.)
                         .when(*title_hovered.read(cx), |scrim| scrim.visible()),
                 )
             });

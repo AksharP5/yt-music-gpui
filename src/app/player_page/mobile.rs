@@ -214,21 +214,13 @@ impl Music {
         let image = self.player_cover(edge);
         div()
             .size_full()
-            .rounded(px(4.))
-            .overflow_hidden()
-            .bg(self.theme.raised)
             .flex()
             .items_center()
             .justify_center()
-            .map(|art| match image {
-                Some(image) => art.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(4.))
-                        .object_fit(ObjectFit::Cover),
-                ),
-                None => art.child(icon("music", (edge / 4.).min(64.), self.theme.muted)),
+            .when(image.is_none(), |art| {
+                art.child(icon("music", (edge / 4.).min(64.), self.theme.muted))
             })
+            .picture(image, 4., self.theme.raised)
             .children(self.stats_picture())
             .into_any_element()
     }
