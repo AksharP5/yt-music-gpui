@@ -52,6 +52,7 @@ const MAX_FUTURE_SKEW_SECS: u64 = 5 * 60;
 const SCOPE_MARKER: &str = "scope";
 
 static WIPE_COUNTER: AtomicU64 = AtomicU64::new(0);
+const WIPED_PREFIX: &str = ".pages-wipe-";
 
 /// Account scope for disk cache isolation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1361,6 +1362,16 @@ fn run_writer(shared: &SharedCache) {
         }
     }
 
+    // A wipe that an earlier run didn't finish leaves its pages behind.
+    for trash in shared
+        .directory
+        .parent()
+        .into_iter()
+        .flat_map(wiped_directories)
+    {
+        let _ = fs::remove_dir_all(trash);
+    }
+
     loop {
         let task = {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1804,6 +1815,22 @@ fn remove_regular_file(path: &Path) {
     }
 }
 
+fn wiped_directories(parent: &Path) -> Vec<PathBuf> {
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(WIPED_PREFIX)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
 fn detach_directory_for_wipe(directory: &Path) -> Option<PathBuf> {
     let Ok(metadata) = fs::symlink_metadata(directory) else {
         return None;
@@ -1818,7 +1845,7 @@ fn detach_directory_for_wipe(directory: &Path) -> Option<PathBuf> {
     }
     if let Some(parent) = directory.parent() {
         let seq = WIPE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let trash = parent.join(format!(".pages-wipe-{}-{seq}", std::process::id()));
+        let trash = parent.join(format!("{WIPED_PREFIX}{}-{seq}", std::process::id()));
         if fs::rename(directory, &trash).is_ok() {
             return Some(trash);
         }
@@ -2575,6 +2602,21 @@ mod tests {
             remaining.is_empty(),
             "expected no leftover wipe trash directories, found {remaining:?}"
         );
+    }
+
+    #[test]
+    fn pages_left_by_an_unfinished_wipe_are_removed_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let left_behind = dir.path().join(".pages-wipe-1-0");
+        fs::create_dir(&left_behind).unwrap();
+        fs::write(left_behind.join("home.json"), "{}").unwrap();
+        let artwork = dir.path().join("artwork");
+        fs::create_dir(&artwork).unwrap();
+
+        PageCache::open_in(dir.path().join("pages")).flush();
+
+        assert!(!left_behind.exists());
+        assert!(artwork.exists());
     }
 
     fn playlist_page(title: &str) -> Page {
