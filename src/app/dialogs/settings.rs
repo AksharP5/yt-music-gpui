@@ -208,6 +208,7 @@ impl Music {
 
     fn choose_setting(&mut self, choice: SettingChoice, cx: &mut Context<Self>) {
         match choice {
+            SettingChoice::Location(location) if location == self.library.location => {}
             SettingChoice::Location(location) => {
                 self.library.location = location;
                 self.save_preferences();
