@@ -23,6 +23,8 @@ bin/build
 bin/install
 ```
 
+To check a change in the running app, use `bin/build --quick` and open `target/quick/yt-music-gpui`. It is optimized like a release, but skips the whole-program pass that makes every release build take minutes, so it rebuilds in seconds. Use `bin/build` only for the app you install, ship or measure for size.
+
 On Linux, `bin/install` copies the app to `~/.local/bin` and the launcher, icon and licenses under `${XDG_DATA_HOME:-~/.local/share}`. It does not install dependencies or the reviewed yt-dlp; with any other yt-dlp version, signed-in lookups fall back to guest extraction. Deno runs the player JavaScript for yt-dlp, including when guest playback falls back to yt-dlp. Node, Bun and QuickJS are never used (see [SECURITY.md](SECURITY.md)).
 
 The Linux launcher works even if `~/.local/bin` is missing from the desktop's `PATH`. Run `~/.local/bin/yt-music-gpui --version` to see the app version and the yt-dlp and Deno paths the app detects in your shell.
@@ -67,6 +69,8 @@ bin/test-install
 Outside tests, Clippy rejects the calls that can crash the app: `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`, byte-index string slicing and unchecked `Instant`/`SystemTime` subtraction (see `[lints.clippy]` in `Cargo.toml`). Handle the failure instead. For a true invariant, put `#[expect(clippy::..., reason = "...")]` on the narrowest item that needs it.
 
 CI runs the same checks on every pull request. After a merge, `main` skips them when the pull request tested exactly the same files, unless the merge changed `Cargo.toml`, `Cargo.lock` or `.github`. A daily run on `main` covers everything. `bin/build` and `bin/test` use two jobs unless `CARGO_BUILD_JOBS` is set.
+
+In a new Git worktree, `bin/build`, `bin/test` and `bin/test-native` first copy the main checkout's compiled dependencies with `bin/seed-target`, so only the app itself compiles. On Btrfs, XFS and APFS the copy shares disk space with the original. Run `bin/seed-target` yourself before plain `cargo` commands. It does nothing once the worktree has a `target` folder.
 
 ## Integration tests
 
@@ -117,14 +121,14 @@ CI runs `bin/test-native --offline` on every pull request, on eight virtual disp
 
 ### Performance checks
 
-Run these with `--release` and `--nocapture`, and compare results on the same machine. The native ones need the same private environment as the native tests above.
+Run these with `--profile bench` and `--nocapture`, and compare results on the same machine. The native ones need the same private environment as the native tests above.
 
 ```sh
-bin/test --release -- --ignored --exact player::tests::measure_local_guest_playback --nocapture
-bin/test --release player::tests::local_actor_wakeups_and_latency -- --ignored --nocapture --test-threads=1
-bin/test --release -- --ignored --exact library::tests::large_queue_preference_save_latency --nocapture
-bin/test --release -- --ignored --exact app::native_tests::performance::carousel_render_work_and_height_stay_bounded_while_scrolling --nocapture
-bin/test --release -- --ignored --exact app::native_tests::suggestions::suggestions_refresh_cost_with_loaded_playlist --nocapture
+bin/test --profile bench -- --ignored --exact player::tests::measure_local_guest_playback --nocapture
+bin/test --profile bench player::tests::local_actor_wakeups_and_latency -- --ignored --nocapture --test-threads=1
+bin/test --profile bench -- --ignored --exact library::tests::large_queue_preference_save_latency --nocapture
+bin/test --profile bench -- --ignored --exact app::native_tests::performance::carousel_render_work_and_height_stay_bounded_while_scrolling --nocapture
+bin/test --profile bench -- --ignored --exact app::native_tests::suggestions::suggestions_refresh_cost_with_loaded_playlist --nocapture
 ```
 
 The two player measurements use silent local audio and null audio output; give `measure_local_guest_playback` a private, RAM-backed `XDG_RUNTIME_DIR`. Set `YT_MUSIC_COMMENTS_PROFILE=1` when running the native comments test to sample the app with `bin/profile`.
@@ -144,7 +148,7 @@ CI runs the three on separate machines and saves each candidate build for 14 day
 
 On Windows, the app allows one instance per login session and locks `%LOCALAPPDATA%\yt-music-gpui\library.lock` to prevent two sessions from writing to the same library.
 
-On Linux, the app allows one instance per runtime directory and per library directory. Run this from your Linux desktop session after `bin/build`. The development build gets its own home, runtime, library and cache under your session's RAM-backed `XDG_RUNTIME_DIR`. The private session bus keeps it away from your saved account and media keys.
+On Linux, the app allows one instance per runtime directory and per library directory. Run this from your Linux desktop session after `bin/build --quick`. The development build gets its own home, runtime, library and cache under your session's RAM-backed `XDG_RUNTIME_DIR`. The private session bus keeps it away from your saved account and media keys.
 
 ```sh
 case "${WAYLAND_DISPLAY:-}" in
@@ -162,7 +166,7 @@ XDG_RUNTIME_DIR="$runtime" \
 XDG_CONFIG_HOME="$runtime/home/.config" \
 XDG_DATA_HOME="$runtime/data" \
 XDG_CACHE_HOME="$runtime/cache" \
-  dbus-run-session --config-file=bin/private-bus.conf -- target/release/yt-music-gpui --guest
+  dbus-run-session --config-file=bin/private-bus.conf -- target/quick/yt-music-gpui --guest
 ```
 
 `mktemp -d` creates the directory with mode 0700. The initial library mutes playback. `WAYLAND_DISPLAY`, `PIPEWIRE_RUNTIME_DIR` and `PULSE_RUNTIME_PATH` still point to your desktop session. `dbus-run-session` gives the instance a private bus, so it cannot reach your keyring or claim the media keys, and `bin/private-bus.conf` stops that bus from starting desktop portals that would outlive the run. `--guest` skips the saved account. Remove `$runtime` after the development instance exits.

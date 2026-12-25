@@ -167,6 +167,14 @@ opt-level = 3
 lto = false
 codegen-units = 16
 
+# `bin/build --quick`: optimized like a release, but rebuilt in seconds after an edit
+# instead of minutes. For checking changes by hand, never for shipping or measuring size.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
 [lints.rust]
 # bin/check-performance builds with `--cfg ytm_perf` for startup timestamps.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ytm_perf)"] }

@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Builds the release app, or with --quick an optimized one that rebuilds in seconds.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-cargo build --release --locked --jobs "${CARGO_BUILD_JOBS:-2}"
+profile=release
+if [[ ${1:-} == --quick ]]; then
+  profile=quick
+  shift
+fi
+(($# == 0)) || { echo 'Usage: bin/build [--quick]' >&2; exit 1; }
+bin/seed-target
+cargo build --profile "$profile" --locked --jobs "${CARGO_BUILD_JOBS:-2}"
