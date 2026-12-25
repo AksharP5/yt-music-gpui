@@ -1065,7 +1065,7 @@ impl Music {
                 .into_any_element(),
             _ => ClampedText::single_line(title).into_any_element(),
         };
-        let gap = if text_size >= 16. { 4. } else { 3. };
+        let gap = if text_size >= 16. { 4. } else { 3.75 };
         row_title(heading, item.title(), text_size, gap, self.theme)
     }
 
