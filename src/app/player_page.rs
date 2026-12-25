@@ -348,8 +348,12 @@ struct PageMedia {
 
 impl Music {
     pub(super) fn visible_queue_error(&self) -> Option<&str> {
-        self.queue_source.error().filter(|_| {
-            self.player_page.tab == PlayerTab::UpNext && self.account_operation.is_none()
+        // While offline the banner says so, and the songs load once the connection returns.
+        let offline = matches!(self.network, Network::Offline(_));
+        self.queue_source.error().filter(|error| {
+            self.player_page.tab == PlayerTab::UpNext
+                && self.account_operation.is_none()
+                && !(offline && pages::is_offline(error))
         })
     }
 

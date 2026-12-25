@@ -992,7 +992,9 @@ impl PlaybackState {
         });
     }
 
-    fn fail_seeks(&mut self, events: &async_channel::Sender<PlayerEvent>) {
+    /// Ends seeks mpv will no longer answer. They count as done when the song finished or
+    /// reopens at the latest one's target.
+    fn end_seeks(&mut self, done: bool, events: &async_channel::Sender<PlayerEvent>) {
         for request in [
             self.seek.take().map(|seek| seek.request),
             self.next_seek.take(),
@@ -1000,11 +1002,12 @@ impl PlaybackState {
         .into_iter()
         .flatten()
         {
-            Self::seek_finished(
-                request,
-                Err("Playback ended before the seek completed.".into()),
-                events,
-            );
+            let result = if done {
+                Ok(request.seconds)
+            } else {
+                Err("Playback ended before the seek completed.".into())
+            };
+            Self::seek_finished(request, result, events);
         }
         self.restarted = false;
     }
@@ -1159,7 +1162,7 @@ impl PlaybackState {
                     let no_audio_output =
                         value["file_error"].as_str() == Some("audio output initialization failed");
                     let interrupted = self.interrupted_at(reason);
-                    self.fail_seeks(events);
+                    self.end_seeks(interrupted.is_some() || reason == Some("eof"), events);
                     match reason {
                         _ if let Some(seconds) = interrupted => {
                             self.discard_upcoming();
@@ -1214,20 +1217,21 @@ impl PlaybackState {
         let position = self.position.unwrap_or(self.start);
         // EOF can arrive before the latest seek's reply. Once mpv rejects it,
         // that request is gone and can no longer make an early EOF look normal.
-        let seek_target = self
+        let pending_target = self
             .next_seek
             .or_else(|| self.seek.as_ref().map(|seek| seek.request))
-            .map(|request| request.seconds)
-            .or(self.accepted_seek_target);
+            .map(|request| request.seconds);
+        let resume = Some(pending_target.unwrap_or(position));
+        let seek_target = pending_target.or(self.accepted_seek_target);
         let end_position = seek_target.map_or(position, |target| position.max(target));
         match reason {
-            Some("error") => Some(position),
+            Some("error") => resume,
             // A live stream's link expires after about six hours, and mpv calls that and a
             // lost connection EOF. Only another lookup tells whether the stream is over.
-            Some("eof") if self.plays_live() => Some(position),
+            Some("eof") if self.plays_live() => resume,
             // libmpv also calls a truncated download EOF. Leave room for
             // duration rounding and a user's seek to the end of the track.
-            Some("eof") if end_position + 5. < self.duration? => Some(position),
+            Some("eof") if end_position + 5. < self.duration? => resume,
             _ => None,
         }
     }
@@ -1667,7 +1671,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_premature_stream_end_preserves_the_last_played_position() {
+    fn a_premature_stream_end_reopens_the_song_where_the_listener_seeked() {
         for (target, interrupted) in [(170., true), (240., false)] {
             let mut playback = Playback::new(PlaybackState {
                 desired: Some(1),
@@ -1687,7 +1691,7 @@ pub(super) mod tests {
             playback.end_file(42, "eof");
             assert!(matches!(
                 playback.received.try_recv(),
-                Ok(PlayerEvent::SeekFinished { result: Err(_), .. })
+                Ok(PlayerEvent::SeekFinished { result: Ok(seconds), .. }) if seconds == target
             ));
             match playback.received.try_recv().unwrap() {
                 PlayerEvent::StreamInterrupted {
@@ -1695,7 +1699,7 @@ pub(super) mod tests {
                     seconds,
                     no_audio_output: false,
                 } if interrupted => {
-                    assert_eq!(seconds, 60.);
+                    assert_eq!(seconds, target);
                 }
                 PlayerEvent::Ended { track_id: 1 } if !interrupted => {}
                 event => panic!("unexpected event at {target}s: {event:?}"),
@@ -1804,7 +1808,7 @@ pub(super) mod tests {
                     playback.received.try_recv(),
                     Ok(PlayerEvent::SeekFinished {
                         revision: 3,
-                        result: Err(_),
+                        result: Ok(30.),
                         ..
                     })
                 ));
@@ -2226,9 +2230,9 @@ pub(super) mod tests {
         playback.accepted_seek_command(&mut socket, &mut mpv);
         playback.seek(4, 20.);
         playback.end_file(10, "eof");
-        for revision in [3, 4] {
+        for (revision, target) in [(3, 10.), (4, 20.)] {
             assert!(
-                matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:id,result:Err(_),..}) if id == revision)
+                matches!(playback.received.try_recv(),Ok(PlayerEvent::SeekFinished{revision:id,result:Ok(seconds),..}) if id == revision && seconds == target)
             );
         }
         assert!(matches!(

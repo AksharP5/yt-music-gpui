@@ -462,7 +462,7 @@ async fn compact_retry_position(
         let QueueError { message, retry } = cx.remove_global::<QueueError>();
         assert_eq!(
             message.text(),
-            "Could not connect to YouTube Music. Check your connection and try again."
+            "The continuation request for the remaining playlist tracks failed before the next page arrived"
         );
         let line = message.line_layout_for_index(0).unwrap();
         let bounds = message.bounds();

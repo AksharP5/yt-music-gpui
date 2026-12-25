@@ -20,7 +20,7 @@ pub(in crate::app) enum Outage {
 }
 
 impl Music {
-    /// Checks the connection while a song loads or buffers without receiving anything.
+    /// Checks the connection while a song loads, buffers or seeks without receiving anything.
     pub(super) fn watch_for_stall(&mut self, cx: &mut Context<Self>) {
         let waiting = self.waiting_stream();
         if waiting == self.stall_check.as_ref().map(|(id, _)| *id) {
@@ -51,15 +51,14 @@ impl Music {
 
     /// The song that should play but waits for its stream.
     fn waiting_stream(&self) -> Option<u64> {
-        self.active_id.filter(|_| {
-            matches!(
-                self.playback,
-                Playback::Loading { .. }
-                    | Playback::Loaded {
-                        paused: false,
-                        buffering: true,
-                    }
-            )
+        self.active_id.filter(|_| match self.playback {
+            Playback::Loading { .. } => true,
+            // mpv does not call it buffering while a seek waits for the stream.
+            Playback::Loaded {
+                paused: false,
+                buffering,
+            } => buffering || self.pending_seek.is_some(),
+            _ => false,
         })
     }
 
@@ -111,6 +110,17 @@ impl Music {
 
     /// YouTube can be reached again.
     pub(in crate::app) fn resume_after_outage(&mut self, cx: &mut Context<Self>) {
+        if self.queue_source.retryable_failure() {
+            if let Some(PendingAdvance::Queue {
+                intent,
+                failed_at: Some(failed_at),
+            }) = &mut self.pending_advance
+                && failed_at.elapsed() > RESUME_LIMIT
+            {
+                intent.playback = intent.playback.with_pause(true);
+            }
+            self.retry_queue(cx);
+        }
         let Some(since) = self.active_id.and_then(|id| self.waiting_since(id)) else {
             return;
         };

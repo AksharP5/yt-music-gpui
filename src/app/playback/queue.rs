@@ -25,7 +25,8 @@ fn prefetch_queue_source(
         return Ok(());
     }
     source.restore(queue, session);
-    source.load(session, false).map(|_| ())
+    let retry = source.retryable_failure();
+    source.load(session, retry).map(|_| ())
 }
 
 impl Music {
@@ -680,12 +681,16 @@ impl Music {
                         return;
                     }
                 }
-                if let Some(PendingAdvance::Queue { failed, .. }) = &mut self.pending_advance {
-                    *failed = true;
+                if let Some(PendingAdvance::Queue { failed_at, .. }) = &mut self.pending_advance {
+                    *failed_at = Some(Instant::now());
                     self.playback = Playback::Stopped;
                     self.notice = None;
                 }
-                self.error = Some(error);
+                if pages::is_offline(&error) {
+                    self.connection_lost(cx);
+                } else {
+                    self.error = Some(error);
+                }
             }
         }
         self.notify_playback(cx);
@@ -704,8 +709,9 @@ impl Music {
                 if self.error.as_ref() == Some(&error) {
                     self.error = None;
                 }
-                if let Some(PendingAdvance::Queue { intent, failed }) = &mut self.pending_advance {
-                    *failed = false;
+                if let Some(PendingAdvance::Queue { intent, failed_at }) = &mut self.pending_advance
+                {
+                    *failed_at = None;
                     self.playback = intent.waiting_playback();
                     self.notice = Some("Loading more queued songs".into());
                 }
@@ -1054,7 +1060,7 @@ impl Music {
         if wait_for_queue {
             self.pending_advance = Some(PendingAdvance::Queue {
                 intent,
-                failed: false,
+                failed_at: None,
             });
             self.playback = intent.waiting_playback();
             self.notice = Some("Loading more queued songs".into());
@@ -1074,7 +1080,7 @@ impl Music {
                     }
                     self.pending_advance = Some(PendingAdvance::Queue {
                         intent,
-                        failed: false,
+                        failed_at: None,
                     });
                     self.playback = intent.waiting_playback();
                     self.notice = Some("Loading more queued songs".into());

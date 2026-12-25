@@ -186,7 +186,7 @@ impl Music {
                     if same_queue && resume.mode == WatchMode::Issued {
                         self.pending_advance = Some(PendingAdvance::Queue {
                             intent,
-                            failed: false,
+                            failed_at: None,
                         });
                         self.playback = intent.playback;
                         if let Some(track) = self.library.queue.current().cloned() {
