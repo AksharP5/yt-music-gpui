@@ -64,6 +64,9 @@ impl VolumeFade {
     const DURATION: Duration = Duration::from_millis(200);
 
     fn progress(&self) -> f32 {
+        if self.from == self.to {
+            return 1.;
+        }
         (self.start.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.)
     }
 
