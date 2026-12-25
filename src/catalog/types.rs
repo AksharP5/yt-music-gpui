@@ -711,7 +711,7 @@ impl BrowseLink {
         }
     }
 
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             valid_browse_id(&self.id),
             "This page has an invalid YouTube Music ID"

@@ -4,7 +4,8 @@
 use crate::{
     auth::Session,
     catalog::{
-        Catalog, Continuation, entries, external_url, find, preformatted_text, text, thumbnail,
+        BrowseLink, Catalog, Continuation, entries, external_url, find, preformatted_text, text,
+        thumbnail,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -83,9 +84,19 @@ pub struct Comment {
     pub likes_liked: String,
     pub vote: Vote,
     pub toolbar: Toolbar,
+    /// The author's channel page, when YouTube links it.
+    pub channel: Option<BrowseLink>,
+    /// Whether the author owns the video.
     pub creator: bool,
-    pub verified: bool,
+    pub badge: Option<AuthorBadge>,
     pub pinned: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorBadge {
+    /// An official artist channel.
+    Artist,
+    Verified,
 }
 
 #[derive(Clone, Debug)]
@@ -357,7 +368,11 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             },
             toolbar: Toolbar::default(),
             creator: old["authorIsChannelOwner"] == true,
-            verified: old.get("authorCommentBadge").is_some(),
+            channel: None,
+            badge: old
+                .get("authorCommentBadge")
+                .is_some()
+                .then_some(AuthorBadge::Verified),
             pinned: old
                 .pointer("/pinnedCommentBadge/pinnedCommentBadgeRenderer/label")
                 .map(text),
@@ -405,15 +420,21 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             .trim()
             .to_owned()
     };
+    let name = author["displayName"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     Ok(Comment {
         id: properties["commentId"]
             .as_str()
             .context("Comment has no ID")?
             .to_owned(),
-        author: author["displayName"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
+        channel: author
+            .pointer("/channelCommand/innertubeCommand/browseEndpoint/browseId")
+            .and_then(Value::as_str)
+            .map(|id| BrowseLink::new(id, name.clone()))
+            .filter(|channel| channel.validate().is_ok()),
+        author: name,
         avatar: author["avatarThumbnailUrl"]
             .as_str()
             .filter(|url| url.starts_with("https://"))
@@ -449,7 +470,11 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
         vote,
         toolbar,
         creator: author["isCreator"] == true,
-        verified: author["isVerified"] == true,
+        badge: if author["isArtist"] == true {
+            Some(AuthorBadge::Artist)
+        } else {
+            (author["isVerified"] == true).then_some(AuthorBadge::Verified)
+        },
         pinned,
     })
 }
@@ -639,7 +664,9 @@ mod tests {
                 .starts_with("A song for everyone.\nThanks")
         );
         assert_eq!(first.comment.vote, Vote::Like);
-        assert!(first.comment.creator && first.comment.verified);
+        assert!(first.comment.creator);
+        assert_eq!(first.comment.badge, Some(AuthorBadge::Artist));
+        assert_eq!(first.comment.channel.as_ref().unwrap().id, "UCartist");
         assert_eq!(first.comment.pinned.as_deref(), Some("Pinned by @artist"));
         assert_eq!(first.comment.likes, "1.2K");
         assert_eq!(first.replies_label, "2 replies");
