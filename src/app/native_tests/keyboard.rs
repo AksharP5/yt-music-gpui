@@ -124,7 +124,7 @@ fn chart_cover_plays_while_the_title_opens_the_show() -> anyhow::Result<()> {
 /// right-click open a focused one's menu, and closing it returns focus to the row.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn menu_keys_open_a_focused_autoplay_songs_menu() -> anyhow::Result<()> {
+fn menu_keys_open_a_focused_autoplay_songs_menu_which_can_remove_it() -> anyhow::Result<()> {
     use crate::app::{Playback, player_page::PlayerTab, sync::tests::page};
 
     check_cache_window(async |mut ui| {
@@ -164,6 +164,18 @@ fn menu_keys_open_a_focused_autoplay_songs_menu() -> anyhow::Result<()> {
                 assert_eq!(view.queue_focus.focused(window), Some(last));
             });
         }
+        ui.key("menu").await;
+        ui.key("home").await;
+        for _ in 0..5 {
+            ui.key("down").await;
+        }
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(view.overlay.is_none());
+            let left = view.autoplay_tracks.iter().map(|track| &track.title);
+            assert!(left.eq(["Autoplay 1", "Autoplay 2"]));
+            assert_eq!(view.library.queue.tracks.len(), 2);
+        });
     })
 }
 

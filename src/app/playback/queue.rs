@@ -724,6 +724,12 @@ impl Music {
         self.play_current(cx);
     }
 
+    pub(in crate::app) fn remove_recommendation(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.autoplay_tracks.retain(|track| track.id != id);
+        self.extend_autoplay(cx);
+        self.notify_playback(cx);
+    }
+
     /// Reload a mix through one of its filters, from the playing song. A mix in
     /// the queue replaces the songs after the current one, as on the web, and a
     /// song played on its own replaces its autoplay songs.

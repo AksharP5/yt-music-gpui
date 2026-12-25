@@ -16,16 +16,23 @@ use share::Share;
 use std::borrow::Borrow;
 
 #[derive(Clone)]
-pub(super) struct QueueMenuEntry {
-    pub(super) index: usize,
-    pub(super) arrangement: u64,
-    /// Opened from the player bar or the player page, not from Up next.
-    pub(super) player: bool,
+pub(super) enum QueueMenuEntry {
+    Queued {
+        index: usize,
+        arrangement: u64,
+        /// Opened from the player bar or the player page, not from Up next.
+        player: bool,
+    },
+    /// A song that Autoplay lists below the queue.
+    Autoplay,
 }
 
 impl QueueMenuEntry {
     pub(super) fn belongs_to(&self, queue: &Queue) -> bool {
-        self.arrangement == queue.arrangement
+        match self {
+            Self::Queued { arrangement, .. } => *arrangement == queue.arrangement,
+            Self::Autoplay => true,
+        }
     }
 }
 

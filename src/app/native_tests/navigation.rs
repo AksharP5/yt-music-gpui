@@ -3972,7 +3972,7 @@ fn removing_the_last_queued_song_leaves_back_available() -> Result<()> {
             assert!(matches!(
                 view.overlay_kind(),
                 Some(crate::app::Overlay::Track {
-                    queue_entry: Some(crate::app::dialogs::QueueMenuEntry { index: 0, .. }),
+                    queue_entry: Some(crate::app::dialogs::QueueMenuEntry::Queued { index: 0, .. }),
                     ..
                 })
             ));

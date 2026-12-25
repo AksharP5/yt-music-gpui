@@ -120,7 +120,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         playable(artist, Artist),
         (!details.unavailable && track.credits_id().is_some()).then_some(Credits),
         playable(true, Share),
-        (place.current && place.player).then_some(Report),
+        playable(place.queued || place.player, Report),
         place.current.then_some(SleepTimer),
         (place.current && place.player).then_some(StatsForNerds),
     ]
@@ -274,7 +274,10 @@ impl SongMenu {
                 if let Some(queued) = &self.queued
                     && queued.belongs_to(&view.library.queue)
                 {
-                    view.remove_queue_track(queued.index, cx);
+                    match queued {
+                        QueueMenuEntry::Queued { index, .. } => view.remove_queue_track(*index, cx),
+                        QueueMenuEntry::Autoplay => view.remove_recommendation(&track.id, cx),
+                    }
                 }
             }
             RemoveFromHistory => {
@@ -373,11 +376,13 @@ impl Music {
                 signed_in,
                 page_row: index.is_some(),
                 card,
-                current: queued
-                    .as_ref()
-                    .is_some_and(|entry| Some(entry.index) == self.library.queue.index),
+                current: matches!(
+                    queued,
+                    Some(QueueMenuEntry::Queued { index, .. })
+                        if Some(index) == self.library.queue.index
+                ),
                 queued: queued.is_some(),
-                player: queued.as_ref().is_some_and(|entry| entry.player),
+                player: matches!(queued, Some(QueueMenuEntry::Queued { player: true, .. })),
                 editable: playlist.is_some(),
                 move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
                 move_down: playlist.as_ref().is_some_and(|row| row.moves[1].is_some()),
@@ -454,7 +459,8 @@ mod tests {
                 RemoveFromQueue,
                 Artist,
                 Credits,
-                Share
+                Share,
+                Report
             ]
         );
         // The web has no sleep timer; the YouTube Music app keeps it in the player's menu.
@@ -502,7 +508,8 @@ mod tests {
                 RemoveFromQueue,
                 Artist,
                 Credits,
-                Share
+                Share,
+                Report
             ]
         );
         assert_eq!(
