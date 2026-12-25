@@ -402,7 +402,7 @@ impl Music {
             .child(
                 button(
                     ("suggestion-add", index),
-                    "menu-save-playlist",
+                    "save-playlist",
                     "Add to playlist",
                     self.theme,
                 )

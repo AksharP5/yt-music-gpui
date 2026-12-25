@@ -388,7 +388,7 @@ impl Music {
                                     .inset_0(),
                                 )
                             })
-                            .child(icon("menu-save-playlist", 24., rgb(0x030303).into()))
+                            .child(icon("save-playlist", 24., rgb(0x030303).into()))
                             .child("Save")
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if view.account.is_none() {

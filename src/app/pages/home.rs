@@ -82,7 +82,7 @@ impl Music {
                         "FEmusic_charts" => "trending-up",
                         "FEmusic_moods_and_genres" => "mood",
                         "FEmusic_non_music_audio" | "FEmusic_podcasts" => "podcasts",
-                        _ => "explore",
+                        _ => "explore-outlined",
                     };
                     let link = link.clone();
                     Some(

@@ -683,7 +683,7 @@ impl SearchBox {
                             .child(
                                 svg()
                                     .path(if *history { "history" } else { "search" })
-                                    .size(px(20.))
+                                    .size(px(18.))
                                     .text_color(dim),
                             ),
                     )
@@ -1083,7 +1083,7 @@ impl Render for SearchBox {
                         .justify_center()
                         .cursor_pointer()
                         .focus_visible(|button| button.bg(gpui::white().opacity(0.1)))
-                        .child(icon(svg().path("search").size(px(20.))))
+                        .child(icon(svg().path("search").size(px(18.))))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|view, _, window, cx| {
                             cx.stop_propagation();
@@ -1153,7 +1153,7 @@ impl Render for SearchBox {
                         .hover(|button| button.bg(gpui::white().opacity(0.1)))
                         .focus_visible(|button| button.bg(gpui::white().opacity(0.1)))
                         .hint("Clear", theme)
-                        .child(icon(svg().path("search-clear").size(px(18.))))
+                        .child(icon(svg().path("close").size(px(18.))))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|view, _, window, cx| {
                             cx.stop_propagation();

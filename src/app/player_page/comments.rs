@@ -2132,9 +2132,9 @@ impl Music {
             .child(label)
             .child(icon(
                 if expanded {
-                    "comment-collapse"
+                    "expand-less"
                 } else {
-                    "comment-expand"
+                    "expand-more"
                 },
                 24.,
                 rgb(0xf1f1f1).into(),
