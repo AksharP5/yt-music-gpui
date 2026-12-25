@@ -2427,9 +2427,9 @@ pub(crate) mod tests {
                     .is_some_and(|target| target.is_single_video())
             })
             .expect("Search must provide a single-song destination");
-        for mode in [
-            crate::watch::WatchMode::Radio,
-            crate::watch::WatchMode::Details,
+        for (seed, mode) in [
+            (seed.mix(), crate::watch::WatchMode::Issued),
+            (seed.clone(), crate::watch::WatchMode::Details),
         ] {
             let watch = catalog.watch(&seed, mode).unwrap();
             assert!(watch.continuation.is_some());

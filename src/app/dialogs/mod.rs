@@ -1029,6 +1029,24 @@ impl Music {
             .into_any_element()
     }
 
+    /// A menu item that starts `query`'s queue.
+    fn menu_queue(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        query: PlaybackQuery,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let pressed = query.clone();
+        let item = self.menu_action(id, label, cx, move |view, _, cx| {
+            view.start_queue(query.clone(), cx)
+        });
+        div()
+            .queue_press(pressed, cx)
+            .child(item)
+            .into_any_element()
+    }
+
     fn dismiss_layer(
         &self,
         dismiss: fn(&mut Self, &mut Window, &mut Context<Self>),
@@ -1674,12 +1692,7 @@ impl Music {
             .filter_map(|action| match action {
                 CollectionAction::ShufflePlay => {
                     let query = PlaybackQuery::collection(collection, PlaybackOrder::Shuffled)?;
-                    Some(self.menu_action(
-                        "menu-shuffle",
-                        "Shuffle play",
-                        cx,
-                        move |view, _, cx| view.start_queue(query.clone(), cx),
-                    ))
+                    Some(self.menu_queue("menu-shuffle", "Shuffle play", query, cx))
                 }
                 CollectionAction::Find(label) => Some(self.menu_action(
                     "menu-find",
@@ -1689,11 +1702,7 @@ impl Music {
                 )),
                 CollectionAction::StartMix => {
                     let query = PlaybackQuery::mix(collection)?;
-                    Some(
-                        self.menu_action("menu-radio", "Start mix", cx, move |view, _, cx| {
-                            view.start_queue(query.clone(), cx)
-                        }),
-                    )
+                    Some(self.menu_queue("menu-radio", "Start mix", query, cx))
                 }
                 CollectionAction::PlayNext | CollectionAction::AddToQueue => {
                     let next = action == CollectionAction::PlayNext;

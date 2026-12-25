@@ -16,7 +16,8 @@ mod search;
 mod suggestions;
 mod sync;
 
-use super::Music;
+use super::{Music, PlaybackQuery};
+use crate::catalog::PlaylistTarget;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, AsyncApp, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -187,6 +188,20 @@ fn popup(
 }
 
 /// Intercept requests after guest startup. In-flight worker replies carry the old generations.
+fn playlist(id: &str) -> PlaybackQuery {
+    let target = PlaylistTarget::from_navigation(&serde_json::json!({
+        "watchPlaylistEndpoint": {"playlistId": id}
+    }));
+    PlaybackQuery::Playlist(target.unwrap().into())
+}
+
+fn playlist_id(query: &PlaybackQuery) -> String {
+    let PlaybackQuery::Playlist(target) = query else {
+        panic!("Expected a playlist's queue");
+    };
+    target.request()["playlistId"].as_str().unwrap().to_owned()
+}
+
 fn intercept_guest_requests(
     view: &mut Music,
     sender: async_channel::Sender<crate::account::Command>,

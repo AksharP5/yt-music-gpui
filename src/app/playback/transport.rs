@@ -81,7 +81,7 @@ impl Music {
                 PlaybackQuery::Playlist(_)
                     | PlaybackQuery::Collection(_)
                     | PlaybackQuery::Watch {
-                        mode: WatchMode::Issued | WatchMode::Radio,
+                        mode: WatchMode::Issued,
                         ..
                     }
             )

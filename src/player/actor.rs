@@ -515,7 +515,11 @@ impl Actor<'_> {
         .into_iter()
         .flatten()
         .any(|stream| stream.plays_again(&key))
-            || self.recent.contains(&key);
+            || self.recent.contains(&key)
+            || self
+                .looking_up
+                .as_ref()
+                .is_some_and(|target| target.key == key);
         let lane = key.lane(false, self.credentials.is_some());
         if resolving || known || lane == ResolverLane::Full {
             return;
@@ -830,8 +834,9 @@ impl Actor<'_> {
     }
 
     fn stop(&mut self) -> Result<()> {
-        self.resolver.cancel();
-        self.looking_up = None;
+        // A click that starts a queue stops the old song first, and still wants the stream
+        // its press asked for.
+        self.resolver.retain(self.looking_up.as_ref(), None);
         self.pending_play = None;
         if let Some(stream) = self.current_stream.take() {
             self.recent.keep(stream);
@@ -2583,7 +2588,9 @@ pub(super) mod tests {
     fn a_play_takes_over_the_lookup_its_press_started() {
         let id = "abcdefghijk";
         let url = format!("https://music.youtube.com/watch?v={id}");
-        for found_before_play in [false, true] {
+        for (found_before_play, stopped_before_play) in
+            [(false, false), (true, false), (false, true)]
+        {
             let (client, mut mpv) = IpcStream::pair().unwrap();
             let (commands, _received) = command_channel().unwrap();
             let (events, _received) = async_channel::unbounded();
@@ -2658,6 +2665,10 @@ pub(super) mod tests {
                 drain_socket_commands(&mut mpv).is_empty(),
                 "a press leaves the playing song alone"
             );
+            if stopped_before_play {
+                actor.stop().unwrap();
+                actor.look_up(key.clone());
+            }
             actor
                 .play(2, url.clone(), "Pressed".into(), PlayOptions::default())
                 .unwrap();

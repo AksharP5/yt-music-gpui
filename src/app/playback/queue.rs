@@ -108,6 +108,9 @@ impl Music {
         self.queue_source.cancel();
         self.pending_advance = None;
         self.notice = Some("Loading music…".into());
+        if let Some(first) = query.first_song() {
+            self.press_song(first);
+        }
         self.playback_request(query, cx);
     }
 

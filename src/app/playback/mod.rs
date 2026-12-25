@@ -22,15 +22,7 @@ const RETRY_PROGRESS_SECONDS: f64 = 30.;
 
 impl PlaybackQuery {
     pub(in crate::app) fn replaces_queue(&self) -> bool {
-        matches!(
-            self,
-            Self::Playlist(_)
-                | Self::Collection(_)
-                | Self::Watch {
-                    mode: WatchMode::Radio,
-                    ..
-                }
-        )
+        matches!(self, Self::Playlist(_) | Self::Collection(_))
     }
 
     fn starts_same_queue(&self, other: &Self) -> bool {
@@ -92,7 +84,6 @@ impl From<WatchMode> for QueueUpdate {
         match mode {
             WatchMode::Details => Self::Preserve,
             WatchMode::Issued => Self::Adopt,
-            WatchMode::Radio => Self::Replace,
         }
     }
 }
