@@ -5,22 +5,26 @@ use anyhow::Result;
 use reqwest::Url;
 use serde_json::{Value, json};
 
-/// A pasted playlist, album, artist or podcast link, rebuilt from its ID alone.
-/// Song and video links are left to search, which finds them by their link.
+/// A link pasted into search. Song and video links are left to search, which finds
+/// them by their link.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PastedLink(Url);
+pub enum PastedLink {
+    /// A page's link, rebuilt from its ID or name alone.
+    Page(Url),
+    /// The words a link to search results looks for.
+    Search(String),
+}
 
 impl PastedLink {
     pub fn parse(text: &str) -> Option<Self> {
         let url = Url::parse(text.trim()).ok()?;
+        let host = url.host_str()?;
+        let music = host == "music.youtube.com";
         let trusted = url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
             && url.port().is_none()
-            && matches!(
-                url.host_str()?,
-                "music.youtube.com" | "www.youtube.com" | "youtube.com" | "m.youtube.com"
-            );
+            && (music || matches!(host, "www.youtube.com" | "youtube.com" | "m.youtube.com"));
         if !trusted {
             return None;
         }
@@ -39,16 +43,26 @@ impl PastedLink {
                 page.set_path(&format!("{kind}/{id}"));
             }
             (handle, _) if handle.len() > 1 && handle.starts_with('@') => page.set_path(handle),
+            ("search", None) if music => {
+                let (_, words) = url.query_pairs().find(|(key, _)| key == "q")?;
+                let words = words.trim();
+                return (!words.is_empty()).then(|| Self::Search(words.to_owned()));
+            }
+            (
+                "explore" | "charts" | "new_releases" | "moods_and_genres" | "podcasts" | "library"
+                | "history",
+                _,
+            ) if music => page.set_path(url.path()),
             _ => return None,
         }
-        Some(Self(page))
+        Some(Self::Page(page))
     }
 }
 
 impl Catalog {
     /// Where a page link leads, or nothing when YouTube Music has no such page.
-    pub fn resolve_link(&self, link: &PastedLink) -> Result<Option<BrowseLink>> {
-        let data = self.request("navigation/resolve_url", json!({"url": link.0.as_str()}))?;
+    pub fn resolve_link(&self, page: &Url) -> Result<Option<BrowseLink>> {
+        let data = self.request("navigation/resolve_url", json!({"url": page.as_str()}))?;
         Ok(resolved_page(&data))
     }
 }
@@ -66,7 +80,10 @@ mod tests {
     use serde_json::json;
 
     fn page(text: &str) -> Option<String> {
-        PastedLink::parse(text).map(|link| link.0.into())
+        match PastedLink::parse(text)? {
+            PastedLink::Page(page) => Some(page.into()),
+            PastedLink::Search(words) => panic!("{text} searched for {words}"),
+        }
     }
 
     #[test]
@@ -96,9 +113,25 @@ mod tests {
                 "https://music.youtube.com/podcast/abcdefghijk",
                 "https://music.youtube.com/podcast/abcdefghijk",
             ),
+            (
+                "https://music.youtube.com/charts?si=tracking",
+                "https://music.youtube.com/charts",
+            ),
+            (
+                "https://music.youtube.com/library/playlists",
+                "https://music.youtube.com/library/playlists",
+            ),
         ] {
             assert_eq!(page(pasted).as_deref(), Some(expected), "{pasted}");
         }
+    }
+
+    #[test]
+    fn a_search_link_looks_for_its_words() {
+        assert_eq!(
+            PastedLink::parse("https://music.youtube.com/search?q=daft+punk%20live&si=tracking"),
+            Some(PastedLink::Search("daft punk live".into()))
+        );
     }
 
     #[test]
@@ -107,6 +140,8 @@ mod tests {
             "playlist",
             "@jackrhysider",
             "https://music.youtube.com/",
+            "https://music.youtube.com/search?q=+",
+            "https://www.youtube.com/charts",
             "https://music.youtube.com/watch?v=kTJczUoc26U&list=PLabc",
             "https://youtu.be/kTJczUoc26U",
             "https://music.youtube.com/playlist",

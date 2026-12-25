@@ -2446,12 +2446,12 @@ fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Re
         ] {
             let (route, id, params) = match section {
                 Section::Podcasts => (
-                    Route::library_chip(chips[0].target.clone()),
+                    Route::of_link(chips[0].target.clone()),
                     categories[0].1,
                     None,
                 ),
                 Section::Channels => (
-                    Route::library_chip(chips[1].target.clone()),
+                    Route::of_link(chips[1].target.clone()),
                     categories[1].1,
                     Some("ggMCCAQ%3D"),
                 ),

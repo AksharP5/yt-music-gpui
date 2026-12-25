@@ -100,11 +100,12 @@ impl Route {
         }
     }
 
-    /// Where a library chip leads.
-    pub(in crate::app) fn library_chip(link: BrowseLink) -> Self {
+    /// The page `link` leads to, as the sidebar opens it for the account's own pages.
+    pub(in crate::app) fn of_link(link: BrowseLink) -> Self {
         match Section::from_browse_id(&link.id) {
             Some(Section::Landing) => Self::Saved,
             Some(section) => Self::Library(section),
+            None if link.id == "FEmusic_explore" => Self::Explore,
             None => Self::Browse(link),
         }
     }
@@ -1050,18 +1051,18 @@ impl Music {
     /// Opens the page a pasted link leads to, or searches for the link's text without one.
     pub(in crate::app) fn open_link(
         &mut self,
-        link: PastedLink,
+        page: reqwest::Url,
         query: String,
         cx: &mut Context<Self>,
     ) {
         let session = self.account.as_ref().map(|account| account.session.clone());
         let resolve = cx
             .background_executor()
-            .spawn(async move { Catalog::with_session(session)?.resolve_link(&link) });
+            .spawn(async move { Catalog::with_session(session)?.resolve_link(&page) });
         self.opening_link = Some(cx.spawn(async move |view, cx| {
             let page = resolve.await;
             let _ = view.update(cx, |view, cx| match page {
-                Ok(Some(page)) => view.navigate(Route::Browse(page), cx),
+                Ok(Some(page)) => view.navigate(Route::of_link(page), cx),
                 Ok(None) | Err(_) => view.search_for(query, cx),
             });
         }));
@@ -3057,12 +3058,12 @@ mod tests {
         assert!(landing.clear.is_none());
         assert_eq!(landing.chips.len(), LOCAL_SECTIONS.len());
         for (chip, section) in landing.chips.into_iter().zip(LOCAL_SECTIONS) {
-            assert!(Route::library_chip(chip.target) == Route::Library(section));
+            assert!(Route::of_link(chip.target) == Route::Library(section));
         }
         let albums = local_library_filters(Some(Section::Albums));
-        assert!(Route::library_chip(albums.clear.unwrap()) == Route::Saved);
+        assert!(Route::of_link(albums.clear.unwrap()) == Route::Saved);
         assert!(albums.chips[0].selected);
-        assert!(Route::library_chip(albums.chips[0].target.clone()) == Route::Saved);
+        assert!(Route::of_link(albums.chips[0].target.clone()) == Route::Saved);
         for (id, section) in [
             ("MPREb_album", Section::Albums),
             ("UCartist", Section::Artists),
