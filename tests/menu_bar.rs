@@ -6,10 +6,17 @@ const NAME: &str = "menu_bar::show_and_quit_through_the_status_item";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // As under libtest: this test is not ignored, and a name filter must match it.
-    let filtered = args.iter().any(|arg| arg == "--ignored")
-        || args
-            .iter()
-            .any(|arg| !arg.starts_with('-') && !NAME.contains(arg.as_str()));
+    let mut words = args.iter();
+    let mut filtered = false;
+    while let Some(arg) = words.next() {
+        match arg.as_str() {
+            "--test-threads" | "--skip" | "--format" | "--color" | "--logfile" => {
+                words.next();
+            }
+            "--ignored" => filtered = true,
+            arg => filtered |= !arg.starts_with('-') && !NAME.contains(arg),
+        }
+    }
     if filtered {
         return;
     }

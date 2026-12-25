@@ -1633,7 +1633,9 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let directory = tempfile::tempdir().unwrap();
         let player = local_extractor_player(directory.path());
         let ready = directory.path().join("ready");
+        #[cfg(target_os = "linux")]
         let extractor = directory.path().join("extractor");
+        #[cfg(target_os = "linux")]
         let extractor = extractor.to_str().unwrap();
         let mut started = 0;
         for _ in 0..100 {
@@ -1658,6 +1660,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             }
             // A process may be running before Python writes its ready marker.
             // Only inspect this test process's children, identified by our script.
+            #[cfg(target_os = "linux")]
             for task in fs::read_dir("/proc/self/task").unwrap() {
                 let task = task.unwrap();
                 let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
