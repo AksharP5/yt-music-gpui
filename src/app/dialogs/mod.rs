@@ -1028,7 +1028,7 @@ impl Music {
                     .mx(px(8.))
                     .child(icon(glyph, 18., rgb(0xf1f1f1).into()))
             }))
-            .child(div().mx(px(8.)).flex_1().min_w_0().child(label))
+            .child(div().mx(px(8.)).flex_1().min_w_0().pb(px(1.)).child(label))
             .on_click(
                 cx.listener(move |view, _, window, cx| view.choose_menu_item(&action, window, cx)),
             )

@@ -590,6 +590,7 @@ impl Music {
                         .aria_label(link.title.clone())
                         .keyboard_control(self.theme)
                         .cursor_pointer()
+                        .hover(|artist| artist.underline())
                         .child(left_to_right(link.title.clone()))
                         .page_link(Route::Browse(link.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {

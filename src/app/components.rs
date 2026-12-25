@@ -1043,7 +1043,7 @@ pub(in crate::app) fn tinted_button(
     color: impl Into<Hsla>,
     theme: Theme,
 ) -> Stateful<Div> {
-    tinted_button_with_hover(id, name, label, color, theme.raised, theme)
+    tinted_button_with_hover(id, name, label, color, hover_fill(), theme)
 }
 
 pub(in crate::app) fn tinted_button_with_hover(
@@ -1260,7 +1260,7 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.hinted_menu_button(id, self.theme.text, self.theme.raised, cx, open)
+        self.hinted_menu_button(id, self.theme.text, cx, open)
     }
 
     /// [`Self::menu_button`] on a list row, drawn as the web's row menus: #f1f1f1 dots, and
@@ -1271,20 +1271,19 @@ impl Music {
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        self.hinted_menu_button(id, rgb(0xf1f1f1).into(), hover_fill(), cx, open)
+        self.hinted_menu_button(id, rgb(0xf1f1f1).into(), cx, open)
     }
 
     fn hinted_menu_button(
         &self,
         id: impl Into<ElementId>,
         dots: Hsla,
-        hover: Hsla,
         cx: &Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let menu_open = self.overlay_kind().is_some_and(Overlay::is_more_menu);
         let theme = self.theme;
-        self.more_trigger(id, dots, hover, cx, open)
+        self.more_trigger(id, dots, hover_fill(), cx, open)
             .when(!menu_open, |button| button.hint("More options", theme))
     }
 
