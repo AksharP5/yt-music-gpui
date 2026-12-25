@@ -828,16 +828,11 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
                 cx.notify();
             });
             ui.frame().await;
-            // Positions within the row, which Tab may scroll.
-            let within = |scroll: &ScrollHandle, i| {
-                let chip = scroll.bounds_for_item(i).unwrap();
-                gpui::Bounds::new(chip.origin - scroll.bounds().origin, chip.size)
-            };
             let resting = ui.update(|_, win, cx| {
                 let chips = cx.global::<HomeChips>();
                 let first = chips.handles[0].clone();
                 let bounds: Vec<_> = (0..chips.handles.len())
-                    .map(|i| within(&chips.scroll, i))
+                    .map(|i| chips.scroll.bounds_for_item(i).unwrap())
                     .collect();
                 win.focus(&first, cx);
                 bounds
@@ -851,7 +846,11 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
                     let chips = cx.global::<HomeChips>();
                     assert!(chips.handles[index].is_focused(win));
                     for (i, expected) in resting.iter().enumerate() {
-                        assert_eq!(&within(&chips.scroll, i), expected, "focus moved chip {i}");
+                        assert_eq!(
+                            &chips.scroll.bounds_for_item(i).unwrap(),
+                            expected,
+                            "focus moved chip {i}"
+                        );
                     }
                     let strip = chips.scroll.bounds();
                     let chip = chips.scroll.bounds_for_item(index).unwrap() + chips.scroll.offset();

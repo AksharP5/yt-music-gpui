@@ -774,12 +774,9 @@ impl Music {
         if to_category.is_some() || (backward && from_category.is_some()) {
             self.settings_category_stop = to_category;
         }
-        // The scroll children start with the hidden title and optional episode subtitle.
+        // A menu's scroll children start with its hidden title.
         let menu_preamble = match self.overlay_kind() {
-            Some(Overlay::Track { track, .. }) => {
-                Some(1 + usize::from(track_menu_subtitle(track).is_some()))
-            }
-            Some(Overlay::Collection(_) | Overlay::Selection) => Some(1),
+            Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection) => Some(1),
             Some(Overlay::SettingChoices(..) | Overlay::CountryPicker(_)) => Some(0),
             _ => None,
         };
@@ -999,7 +996,8 @@ impl Music {
                 "menu-move-up" => Some("menu-up"),
                 "menu-move-down" => Some("menu-down"),
                 "menu-album" => Some("menu-album"),
-                "menu-artist" | "menu-show" => Some("menu-artist"),
+                "menu-artist" => Some("menu-artist"),
+                "menu-show" => Some("podcasts"),
                 "menu-credits" => Some("menu-credits"),
                 "menu-share" => Some("menu-share"),
                 "menu-hide-artist" => Some("menu-eye-off"),
@@ -1273,21 +1271,17 @@ impl Music {
                 queue_entry,
             } => self.action_menu(
                 &track.title,
-                track_menu_subtitle(track),
                 self.song_menu_actions(track, *index, queue_entry.as_ref(), cx),
                 window,
                 cx,
             ),
             Overlay::Collection(collection) => self.action_menu(
                 &collection.title,
-                None,
                 self.collection_menu_actions(collection, cx),
                 window,
                 cx,
             ),
-            Overlay::Selection => {
-                self.action_menu("", None, self.selection_actions(cx), window, cx)
-            }
+            Overlay::Selection => self.action_menu("", self.selection_actions(cx), window, cx),
         })
     }
 
@@ -1340,17 +1334,13 @@ impl Music {
     fn action_menu(
         &self,
         title: &str,
-        subtitle: Option<&str>,
         actions: impl IntoIterator<Item = AnyElement, IntoIter: ExactSizeIterator>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let actions = actions.into_iter();
         let viewport = window.viewport_size();
-        let menu = size(
-            px(MENU_WIDTH),
-            px(34. + 48. * actions.len() as f32 + if subtitle.is_some() { 36. } else { 0. }),
-        );
+        let menu = size(px(MENU_WIDTH), px(34. + 48. * actions.len() as f32));
         let place = match self
             .overlay
             .as_ref()
@@ -1377,13 +1367,6 @@ impl Music {
             .max_h(place.size.height)
             .track_scroll(&self.menu_scroll)
             .child(self.overlay_header(title, true, cx))
-            .children(subtitle.map(|subtitle| {
-                div()
-                    .mx(px(16.))
-                    .mb(px(16.))
-                    .text_color(self.theme.muted)
-                    .child(subtitle.to_owned())
-            }))
             .children(actions)
             .map(|body| Self::over_live_page(body, cx));
         div()
@@ -2493,15 +2476,6 @@ fn dialog_error(error: &str) -> Div {
         .mt(px(12.))
         .text_color(rgb(0xf1a6ae))
         .child(error.to_owned())
-}
-
-fn track_menu_subtitle(track: &Track) -> Option<&str> {
-    track
-        .details
-        .episode
-        .as_ref()
-        .map(|episode| episode.subtitle.as_str())
-        .filter(|subtitle| !subtitle.is_empty())
 }
 
 pub(in crate::app) fn already_added_text(songs: usize) -> &'static str {

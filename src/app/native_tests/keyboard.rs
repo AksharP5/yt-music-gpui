@@ -2261,10 +2261,7 @@ fn shift_tab_reveals_the_last_country_before_enter_selects_it() -> anyhow::Resul
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
-    use crate::{
-        app::Music,
-        catalog::{Chapter, EpisodeContext, Item},
-    };
+    use crate::{app::Music, catalog::Item};
     use gpui::{px, size};
 
     check_cache_window(async |mut ui| {
@@ -2277,74 +2274,61 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
                 && row.bottom() + offset <= scroll.bounds().bottom()
         };
 
-        // The podcast menu has a subtitle above its actions.
-        for (episode, first, last) in [(false, 1, 12), (true, 2, 14)] {
-            ui.update(|view, window, cx| {
-                window.resize(size(px(850.), px(560.)));
-                view.route = Route::Browse(BrowseLink::new("VLcompact", "Editable playlist"));
-                view.page =
-                    crate::app::sync::tests::response(&[("Songs", vec![0, 1, 2, 3])], None, true);
-                view.page.editable = true;
-                let Item::Track(song) = &mut view.page.shelves[0].items[1] else {
-                    panic!("Expected a song");
-                };
-                song.details.add_library = Some("test-save".into());
-                song.details.album_id = Some("MPREcompact".into());
-                song.details.artist_id = Some("UCcompact".into());
-                if episode {
-                    song.details.episode = Some(Box::new(EpisodeContext {
-                        show_id: Some("MPSPcompact".into()),
-                        subtitle: "Synthetic podcast episode".into(),
-                        chapters: vec![Chapter {
-                            title: "Opening chapter".into(),
-                            start_seconds: 0,
-                        }],
+        // The hidden title row comes first.
+        let (first, last) = (1, 12);
+        ui.update(|view, window, cx| {
+            window.resize(size(px(850.), px(560.)));
+            view.route = Route::Browse(BrowseLink::new("VLcompact", "Editable playlist"));
+            view.page =
+                crate::app::sync::tests::response(&[("Songs", vec![0, 1, 2, 3])], None, true);
+            view.page.editable = true;
+            let Item::Track(song) = &mut view.page.shelves[0].items[1] else {
+                panic!("Expected a song");
+            };
+            song.details.add_library = Some("test-save".into());
+            song.details.album_id = Some("MPREcompact".into());
+            song.details.artist_id = Some("UCcompact".into());
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(365.), px(250.)),
                         ..Default::default()
-                    }));
-                }
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
+        ui.frame().await;
 
-                view.rebuild_rows();
-                cx.notify();
-            });
-            ui.frame().await;
-            ui.cx
-                .update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::MouseMove(MouseMoveEvent {
-                            position: point(px(365.), px(250.)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-            ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
-            ui.frame().await;
-
-            ui.update(|view, window, _| {
-                assert_eq!(window.viewport_size(), size(px(850.), px(560.)));
-                assert!(visible(view, first));
-                assert!(!visible(view, last));
-                assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
-            });
-            for (press, expected) in [("end", last), ("home", first), ("up", last)] {
-                ui.key(press).await;
-                ui.update(|view, _, _| {
-                    assert!(
-                        visible(view, expected),
-                        "{press} must reveal action {expected} (episode={episode})"
-                    );
-                });
-            }
-            ui.key("escape").await;
-            ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
-            ui.frame().await;
+        ui.update(|view, window, _| {
+            assert_eq!(window.viewport_size(), size(px(850.), px(560.)));
+            assert!(visible(view, first));
+            assert!(!visible(view, last));
+            assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
+        });
+        for (press, expected) in [("end", last), ("home", first), ("up", last)] {
+            ui.key(press).await;
             ui.update(|view, _, _| {
-                assert_eq!(view.menu_scroll.offset().y, px(0.));
-                assert!(visible(view, first));
+                assert!(
+                    visible(view, expected),
+                    "{press} must reveal action {expected}"
+                );
             });
-            ui.key("escape").await;
         }
+        ui.key("escape").await;
+        ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.menu_scroll.offset().y, px(0.));
+            assert!(visible(view, first));
+        });
+        ui.key("escape").await;
     })
 }
 

@@ -944,7 +944,7 @@ impl Music {
             None => self.collection_subtitle_runs(item),
         };
         self.compact_heading(item, index, text_size, title_route, cx)
-            .child(self.byline(explicit, byline, text_size, cx))
+            .child(self.column_byline(explicit, byline, text_size, cx))
     }
 
     fn compact_heading(
@@ -2127,21 +2127,10 @@ impl Music {
         // A category's results are divided; the web's mixed results are not.
         let divided =
             matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
-        // The web's mixed results run 16px past the column on the right.
-        let overhang = if style == RowStyle::Search && !divided {
-            16.
-        } else {
-            0.
-        };
         let wrap_row = |row| {
-            div()
-                .w_full()
-                .pl(px(inset))
-                .pr(px((inset - overhang).max(0.)))
-                .child(row)
-                .when(divided, |d| {
-                    d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
-                })
+            div().w_full().px(px(inset)).child(row).when(divided, |d| {
+                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
+            })
         };
         let Some(track) = track else {
             row = row.child(
@@ -2159,7 +2148,7 @@ impl Music {
                 unavailable,
                 self.account.is_some(),
                 self.page.editable,
-                style,
+                style == RowStyle::Search && track.details.episode.is_none(),
             )
         };
         let table_controls = song_table && style == RowStyle::ArtistTable;
@@ -2447,7 +2436,7 @@ fn track_controls(
     unavailable: bool,
     signed_in: bool,
     editable: bool,
-    style: RowStyle,
+    searched_song: bool,
 ) -> TrackControls {
     if unavailable {
         if signed_in && editable {
@@ -2455,8 +2444,8 @@ fn track_controls(
         } else {
             TrackControls::None
         }
-    } else if style == RowStyle::Search && !signed_in {
-        // Signed-out search rows on the web show only the action menu on hover.
+    } else if searched_song && !signed_in {
+        // The web hides Like and Dislike from guests on searched songs, but not on episodes.
         TrackControls::MenuOnly
     } else {
         TrackControls::Full
@@ -2490,45 +2479,41 @@ pub(in crate::app) fn spoken_track_name(track: &Track) -> SharedString {
 }
 #[cfg(test)]
 mod tests {
-    use super::{RowStyle, TrackControls, track_controls};
+    use super::{TrackControls, track_controls};
 
     #[test]
     fn unavailable_rows_mount_controls_only_for_signed_in_editable_playlists() {
         assert_eq!(
-            track_controls(true, true, true, RowStyle::Playlist),
+            track_controls(true, true, true, false),
             TrackControls::MenuOnly
         );
         assert_eq!(
-            track_controls(true, false, true, RowStyle::Playlist),
+            track_controls(true, false, true, false),
             TrackControls::None
         );
-        for style in [
-            RowStyle::Playlist,
-            RowStyle::Album,
-            RowStyle::ArtistTable,
-            RowStyle::ArtistStacked,
-            RowStyle::Search,
-            RowStyle::List,
-        ] {
-            assert_eq!(
-                track_controls(true, true, false, style),
-                TrackControls::None
-            );
-            assert_eq!(
-                track_controls(true, false, false, style),
-                TrackControls::None
-            );
+        for searched_song in [false, true] {
+            for signed_in in [false, true] {
+                assert_eq!(
+                    track_controls(true, signed_in, false, searched_song),
+                    TrackControls::None
+                );
+            }
         }
         assert_eq!(
-            track_controls(false, false, false, RowStyle::Search),
+            track_controls(false, false, false, true),
             TrackControls::MenuOnly
         );
         assert_eq!(
-            track_controls(false, true, false, RowStyle::Search),
+            track_controls(false, true, false, true),
+            TrackControls::Full
+        );
+        // A guest's search result that is an episode.
+        assert_eq!(
+            track_controls(false, false, false, false),
             TrackControls::Full
         );
         assert_eq!(
-            track_controls(false, true, true, RowStyle::Playlist),
+            track_controls(false, true, true, false),
             TrackControls::Full
         );
     }
