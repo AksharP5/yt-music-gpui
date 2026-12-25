@@ -4156,3 +4156,33 @@ fn escape_closes_guide_drawer_and_returns_focus_to_guide_toggle() -> anyhow::Res
         });
     })
 }
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_held_key_keeps_changing_the_volume_but_mutes_and_changes_repeat_once() -> anyhow::Result<()> {
+    use crate::library::Repeat;
+    use gpui::{KeyDownEvent, Keystroke};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let mut hold = |view: &mut crate::app::Music, key: &'static str| {
+                for is_held in [false, true, true] {
+                    let event = KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held,
+                        prefer_character_input: false,
+                    };
+                    view.key_down(&event, window, cx);
+                }
+            };
+            view.library.volume = 20.;
+            hold(view, "=");
+            assert_eq!(view.library.volume, 50.);
+            hold(view, "m");
+            assert!(view.library.muted);
+            view.library.repeat = Repeat::Off;
+            hold(view, "r");
+            assert_eq!(view.library.repeat, Repeat::All);
+        });
+    })
+}
