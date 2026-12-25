@@ -500,10 +500,7 @@ fn dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet() -
             ),
             (
                 "Delete playlist",
-                Overlay::DeletePlaylist {
-                    id: "PL1".into(),
-                    title: "A playlist".into(),
-                },
+                Overlay::DeletePlaylist { id: "PL1".into() },
             ),
         ];
         let sizes = [
@@ -577,10 +574,17 @@ fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
             ),
             (
                 "Delete playlist",
-                Overlay::DeletePlaylist {
-                    id: "PL1".into(),
-                    title: "A playlist".into(),
-                },
+                Overlay::DeletePlaylist { id: "PL1".into() },
+            ),
+            (
+                "Unsubscribe",
+                Overlay::Unsubscribe(crate::catalog::Collection {
+                    id: "UC1".into(),
+                    title: "An artist whose name runs over several lines ".repeat(6),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                    details: Default::default(),
+                }),
             ),
         ];
         for (width, height) in [(360., 480.), (432., 480.), (534., 600.), (1320., 860.)] {
@@ -603,8 +607,16 @@ fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
                 let Some(placed) = placed else {
                     panic!("{case} was not drawn");
                 };
+                let widest = match dialog {
+                    Overlay::DeletePlaylist { .. } | Overlay::Unsubscribe(_) => px(688.),
+                    _ => px(480.),
+                };
                 if matches!(dialog, Overlay::Chapters(_)) {
                     ui.update(|view, win, cx| view.close_overlay(win, cx));
+                } else if widest > px(480.) {
+                    // Cancel is the first of its two buttons.
+                    ui.key("tab").await;
+                    ui.key("enter").await;
                 } else {
                     // Its dismiss action is the last 48 px row above the dialog's 28 px padding.
                     ui.click(
@@ -625,8 +637,10 @@ fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
                     inset == 0. || !placed.intersects(&buttons),
                     "{case} meets the window buttons: {placed:?}"
                 );
-                if width >= 534. {
-                    assert_eq!(placed.size.width, px(480.), "{case}");
+                if matches!(dialog, Overlay::DeletePlaylist { .. }) {
+                    assert!(placed.size.width < px(340.), "{case} is {placed:?}");
+                } else if px(width) >= widest + px(80.) {
+                    assert_eq!(placed.size.width, widest, "{case}");
                 }
             }
         }

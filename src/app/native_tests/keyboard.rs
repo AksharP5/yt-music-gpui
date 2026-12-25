@@ -1335,7 +1335,7 @@ mod focus_return {
                 tabs: 15,
                 open: Input::Keys(&["enter"]),
                 opened: |view| matches!(view.overlay_kind(), Some(Overlay::DeletePlaylist { .. })),
-                close: &[Input::Keys(&["shift-tab", "enter"])],
+                close: &[Input::Keys(&["tab", "enter"])],
                 back: Back::Opener,
             },
             Row {

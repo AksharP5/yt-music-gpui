@@ -4799,6 +4799,55 @@ fn failed_page_reload_clears_reload_state_so_press_link_keeps_working() -> Resul
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn an_artists_subscribed_button_asks_before_unsubscribing() -> Result<()> {
+    check_cache_window(async move |mut ui| {
+        let submitted = ui.update(|view, window, cx| {
+            let (commands, submitted) = async_channel::unbounded();
+            view.account_commands = commands;
+            window.resize(gpui::size(px(1280.), px(800.)));
+            view.navigate(Route::Browse(BrowseLink::new("UCasks", "Artist")), cx);
+            let mut artist = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicImmersiveHeaderRenderer":{
+                    "title":{"simpleText":"Artist"}
+                }},"contents":[]}),
+                "Artist",
+            )
+            .unwrap();
+            artist.header.as_mut().unwrap().subscribed = Some(true);
+            reply(view, artist, cx);
+            submitted
+        });
+        ui.frame().await;
+        for keys in [["tab", "enter"], ["shift-tab", "enter"]] {
+            assert!(submitted.is_empty());
+            let subscribed = point(px(410.), px(364.));
+            ui.hover(subscribed).await;
+            ui.click(subscribed, gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(matches!(
+                    view.overlay_kind(),
+                    Some(crate::app::Overlay::Unsubscribe(_))
+                ));
+            });
+            for key in keys {
+                ui.key(key).await;
+            }
+            ui.frame().await;
+        }
+        ui.update(|view, _, _| assert!(view.overlay.is_none()));
+        let account::Command::Apply { mutation, .. } = submitted.try_recv().unwrap() else {
+            panic!("Unsubscribe must submit the change");
+        };
+        assert!(matches!(
+            *mutation,
+            Mutation::CollectionLibrary { collection, save: false } if collection.id == "UCasks"
+        ));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn delete_playlist_dialog_opens_without_an_earlier_error() -> Result<()> {
     check_cache_window(async move |mut ui| {
         ui.update(|view, window, cx| {

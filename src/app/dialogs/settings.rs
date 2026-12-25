@@ -646,24 +646,6 @@ impl Music {
 
     /// music.youtube.com's confirmation before it clears a guest's watch history.
     fn clear_history_dialog(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let action = |id: &'static str, label: &'static str, color: u32| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .keyboard_control_on(self.theme, rgb(0x282828))
-                .h(px(36.))
-                .px(px(16.))
-                .flex()
-                .items_center()
-                .rounded(px(18.))
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(color))
-                .cursor_pointer()
-                .hover(|style| style.bg(gpui::white().opacity(0.1)))
-                .child(label)
-        };
         overlay_surface()
             .id("clear-history-dialog")
             .role(Role::AlertDialog)
@@ -673,7 +655,7 @@ impl Music {
             .flex()
             .flex_col()
             .rounded(px(12.))
-            .bg(rgb(0x282828))
+            .bg(rgb(super::CONFIRM_BACKGROUND))
             .border_1()
             .border_color(rgb(0x4e4e4e))
             .shadow(super::dialog_shadow())
@@ -708,23 +690,26 @@ impl Music {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        action("cancel-clear-history", "Cancel", 0xf1f1f1)
+                        self.confirm_button("cancel-clear-history", "Cancel", 0xf1f1f1)
                             .track_focus(&self.settings_selection_focus)
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.close_settings_menu(window, cx)
                             })),
                     )
                     .child(
-                        action("confirm-clear-history", "Clear watch history", 0x3ea6ff).on_click(
-                            cx.listener(|view, _, window, cx| {
-                                view.library.recent.clear();
-                                view.save();
-                                if view.route == Route::Recent {
-                                    view.reload_current_page(cx);
-                                }
-                                view.close_settings_menu(window, cx);
-                            }),
-                        ),
+                        self.confirm_button(
+                            "confirm-clear-history",
+                            "Clear watch history",
+                            0x3ea6ff,
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.library.recent.clear();
+                            view.save();
+                            if view.route == Route::Recent {
+                                view.reload_current_page(cx);
+                            }
+                            view.close_settings_menu(window, cx);
+                        })),
                     ),
             )
     }

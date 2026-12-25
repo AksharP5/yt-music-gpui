@@ -2404,7 +2404,7 @@ fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
             view.delete_playlist_prompt(window, cx);
         });
         ui.frame().await;
-        for key in ["shift-tab", "shift-tab", "enter"] {
+        for key in ["shift-tab", "enter"] {
             ui.key(key).await;
         }
         ui.update(|view, _, _| {

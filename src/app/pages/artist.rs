@@ -749,7 +749,6 @@ impl Music {
                     }
                     return;
                 }
-                window.focus(&view.focus, cx);
                 let Route::Browse(link) = &view.route else {
                     return;
                 };
@@ -760,10 +759,16 @@ impl Music {
                     thumbnail: None,
                     details: Default::default(),
                 };
+                if subscribed {
+                    view.error = None;
+                    view.open_overlay(Overlay::Unsubscribe(collection), window, cx);
+                    return;
+                }
+                window.focus(&view.focus, cx);
                 view.mutate(
                     Mutation::CollectionLibrary {
                         collection,
-                        save: !subscribed,
+                        save: true,
                     },
                     cx,
                 );
