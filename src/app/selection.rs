@@ -207,7 +207,7 @@ impl Music {
                                 .child(count),
                         )
                         .child(
-                            action("selection-save", "menu-save-playlist", "Save to playlist")
+                            action("selection-save", "save-playlist", "Save to playlist")
                                 .when(self.account.is_none(), |button| {
                                     button.relative().child(
                                         canvas(

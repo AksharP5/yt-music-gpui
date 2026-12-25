@@ -296,7 +296,7 @@ impl Music {
                     .child(
                         result_action(
                             "featured-save",
-                            "search-save",
+                            "save-playlist",
                             "Save",
                             false,
                             button_width,
@@ -769,7 +769,7 @@ impl Music {
                 .items_center()
                 .text_center()
                 .text_color(rgb(0x717171))
-                .child(icon("search-empty", 96., rgb(0x606060).into()))
+                .child(icon("search", 96., rgb(0x606060).into()))
                 .child(
                     div()
                         .mt(px(16.))
@@ -898,6 +898,6 @@ pub(in crate::app) fn search_chip(
         })
         .map(|chip| match label {
             Some(label) => chip.child(label),
-            None => chip.child(icon("search-clear", 24., theme.bg)),
+            None => chip.child(icon("close", 24., theme.bg)),
         })
 }

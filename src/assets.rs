@@ -4,262 +4,119 @@ use gpui::{
     SharedString, Size, SvgSize, font,
 };
 use std::{borrow::Cow, sync::Arc};
+
+macro_rules! icons {
+    ($($name:literal)*) => {
+        &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*]
+    };
+}
+
+const ICONS: &[(&str, &[u8])] = icons!(
+    "add-circle"
+    "arrow-back"
+    "back"
+    "badge-artist"
+    "badge-verified"
+    "bookmark"
+    "bookmark-filled"
+    "captions"
+    "captions-on"
+    "chart-down"
+    "chart-same"
+    "chart-up"
+    "check"
+    "close"
+    "collapse"
+    "comment-pin"
+    "description"
+    "drag-handle"
+    "error"
+    "error-filled"
+    "exit-fullscreen"
+    "expand-less"
+    "expand-more"
+    "explicit"
+    "explore-filled"
+    "explore-outlined"
+    "feedback"
+    "forward"
+    "fullscreen"
+    "help"
+    "history"
+    "home-filled"
+    "home-outlined"
+    "info"
+    "logo"
+    "logout"
+    "menu"
+    "menu-add-queue"
+    "menu-album"
+    "menu-artist"
+    "menu-credits"
+    "menu-delete"
+    "menu-down"
+    "menu-eye"
+    "menu-eye-off"
+    "menu-not-interested"
+    "menu-play-next"
+    "menu-remove"
+    "menu-report"
+    "menu-share"
+    "menu-sleep"
+    "menu-stats"
+    "menu-up"
+    "mini-player"
+    "mix"
+    "mood"
+    "more"
+    "music"
+    "mute"
+    "new-releases"
+    "next"
+    "pause"
+    "play"
+    "player-controls"
+    "playlist-add-check"
+    "playlist-pin"
+    "plus"
+    "podcasts"
+    "policy"
+    "premium"
+    "previous"
+    "repeat"
+    "repeat-on"
+    "repeat-one"
+    "save-playlist"
+    "search"
+    "settings"
+    "share-email"
+    "share-facebook"
+    "share-linkedin"
+    "share-messages"
+    "share-pinterest"
+    "share-reddit"
+    "share-whatsapp"
+    "share-x"
+    "shuffle"
+    "shuffle-on"
+    "sign-in"
+    "sort"
+    "switch-account"
+    "thumb-down"
+    "thumb-down-filled"
+    "thumb-up"
+    "thumb-up-filled"
+    "trending-up"
+    "volume"
+);
+
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        Ok(match path {
-            "sort" => Some(Cow::Borrowed(include_bytes!("../assets/icons/sort.svg"))),
-            "error" => Some(Cow::Borrowed(include_bytes!("../assets/icons/error.svg"))),
-            "error-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/error-filled.svg"
-            ))),
-            "chart-up" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/chart-up.svg"
-            ))),
-            "chart-down" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/chart-down.svg"
-            ))),
-            "chart-same" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/chart-same.svg"
-            ))),
-            "comment-expand" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/comment-expand.svg"
-            ))),
-            "comment-collapse" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/comment-collapse.svg"
-            ))),
-            "play" => Some(Cow::Borrowed(include_bytes!("../assets/icons/play.svg"))),
-            "pause" => Some(Cow::Borrowed(include_bytes!("../assets/icons/pause.svg"))),
-            "next" => Some(Cow::Borrowed(include_bytes!("../assets/icons/next.svg"))),
-            "previous" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/previous.svg"
-            ))),
-            "explore" => Some(Cow::Borrowed(include_bytes!("../assets/icons/explore.svg"))),
-            "search" => Some(Cow::Borrowed(include_bytes!("../assets/icons/search.svg"))),
-            "search-empty" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/search-empty.svg"
-            ))),
-            "bookmark" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/bookmark.svg"
-            ))),
-            "bookmark-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/bookmark-filled.svg"
-            ))),
-            "history" => Some(Cow::Borrowed(include_bytes!("../assets/icons/history.svg"))),
-            "sign-in" => Some(Cow::Borrowed(include_bytes!("../assets/icons/sign-in.svg"))),
-            "check" => Some(Cow::Borrowed(include_bytes!("../assets/icons/check.svg"))),
-            "expand-more" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/expand-more.svg"
-            ))),
-            "player-controls" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/player-controls.svg"
-            ))),
-            "volume" => Some(Cow::Borrowed(include_bytes!("../assets/icons/volume.svg"))),
-            "mute" => Some(Cow::Borrowed(include_bytes!("../assets/icons/mute.svg"))),
-            "plus" => Some(Cow::Borrowed(include_bytes!("../assets/icons/plus.svg"))),
-            "add-circle" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/add-circle.svg"
-            ))),
-            "search-clear" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/search-clear.svg"
-            ))),
-            "search-save" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/search-save.svg"
-            ))),
-            "close" => Some(Cow::Borrowed(include_bytes!("../assets/icons/close.svg"))),
-            "back" => Some(Cow::Borrowed(include_bytes!("../assets/icons/back.svg"))),
-            "arrow-back" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/arrow-back.svg"
-            ))),
-            "forward" => Some(Cow::Borrowed(include_bytes!("../assets/icons/forward.svg"))),
-            "shuffle" => Some(Cow::Borrowed(include_bytes!("../assets/icons/shuffle.svg"))),
-            "shuffle-on" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/shuffle-on.svg"
-            ))),
-            "captions" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/captions.svg"
-            ))),
-            "captions-on" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/captions-on.svg"
-            ))),
-            "repeat" => Some(Cow::Borrowed(include_bytes!("../assets/icons/repeat.svg"))),
-            "repeat-on" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/repeat-on.svg"
-            ))),
-            "repeat-one" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/repeat-one.svg"
-            ))),
-            "music" => Some(Cow::Borrowed(include_bytes!("../assets/icons/music.svg"))),
-            "explicit" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/explicit.svg"
-            ))),
-            "home-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/home-filled.svg"
-            ))),
-            "explore-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/explore-filled.svg"
-            ))),
-            "new-releases" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/new-releases.svg"
-            ))),
-            "trending-up" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/trending-up.svg"
-            ))),
-            "mood" => Some(Cow::Borrowed(include_bytes!("../assets/icons/mood.svg"))),
-            "podcasts" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/podcasts.svg"
-            ))),
-            "mix" => Some(Cow::Borrowed(include_bytes!("../assets/icons/mix.svg"))),
-            "home-outlined" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/home-outlined.svg"
-            ))),
-            "explore-outlined" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/explore-outlined.svg"
-            ))),
-            "settings" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/settings.svg"
-            ))),
-            "fullscreen" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/fullscreen.svg"
-            ))),
-            "mini-player" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/mini-player.svg"
-            ))),
-            "exit-fullscreen" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/exit-fullscreen.svg"
-            ))),
-            "info" => Some(Cow::Borrowed(include_bytes!("../assets/icons/info.svg"))),
-            "help" => Some(Cow::Borrowed(include_bytes!("../assets/icons/help.svg"))),
-            "premium" => Some(Cow::Borrowed(include_bytes!("../assets/icons/premium.svg"))),
-            "policy" => Some(Cow::Borrowed(include_bytes!("../assets/icons/policy.svg"))),
-            "feedback" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/feedback.svg"
-            ))),
-            "menu" => Some(Cow::Borrowed(include_bytes!("../assets/icons/menu.svg"))),
-            "more" => Some(Cow::Borrowed(include_bytes!("../assets/icons/more.svg"))),
-            "thumb-up" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/thumb-up.svg"
-            ))),
-            "thumb-up-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/thumb-up-filled.svg"
-            ))),
-            "thumb-down" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/thumb-down.svg"
-            ))),
-            "playlist-add-check" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/playlist-add-check.svg"
-            ))),
-            "badge-artist" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/badge-artist.svg"
-            ))),
-            "badge-verified" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/badge-verified.svg"
-            ))),
-            "comment-pin" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/comment-pin.svg"
-            ))),
-            "playlist-pin" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/playlist-pin.svg"
-            ))),
-            "description" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/description.svg"
-            ))),
-            "logout" => Some(Cow::Borrowed(include_bytes!("../assets/icons/logout.svg"))),
-            "switch-account" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/switch-account.svg"
-            ))),
-            "drag-handle" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/drag-handle.svg"
-            ))),
-            "collapse" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/collapse.svg"
-            ))),
-            "thumb-down-filled" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/thumb-down-filled.svg"
-            ))),
-            "menu-mix" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-mix.svg"
-            ))),
-            "menu-play-next" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-play-next.svg"
-            ))),
-            "menu-add-queue" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-add-queue.svg"
-            ))),
-            "menu-library" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-library.svg"
-            ))),
-            "menu-like" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-like.svg"
-            ))),
-            "menu-save-playlist" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-save-playlist.svg"
-            ))),
-            "menu-remove" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-remove.svg"
-            ))),
-            "menu-album" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-album.svg"
-            ))),
-            "menu-artist" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-artist.svg"
-            ))),
-            "menu-credits" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-credits.svg"
-            ))),
-            "menu-share" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-share.svg"
-            ))),
-            "menu-eye" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-eye.svg"
-            ))),
-            "menu-eye-off" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-eye-off.svg"
-            ))),
-            "menu-not-interested" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-not-interested.svg"
-            ))),
-            "menu-sleep" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-sleep.svg"
-            ))),
-            "menu-report" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-report.svg"
-            ))),
-            "menu-stats" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-stats.svg"
-            ))),
-            "menu-delete" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-delete.svg"
-            ))),
-            "menu-up" => Some(Cow::Borrowed(include_bytes!("../assets/icons/menu-up.svg"))),
-            "menu-down" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/menu-down.svg"
-            ))),
-            "share-whatsapp" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-whatsapp.svg"
-            ))),
-            "share-facebook" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-facebook.svg"
-            ))),
-            "share-x" => Some(Cow::Borrowed(include_bytes!("../assets/icons/share-x.svg"))),
-            "share-messages" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-messages.svg"
-            ))),
-            "share-email" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-email.svg"
-            ))),
-            "share-reddit" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-reddit.svg"
-            ))),
-            "share-pinterest" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-pinterest.svg"
-            ))),
-            "share-linkedin" => Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/share-linkedin.svg"
-            ))),
-            "logo" => Some(Cow::Borrowed(include_bytes!("../assets/icons/logo.svg"))),
-            _ => None,
-        })
+        Ok(ICONS
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
     fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
         Ok(Vec::new())
