@@ -1252,6 +1252,7 @@ impl Music {
         let adjusting_volume = self.drag == Some(Drag::Volume);
         let repeat = self.library.repeat;
         let shuffled = self.shuffle_state().unwrap_or(false);
+        let (repeat_glyph, repeat_label) = repeat_control(repeat);
         let captions = !expanded && self.has_captions();
         div()
             .w(px(if captions { 284. } else { 236. }))
@@ -1365,16 +1366,8 @@ impl Music {
             })
             .child(tinted_control(
                 "repeat",
-                if repeat == Repeat::One {
-                    "repeat-one"
-                } else {
-                    "repeat"
-                },
-                match repeat {
-                    Repeat::Off => "Repeat off",
-                    Repeat::All => "Repeat all",
-                    Repeat::One => "Repeat one",
-                },
+                repeat_glyph,
+                repeat_label,
                 if repeat == Repeat::Off {
                     rgb(INACTIVE).into()
                 } else {
@@ -1387,7 +1380,7 @@ impl Music {
             .child(
                 tinted_control(
                     "shuffle",
-                    "shuffle",
+                    shuffle_glyph(shuffled),
                     "Shuffle",
                     if shuffled {
                         theme.text
@@ -1400,6 +1393,20 @@ impl Music {
                 )
                 .aria_toggled(shuffled.into()),
             )
+    }
+}
+
+/// Shuffle's glyph, which gains a dot while it is on.
+pub(in crate::app) fn shuffle_glyph(shuffled: bool) -> &'static str {
+    if shuffled { "shuffle-on" } else { "shuffle" }
+}
+
+/// Repeat's glyph and name.
+pub(in crate::app) fn repeat_control(repeat: Repeat) -> (&'static str, &'static str) {
+    match repeat {
+        Repeat::Off => ("repeat", "Repeat off"),
+        Repeat::All => ("repeat-on", "Repeat all"),
+        Repeat::One => ("repeat-one", "Repeat one"),
     }
 }
 

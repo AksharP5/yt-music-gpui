@@ -292,7 +292,7 @@ impl Music {
                 .px(px(12.))
                 .pt(px(24.))
                 .text_size(px(text))
-                .line_height(px(20.))
+                .line_height(relative(1.2))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(gpui::white().opacity(0.5))
                 .child(if layout.autoplay_off {
