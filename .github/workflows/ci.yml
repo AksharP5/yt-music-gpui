@@ -25,17 +25,17 @@ env:
 # for a long time. The LINUX_RUNNER variable names a runner to use instead. Main uses it too, because
 # a build cache only works on the kind of machine that saved it. Forks and releases stay on GitHub.
 jobs:
-  # Branches must be up to date to merge, so a squash merge gives main exactly the files its pull
-  # request tested. Main then runs again only when the merge could change the build caches. If
+  # Skips everything when these exact files already passed, which required checks count as a pass.
+  # Main then runs again only when the merge could change the build caches. A pull request stacked on
+  # another is tested with it, so after the first merges, rebasing the second changes no files. If
   # GitHub can't be asked, everything runs.
   tested:
-    if: github.event_name == 'push'
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    if: github.event_name == 'push' || github.event.action == 'synchronize'
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     outputs:
       skip: ${{ steps.compare.outputs.skip }}
     steps:
@@ -45,15 +45,18 @@ jobs:
           REPO: repos/${{ github.repository }}
         run: |
           tested() {
-            head=$(gh api "$REPO/commits/$GITHUB_SHA/pulls" --jq 'map(select(.merge_commit_sha == env.GITHUB_SHA))[0].head.sha // empty') &&
-              [[ -n "$head" ]] &&
-              [[ $(gh api "$REPO/git/commits/$head" --jq .tree.sha) == $(gh api "$REPO/git/commits/$GITHUB_SHA" --jq .tree.sha) ]] &&
-              (($(gh api "$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" --jq .total_count) > 0)) &&
-              files=$(gh api "$REPO/commits/$GITHUB_SHA" --paginate --jq '.files[].filename') &&
+            tree=$(gh api "$REPO/git/commits/$GITHUB_SHA" --jq .tree.sha) &&
+              # Forks can upload any file under any name, so only this repository's runs count.
+              run=$(gh api "$REPO/actions/artifacts?name=tested-$tree" --jq '
+                [.artifacts[] | select(.expired == false and
+                  .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty') &&
+              [[ -n "$run" ]] || return
+            [[ $GITHUB_EVENT_NAME == pull_request ]] && return
+            files=$(gh api "$REPO/commits/$GITHUB_SHA" --paginate --jq '.files[].filename') &&
               ! grep -E '^(Cargo\.(toml|lock)$|\.github/)' <<< "$files"
           }
           if tested; then
-            echo "The pull request at $head tested these exact files."
+            echo "Run $run tested these exact files."
             echo 'skip=true' >> "$GITHUB_OUTPUT"
           fi
 
@@ -290,6 +293,31 @@ jobs:
         run: sudo mount -t tmpfs -o mode=1777,size=4g tmpfs /tmp
       - name: Run the native window tests
         run: bin/test-native --offline --displays 8
+
+  # Records that every check passed on these files, for the first job above to find.
+  passed:
+    needs: [check, macos, windows, performance, native]
+    # Neither the default condition nor needs.* works here: both count the first job above, which is
+    # often skipped.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' &&
+      needs.check.result == 'success' && needs.macos.result == 'success' &&
+      needs.windows.result == 'success' && needs.performance.result == 'success' &&
+      needs.native.result == 'success' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    steps:
+      - id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_SHA" > tested
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tested-${{ steps.tree.outputs.sha }}
+          path: tested
+          overwrite: true
+          retention-days: 14
 
   release-test:
     if: github.event_name == 'workflow_dispatch'
