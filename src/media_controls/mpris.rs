@@ -1,7 +1,7 @@
 //! MPRIS over the D-Bus session bus.
 
 use super::{Event, PlaybackStatus, Published, State, TrayControls, tray::Tray};
-use crate::{library::Repeat, player::PlaybackSpeed};
+use crate::{catalog::larger_cover, library::Repeat, player::PlaybackSpeed};
 use anyhow::Result;
 use std::{
     collections::HashMap,
@@ -60,7 +60,7 @@ fn metadata_values(state: &State) -> Properties {
         values.insert("xesam:album", owned(album.as_str()));
     }
     if let Some(url) = &track.art_url {
-        values.insert("mpris:artUrl", owned(url.as_str()));
+        values.insert("mpris:artUrl", owned(larger_cover(url).0));
     }
     values
 }

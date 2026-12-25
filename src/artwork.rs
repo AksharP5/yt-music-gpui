@@ -1,4 +1,4 @@
-use crate::catalog::temporary_failure;
+use crate::catalog::{larger_cover, temporary_failure};
 use gpui::{Pixels, RenderImage, Size};
 use image::{AnimationDecoder, ImageDecoder};
 use sha1::{Digest, Sha1};
@@ -60,6 +60,8 @@ const MAX_SIDE: u32 = 4096;
 const MAX_STAND_IN_STRETCH: f32 = 1.5;
 /// The widest fixed-size video still the catalog lists (`hqdefault`).
 const LISTED_STILL_WIDTH: u32 = 480;
+/// The width of the smaller copy the catalog lists of a podcast's cover.
+const LISTED_COVER_WIDTH: u32 = 226;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Resolution {
@@ -551,6 +553,13 @@ fn sources(url: &str, resolution: Resolution) -> Vec<String> {
         return vec![url.to_owned()];
     }
     let (width, height) = resolution.box_size();
+    if let (listed, Some(larger)) = larger_cover(url) {
+        return if width.max(height) > LISTED_COVER_WIDTH {
+            vec![larger.to_owned(), listed.to_owned()]
+        } else {
+            vec![listed.to_owned()]
+        };
+    }
     if let Some(sized) = google_sized(url, width, height) {
         return vec![sized];
     }
@@ -1902,6 +1911,17 @@ mod tests {
         );
         let library = "https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-music.png";
         assert_eq!(sources(library, HERO), [library]);
+        // A podcast's cover is listed in two fixed sizes: a card needs the larger on a dense display.
+        let copy = |width: u32| {
+            format!("https://i.ytimg.com/pl_c/PLa/studio_square_thumbnail.jpg?sqp={width}&rs=b")
+        };
+        let podcast = crate::catalog::thumbnail(&serde_json::json!({"thumbnails": [
+            {"url": copy(120), "width": 120}, {"url": copy(226), "width": 226},
+            {"url": copy(544), "width": 544}
+        ]}))
+        .unwrap();
+        assert_eq!(sources(&podcast, cover(180., 1.)), [copy(226)]);
+        assert_eq!(sources(&podcast, cover(180., 2.)), [copy(544), copy(226)]);
     }
 
     #[test]

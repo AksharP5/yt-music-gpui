@@ -92,17 +92,39 @@ pub(super) fn find_each<'a, const N: usize>(
 }
 
 pub(crate) fn thumbnail(value: &Value) -> Option<String> {
-    find(value, "thumbnails")?
-        .as_array()?
+    listed_thumbnail(find(value, "thumbnails")?)
+}
+
+/// The listed picture closest to a card's size. Podcast covers come in fixed sizes whose URLs
+/// can't be derived from each other, so those carry the largest one for [`larger_cover`].
+pub(super) fn listed_thumbnail(thumbnails: &Value) -> Option<String> {
+    let width = |thumbnail: &&Value| thumbnail["width"].as_u64().unwrap_or(0);
+    let secure = |thumbnail: &&Value| {
+        thumbnail["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://"))
+    };
+    let listed = entries(thumbnails)
+        .filter(secure)
+        .min_by_key(|thumbnail| width(thumbnail).abs_diff(360))?;
+    let largest = entries(thumbnails).filter(secure).max_by_key(width)?;
+    let url = listed["url"].as_str()?;
+    let fixed = ["pl_c", "podcasts_artwork"]
         .iter()
-        .filter(|t| {
-            t["url"]
-                .as_str()
-                .is_some_and(|url| url.starts_with("https://"))
-        })
-        .min_by_key(|t| t["width"].as_u64().unwrap_or(0).abs_diff(360))?["url"]
-        .as_str()
-        .map(str::to_owned)
+        .any(|kind| url.starts_with(&format!("https://i.ytimg.com/{kind}/")));
+    Some(if fixed && width(&largest) > width(&listed) {
+        format!("{url}#{}", largest["url"].as_str()?)
+    } else {
+        url.to_owned()
+    })
+}
+
+/// A cover's URL and, if [`listed_thumbnail`] found one, that of a larger copy.
+pub(crate) fn larger_cover(url: &str) -> (&str, Option<&str>) {
+    match url.split_once('#') {
+        Some((listed, larger)) => (listed, Some(larger)),
+        None => (url, None),
+    }
 }
 
 pub(crate) fn duration(s: &str) -> Option<u64> {
