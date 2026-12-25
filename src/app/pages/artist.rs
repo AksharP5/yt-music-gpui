@@ -398,19 +398,17 @@ impl Music {
             .size(px(36.));
         // Shuffle and Mix are 136px with 8px after each, and the narrow
         // Subscribe spans both.
+        let described = !narrow && !self.page.description.is_empty();
+        let gap = px(if described { 26. } else { 16. });
         let actions = match subscription {
             Some(subscribe) if narrow => div()
-                .mt(px(16.))
+                .mt(gap)
                 .flex()
                 .flex_col()
                 .child(subscribe.w(px(if phone { 204. } else { 288. })).mb(px(18.)))
                 .child(actions.child(menu)),
-            Some(subscribe) => div()
-                .mt(px(26.))
-                .child(actions.child(subscribe).child(menu)),
-            None => div()
-                .mt(px(if narrow { 16. } else { 26. }))
-                .child(actions.child(menu)),
+            Some(subscribe) => div().mt(gap).child(actions.child(subscribe).child(menu)),
+            None => div().mt(gap).child(actions.child(menu)),
         };
         let open = biography.read(cx).open;
         let toggle = biography.read(cx).toggle.clone();
@@ -667,7 +665,7 @@ impl Music {
                         .child(header.subtitle),
                 )
             })
-            .when(!narrow && !self.page.description.is_empty(), |d| {
+            .when(described, |d| {
                 let lines = if open { BIOGRAPHY_LINES } else { 2 };
                 d.child(
                     div()
