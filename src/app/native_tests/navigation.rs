@@ -3930,7 +3930,7 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
                 .background_executor()
                 .spawn(async move { Ok(pending.recv().await?) });
             let loaded = view.apply_collection_tracks(load, cx, |view, tracks, _, cx| {
-                view.play_next(tracks, cx);
+                view.add_to_queue(crate::library::QueuePlace::Next, tracks, cx);
             });
             (loaded, vec![duplicate, extra.clone()])
         });
@@ -3969,6 +3969,44 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
             assert_eq!(view.library.queue.tracks[1].artist, "From Play next");
             assert_eq!(view.library.queue.tracks[3].artist, "Synthetic artist");
             assert!(view.overlay.is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn songs_added_while_a_playlist_loads_join_its_queue() -> Result<()> {
+    use crate::{library::QueuePlace, watch::Watch};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let songs = view.page.tracks();
+            view.library.queue.replace(vec![songs[0].clone()], 0);
+            view.start_queue(super::playlist("PLsuperseded"), cx);
+            view.add_to_queue(QueuePlace::End, vec![songs[5].clone()], cx);
+
+            view.start_queue(super::playlist("PLloading"), cx);
+            view.add_to_queue(QueuePlace::End, vec![songs[3].clone()], cx);
+            view.add_to_queue(QueuePlace::Next, vec![songs[4].clone()], cx);
+            let jobs = view.playback_jobs.captured();
+            let job = std::iter::from_fn(|| jobs.try_recv().ok()).last().unwrap();
+            let reply = job.watch_result(Ok(Watch {
+                current: Some(songs[1].clone()),
+                current_index: Some(0),
+                queue: songs[1..3].to_vec(),
+                ..Watch::default()
+            }));
+            view.playback_result(reply, cx);
+            let titles: Vec<_> = view
+                .library
+                .queue
+                .tracks
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect();
+            assert_eq!(titles, ["Song 2", "Song 5", "Song 3", "Song 4"]);
         });
     })
 }

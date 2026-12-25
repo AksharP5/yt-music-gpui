@@ -398,6 +398,9 @@ impl Music {
                                 &watch,
                                 session,
                             );
+                            for (place, tracks) in pending.into_iter().flat_map(|read| read.added) {
+                                self.library.queue.add(place, tracks);
+                            }
                             self.pending_advance = None;
                             self.autoplay_seeded = true;
                             self.notice = None;
@@ -1210,14 +1213,25 @@ impl Music {
         } else {
             "Song"
         };
-        self.library.queue.enqueue([track]);
-        self.queue_changed(cx);
+        self.add_to_queue(QueuePlace::End, vec![track], cx);
         self.show_toast(format!("{kind} added to queue"), cx);
     }
 
-    pub(in crate::app) fn play_next(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
-        self.cancel_queue_drag();
-        self.library.queue.play_next(tracks);
+    pub(in crate::app) fn add_to_queue(
+        &mut self,
+        place: QueuePlace,
+        tracks: Vec<Track>,
+        cx: &mut Context<Self>,
+    ) {
+        if place == QueuePlace::Next {
+            self.cancel_queue_drag();
+        }
+        if let Some(pending) = &mut self.watch_pending
+            && pending.request.replaces_queue()
+        {
+            pending.added.push((place, tracks.clone()));
+        }
+        self.library.queue.add(place, tracks);
         self.queue_changed(cx);
     }
 

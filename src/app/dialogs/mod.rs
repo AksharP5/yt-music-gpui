@@ -1836,11 +1836,10 @@ impl Music {
                     Some(self.menu_action(id, label, cx, move |view, _, cx| {
                         let queue = move |view: &mut Self, tracks, cx: &mut Context<Self>| {
                             if next {
-                                view.play_next(tracks, cx);
+                                view.add_to_queue(QueuePlace::Next, tracks, cx);
                                 view.show_toast(format!("{kind} will play next"), cx);
                             } else {
-                                view.library.queue.enqueue(tracks);
-                                view.queue_changed(cx);
+                                view.add_to_queue(QueuePlace::End, tracks, cx);
                                 view.show_toast(format!("{kind} added to queue"), cx);
                             }
                         };

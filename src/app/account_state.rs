@@ -52,6 +52,8 @@ pub(super) struct PendingSongRead<T> {
     pub request: T,
     library_edits: HashMap<String, (Track, bool)>,
     protected_ratings: HashSet<String>,
+    /// Songs added to the queue that this read replaces, for the new one to take over.
+    pub added: Vec<(QueuePlace, Vec<Track>)>,
 }
 
 impl<T> PendingSongRead<T> {
@@ -60,6 +62,7 @@ impl<T> PendingSongRead<T> {
             request,
             library_edits: HashMap::new(),
             protected_ratings: HashSet::new(),
+            added: Vec::new(),
         }
     }
 

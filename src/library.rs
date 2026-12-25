@@ -168,6 +168,13 @@ pub struct LastPosition {
     pub duration: Option<f64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QueuePlace {
+    /// After the playing song.
+    Next,
+    End,
+}
+
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Queue {
@@ -378,6 +385,13 @@ impl Queue {
         true
     }
     /// Insert songs after the current one, as Play next does.
+    pub fn add(&mut self, place: QueuePlace, tracks: Vec<Track>) {
+        match place {
+            QueuePlace::Next => self.play_next(tracks),
+            QueuePlace::End => self.enqueue(tracks),
+        }
+    }
+
     pub fn play_next(&mut self, tracks: Vec<Track>) {
         let at = self.index.map_or(0, |i| i + 1);
         let count = tracks.len();

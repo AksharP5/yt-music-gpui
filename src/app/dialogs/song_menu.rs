@@ -225,7 +225,7 @@ impl SongMenu {
                 } else {
                     "Song"
                 };
-                view.play_next(vec![track.clone()], cx);
+                view.add_to_queue(QueuePlace::Next, vec![track.clone()], cx);
                 view.show_toast(format!("{kind} will play next"), cx);
             }
             AddToQueue => view.enqueue(track.clone(), cx),
