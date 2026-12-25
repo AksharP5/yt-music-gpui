@@ -148,6 +148,8 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     }
     let id = endpoint?.pointer("/browseEndpoint/browseId")?.as_str()?;
     let mut details = collection_details(row, id);
+    let (thumbnail, wide) = thumbnail_info(row.get("thumbnailRenderer").unwrap_or(row));
+    details.wide_thumbnail = wide;
     let subtitle = metadata.into_iter().find_map(|value| {
         let label = text(value);
         (!label.is_empty()).then_some((value, label))
@@ -173,7 +175,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         id: id.to_owned(),
         title,
         subtitle: subtitle.map(|(_, label)| label).unwrap_or_default(),
-        thumbnail: thumbnail(row.get("thumbnailRenderer").unwrap_or(row)),
+        thumbnail,
         details,
     }))
 }
@@ -311,6 +313,7 @@ pub(super) fn collection_details(row: &Value, browse_id: &str) -> CollectionDeta
             badge.pointer("/textBadgeRenderer/label/runs/0/text").and_then(Value::as_str)
                 == Some("NEW")
         }),
+        wide_thumbnail: false,
         rank: ChartRank::from_row(row),
         subtitle_runs: Vec::new(),
         thumbnail_corner: row.pointer("/thumbnailCornerOverlay/musicThumbnailRenderer").and_then(|overlay| {

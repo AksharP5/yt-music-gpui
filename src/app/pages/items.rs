@@ -1314,7 +1314,7 @@ impl Music {
                     item.thumbnail(),
                     art_edge,
                     item.artwork_shape(),
-                    item.track().is_some_and(|t| t.details.wide_thumbnail),
+                    item.wide_thumbnail(),
                     (has_play && !active).then_some("music-row"),
                     false,
                 )
@@ -1842,7 +1842,7 @@ impl Music {
                 )
             });
         let explicit = item.explicit();
-        let wide = track.is_some_and(|track| track.details.wide_thumbnail);
+        let wide = item.wide_thumbnail();
         // A greyed-out song uses its own hover group so it never shows a play
         // button or rating controls, while editable playlists can still reveal its menu.
         let unavailable = track.is_some_and(|track| track.details.unavailable);

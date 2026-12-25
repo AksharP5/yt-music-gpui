@@ -475,6 +475,27 @@ fn creator_columns_keep_collaborators_and_separate_play_counts() {
 }
 
 #[test]
+fn playlist_rows_keep_the_shape_of_their_cover() {
+    let wide = |width, height| {
+        let row = json!({"musicResponsiveListItemRenderer":{
+            "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                {"url":"https://i.ytimg.com/pl_c/PLcover/studio.jpg","width":width,"height":height}
+            ]}}},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLcover"}},
+            "flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"A playlist"}]}}}
+            ]
+        }});
+        let Some(Item::Collection(playlist)) = parse_item(&row) else {
+            panic!("a playlist row");
+        };
+        playlist.details.wide_thumbnail
+    };
+    assert!(wide(1280, 720));
+    assert!(!wide(576, 576));
+}
+
+#[test]
 fn rows_keep_the_services_byline_explicit_badge_and_frame_shape() {
     let row = json!({"musicResponsiveListItemRenderer":{
         "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[

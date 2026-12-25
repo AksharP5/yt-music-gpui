@@ -493,6 +493,8 @@ pub struct CollectionDetails {
     #[serde(skip)]
     pub new_release: bool,
     #[serde(skip)]
+    pub wide_thumbnail: bool,
+    #[serde(skip)]
     pub(crate) thumbnail_corner: Option<Arc<(String, BrowseLink)>>,
     #[serde(skip)]
     pub card: CardControls,
@@ -832,6 +834,13 @@ impl Item {
             Self::Track(t) => t.thumbnail.as_deref(),
             Self::Collection(c) => c.thumbnail.as_deref(),
             Self::Navigation(_) => None,
+        }
+    }
+    pub fn wide_thumbnail(&self) -> bool {
+        match self {
+            Self::Track(t) => t.details.wide_thumbnail,
+            Self::Collection(c) => c.details.wide_thumbnail,
+            Self::Navigation(_) => false,
         }
     }
     pub fn rank(&self) -> Option<&ChartRank> {
