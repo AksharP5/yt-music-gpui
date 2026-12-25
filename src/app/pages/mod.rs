@@ -537,6 +537,15 @@ impl PageLayout {
         }
     }
 
+    /// Size and line height of the title above Explore's pages and grids.
+    pub(in crate::app) fn title(self) -> (f32, f32) {
+        if self.window < 600. {
+            (24., 32.)
+        } else {
+            (28., 38.)
+        }
+    }
+
     pub(in crate::app) fn text_size(self) -> f32 {
         if self.tier >= Tier::Large { 16. } else { 14. }
     }
@@ -1310,7 +1319,7 @@ impl Music {
         let title_scrolls =
             titled && (self.grouped_rows() || collection_grid || media_grid.is_some());
         if titled && !title_scrolls {
-            content = content.child(self.browse_heading(inset, cx));
+            content = content.child(self.browse_heading(layout, cx));
         }
         if !home {
             content = self.home_filters(content, layout, window, cx);
@@ -1699,7 +1708,7 @@ impl Music {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .child(view.browse_heading(inset, cx))
+                            .child(view.browse_heading(layout, cx))
                             .when(view.song_table(), |heading| {
                                 heading
                                     .children(view.playlist_sort(cx).map(|sort| sort.ml(px(inset))))
@@ -1772,7 +1781,7 @@ impl Music {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .child(view.browse_heading(inset, cx));
+                            .child(view.browse_heading(layout, cx));
                         return view
                             .library_filters(header, inset, true, cx)
                             .into_any_element();
