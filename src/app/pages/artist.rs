@@ -374,6 +374,7 @@ impl Music {
                         .child(icon(glyph, 24., rgb(0x0f0f0f).into()))
                         .child(label)
                         .child(PressFeedback::OnLight)
+                        .queue_press(query.clone(), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.start_queue(query.clone(), cx);
                         })),

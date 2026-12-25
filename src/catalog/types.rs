@@ -275,6 +275,10 @@ impl PlaylistTarget {
         self.0.body()
     }
 
+    pub(crate) fn video_id(&self) -> Option<&str> {
+        self.0.video_id()
+    }
+
     pub(super) fn playlist_id(&self) -> Option<&str> {
         self.0.playlist_id.as_deref()
     }

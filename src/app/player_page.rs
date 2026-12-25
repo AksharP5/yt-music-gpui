@@ -2048,6 +2048,7 @@ impl Music {
             });
         if playable {
             let play_target = item.clone();
+            let queue = play.clone();
             let press = Rc::new(move |view: &mut Self, cx: &mut Context<Self>| match &play {
                 Some(query) => view.start_queue(query.clone(), cx),
                 None => view.open_related(&play_target, cx),
@@ -2080,6 +2081,10 @@ impl Music {
                     .justify_center()
                     .cursor_pointer()
                     .child(icon("play", 24., self.theme.text))
+                    .map(|button| match queue {
+                        Some(query) => button.queue_press(query, cx),
+                        None => button.play_press(item.track(), cx),
+                    })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);

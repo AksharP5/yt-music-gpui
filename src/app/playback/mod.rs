@@ -33,6 +33,23 @@ impl PlaybackQuery {
         )
     }
 
+    fn starts_same_queue(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Playlist(target), Self::Playlist(other)) => target == other,
+            (Self::Collection(collection), Self::Collection(other)) => collection == other,
+            _ => false,
+        }
+    }
+
+    /// The song this queue starts with, when its action names one.
+    fn first_song(&self) -> Option<&str> {
+        match self {
+            Self::Playlist(target) => target.video_id(),
+            Self::Collection(collection) => collection.first_song(),
+            Self::Watch { .. } | Self::More(_) => None,
+        }
+    }
+
     pub(in crate::app) fn mix(collection: &Collection) -> Option<Self> {
         let target = collection.details.mix.clone()?;
         Some(
@@ -129,6 +146,15 @@ pub(in crate::app) enum PlaybackResult {
         session_rejected: bool,
     },
 }
+
+impl PlaybackResult {
+    fn numbered(mut self, number: u64) -> Self {
+        let (Self::Watch { id, .. } | Self::More { id, .. }) = &mut self;
+        *id = number;
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) enum Playback {
     Stopped,

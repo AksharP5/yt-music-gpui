@@ -1326,10 +1326,12 @@ impl Music {
 
     /// Starts finding the first song's stream when [`Self::play_page`] would play it.
     fn press_page(&self) {
-        if self.queue_from_page() || self.page_shuffle().is_some() {
+        if self.queue_from_page() {
             return;
         }
-        if let Some(first) = self.row_items().find_map(Item::playable_track) {
+        if let Some(query) = self.page_shuffle() {
+            self.press_queue(&query);
+        } else if let Some(first) = self.row_items().find_map(Item::playable_track) {
             self.press_song(&first.id);
         }
     }

@@ -3,6 +3,7 @@
 use super::super::*;
 use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
 use crate::library::RadioShuffle;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 fn prefetch_queue_source(
     queue: &mut Queue,
@@ -56,6 +57,20 @@ impl Music {
             self.open_player_on_queue = true;
         }
         self.start_queue_with_pause(query, false, cx);
+    }
+
+    /// Starts fetching the queue that a click on the pressed button starts, and its first
+    /// song's stream when YouTube Music already names that song.
+    pub(in crate::app) fn press_queue(&self, query: &PlaybackQuery) {
+        if let Some(first) = query.first_song() {
+            self.press_song(first);
+        }
+        self.playback_jobs.press(PlaybackJob {
+            id: 0,
+            account_revision: self.account_revision,
+            query: query.clone(),
+            session: self.account.as_ref().map(|account| account.session.clone()),
+        });
     }
 
     pub(in crate::app) fn start_queue_with_pause(
@@ -1434,6 +1449,63 @@ pub(in crate::app) fn adopt_watch_queue(
 pub(in crate::app) struct PlaybackJobs {
     background: PlaybackLane,
     queue_start: PlaybackLane,
+    presses: Option<Arc<QueuePresses>>,
+}
+
+/// How long a button may be held before its click asks for the queue again.
+const QUEUE_PRESS_LIFETIME: Duration = Duration::from_secs(5);
+
+/// Fetches a queue while its play button is still held, for the click to pick up.
+struct QueuePresses {
+    fetch: Box<dyn Fn(PlaybackJob) -> PlaybackResult + Send + Sync>,
+    latest: Mutex<Option<PressedQueue>>,
+}
+
+struct PressedQueue {
+    query: PlaybackQuery,
+    account_revision: u64,
+    at: Instant,
+    fetched: thread::JoinHandle<PlaybackResult>,
+}
+
+impl PressedQueue {
+    fn answers(&self, job: &PlaybackJob) -> bool {
+        self.account_revision == job.account_revision
+            && self.at.elapsed() < QUEUE_PRESS_LIFETIME
+            && self.query.starts_same_queue(&job.query)
+    }
+}
+
+impl QueuePresses {
+    fn press(self: &Arc<Self>, job: PlaybackJob) {
+        let query = job.query.clone();
+        let account_revision = job.account_revision;
+        let presses = self.clone();
+        let fetched = thread::Builder::new()
+            .name("queue-press".into())
+            .spawn(move || (presses.fetch)(job));
+        // Without a thread to spare, the click fetches the queue itself.
+        *self.latest() = fetched.ok().map(|fetched| PressedQueue {
+            query,
+            account_revision,
+            at: Instant::now(),
+            fetched,
+        });
+    }
+
+    fn latest(&self) -> MutexGuard<'_, Option<PressedQueue>> {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn fetch(&self, job: PlaybackJob) -> PlaybackResult {
+        let pressed = self.latest().take();
+        if let Some(pressed) = pressed.filter(|pressed| pressed.answers(&job))
+            && let Ok(result) = pressed.fetched.join()
+        {
+            return result.numbered(job.id);
+        }
+        (self.fetch)(job)
+    }
 }
 
 #[derive(Clone)]
@@ -1481,7 +1553,7 @@ impl PlaybackJobs {
     fn start(
         playback_generation: &Arc<AtomicU64>,
         radio_generation: &Arc<AtomicU64>,
-        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Clone + Send + 'static,
+        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Clone + Send + Sync + 'static,
     ) -> (Self, async_channel::Receiver<PlaybackResult>) {
         let (results, completed) = async_channel::unbounded();
         let background = PlaybackLane::start(
@@ -1491,17 +1563,23 @@ impl PlaybackJobs {
             radio_generation.clone(),
             fetch.clone(),
         );
+        let presses = Arc::new(QueuePresses {
+            fetch: Box::new(fetch),
+            latest: Mutex::default(),
+        });
+        let pressed = presses.clone();
         let queue_start = PlaybackLane::start(
             "queue-start",
             results,
             playback_generation.clone(),
             radio_generation.clone(),
-            fetch,
+            move |job| pressed.fetch(job),
         );
         (
             Self {
                 background,
                 queue_start,
+                presses: Some(presses),
             },
             completed,
         )
@@ -1516,6 +1594,12 @@ impl PlaybackJobs {
             &self.background
         };
         lane.sender.try_send(job).is_ok()
+    }
+
+    fn press(&self, job: PlaybackJob) {
+        if let Some(presses) = &self.presses {
+            presses.press(job);
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -1537,6 +1621,7 @@ impl PlaybackJobs {
         Self {
             background: lane.clone(),
             queue_start: lane,
+            presses: None,
         }
     }
 
@@ -1799,6 +1884,57 @@ mod playback_workers {
             ["fresh000001"]
         );
         assert!(chips[0].selected && !chips[1].selected);
+    }
+
+    #[test]
+    fn a_click_takes_over_the_queue_its_press_fetched() {
+        let (requested, requests) = mpsc::channel();
+        let (jobs, completed) = PlaybackJobs::start(
+            &Arc::new(AtomicU64::new(7)),
+            &Arc::new(AtomicU64::new(0)),
+            move |job| {
+                requested.send(job.id).unwrap();
+                job.watch_result(Ok(watch(&["abcdefghijk"], None, None)))
+            },
+        );
+        let playlist = |id: &str| {
+            PlaybackQuery::Playlist(Arc::new(
+                PlaylistTarget::from_navigation(&serde_json::json!({
+                    "watchPlaylistEndpoint": {"playlistId": id}
+                }))
+                .unwrap(),
+            ))
+        };
+        let job = |id, account_revision, query| PlaybackJob {
+            id,
+            account_revision,
+            query,
+            session: None,
+        };
+        let click = |account_revision, query| {
+            assert!(jobs.submit(job(7, account_revision, query)));
+            assert!(matches!(
+                completed.recv_blocking().unwrap(),
+                PlaybackResult::Watch {
+                    id: 7,
+                    result: Ok(_),
+                    ..
+                }
+            ));
+            requests.try_iter().collect::<Vec<_>>()
+        };
+
+        jobs.press(job(0, 0, playlist("PLfixture")));
+        assert_eq!(click(0, playlist("PLfixture")), [0]);
+        assert_eq!(click(0, playlist("PLfixture")), [7]);
+
+        jobs.press(job(0, 0, playlist("PLfixture")));
+        assert_eq!(requests.recv().unwrap(), 0);
+        assert_eq!(click(0, playlist("PLother")), [7]);
+
+        jobs.press(job(0, 0, playlist("PLfixture")));
+        assert_eq!(requests.recv().unwrap(), 0);
+        assert_eq!(click(1, playlist("PLfixture")), [7]);
     }
 
     #[test]
