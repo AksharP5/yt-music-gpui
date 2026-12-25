@@ -1,7 +1,7 @@
 //! Exercise next-song preparation through the app and libmpv.
 use crate::{
     app::{CatalogRequests, Music, Playback, Startup},
-    library::Repeat,
+    library::{QueuePlace, Repeat},
     os::write_executable,
     player::{Player, PlayerEvent, PlayerOptions, tests::local_song_extractor},
     queue_source::tests::watch,
@@ -87,7 +87,9 @@ fn prepares_and_plays_the_next_song_without_rendering() -> Result<()> {
                 };
                 until(cx, "window hidden", hidden).await;
                 let renders = music.read_with(cx, |view, _| view.renders);
-                music.update(cx, |view, cx| view.play_next(vec![next], cx));
+                music.update(cx, |view, cx| {
+                    view.add_to_queue(QueuePlace::Next, vec![next], cx)
+                });
                 until(cx, "B resolving before A ends", |_| {
                     resolutions().lines().any(|id| id == ids[1])
                 })
@@ -280,7 +282,7 @@ fi
         );
         let id = view.active_id.unwrap();
         assert_ne!(Some(id), failed.get());
-        view.play_next(vec![c], cx);
+        view.add_to_queue(QueuePlace::Next, vec![c], cx);
         id
     });
     // The extractor's reply is gated while the actor processes the successor.

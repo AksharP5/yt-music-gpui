@@ -100,15 +100,14 @@ impl Music {
     fn play_selection_next(&mut self, cx: &mut Context<Self>) {
         let tracks = self.take_selection();
         let toast = format!("{} will play next", Self::songs(tracks.len()));
-        self.play_next(tracks, cx);
+        self.add_to_queue(QueuePlace::Next, tracks, cx);
         self.show_toast(toast, cx);
     }
 
     fn queue_selection(&mut self, cx: &mut Context<Self>) {
         let tracks = self.take_selection();
         let toast = format!("{} added to queue", Self::songs(tracks.len()));
-        self.library.queue.enqueue(tracks);
-        self.queue_changed(cx);
+        self.add_to_queue(QueuePlace::End, tracks, cx);
         self.show_toast(toast, cx);
     }
 

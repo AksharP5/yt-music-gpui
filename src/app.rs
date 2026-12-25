@@ -11,7 +11,7 @@ use crate::{
         ShelfMore, Track, WatchTarget,
     },
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
-    library::{LastPosition, Library, LibraryWriter, Queue, Repeat, Store},
+    library::{LastPosition, Library, LibraryWriter, Queue, QueuePlace, Repeat, Store},
     media_controls,
     page_cache::{self, CacheKey, CacheScope, CachedSidebar, PageCache},
     player::{
