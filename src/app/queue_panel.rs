@@ -432,14 +432,16 @@ impl Music {
             ChipSection::Queue => ("queue-chip", &self.library.queue.chips),
             ChipSection::Autoplay => ("autoplay-chip", &self.autoplay_chips),
         };
-        chip_row(id).children(chips.iter().enumerate().map(|(index, chip)| {
-            filter_chip((id, index), chip.label.clone(), chip.selected, self.theme)
+        chip_row(id).labeled(chips.iter().enumerate().map(|(index, chip)| {
+            let label = SharedString::from(chip.label.clone());
+            let chip = filter_chip((id, index), label.clone(), chip.selected, self.theme)
                 .aria_toggled(chip.selected.into())
                 .h(px(32.))
                 .when(!chip.selected, |chip| chip.bg(gpui::white().opacity(0.1)))
                 .on_click(
                     cx.listener(move |view, _, _, cx| view.select_queue_chip(section, index, cx)),
-                )
+                );
+            (label, chip)
         }))
     }
 

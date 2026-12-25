@@ -235,7 +235,8 @@ struct ChipRowFocus {
 pub(in crate::app) struct ChipRow {
     id: ElementId,
     style: StyleRefinement,
-    chips: Vec<Stateful<Div>>,
+    /// Each chip, with the text of one sized to its label.
+    chips: Vec<(Option<SharedString>, Stateful<Div>)>,
     handles: Option<Vec<FocusHandle>>,
 }
 
@@ -255,16 +256,18 @@ impl Styled for ChipRow {
 }
 
 impl ChipRow {
-    pub(in crate::app) fn child(mut self, chip: Stateful<Div>) -> Self {
-        self.chips.push(chip);
+    /// Adds the chip that clears the others.
+    pub(in crate::app) fn clear(mut self, chip: Stateful<Div>) -> Self {
+        self.chips.push((None, chip));
         self
     }
 
-    pub(in crate::app) fn children(
+    pub(in crate::app) fn labeled(
         mut self,
-        chips: impl IntoIterator<Item = Stateful<Div>>,
+        chips: impl IntoIterator<Item = (SharedString, Stateful<Div>)>,
     ) -> Self {
-        self.chips.extend(chips);
+        self.chips
+            .extend(chips.into_iter().map(|(label, chip)| (Some(label), chip)));
         self
     }
 
@@ -283,11 +286,19 @@ impl RenderOnce for ChipRow {
                 focus.controls = handles;
             }
             focus.controls.truncate(self.chips.len());
+            let mut line = TextLine::default();
             let chips = self
                 .chips
                 .into_iter()
                 .enumerate()
-                .map(|(index, chip)| {
+                .map(|(index, (label, chip))| {
+                    let chip = match label {
+                        Some(label) => {
+                            let text = text_width(&label, roboto(), CHIP_TEXT_SIZE, window);
+                            chip.ml(line.push(text + CHIP_PADDING * 2.))
+                        }
+                        None => chip,
+                    };
                     if focus.controls.len() <= index {
                         focus
                             .controls
@@ -1389,18 +1400,48 @@ impl Music {
 const CHIP_PADDING: Pixels = px(12.);
 const CHIP_TEXT_SIZE: Pixels = px(14.);
 
-/// GPUI rounds each text box up. Keep the fractional advance until the strip
-/// lays out its children, or the last chips drift several pixels to the right.
-pub(in crate::app) fn filter_chip_width(label: &str, window: &Window) -> Pixels {
+/// How wide text is before GPUI rounds its box up to whole pixels.
+pub(in crate::app) fn text_width(text: &str, font: Font, size: Pixels, window: &Window) -> Pixels {
     let run = TextRun {
-        len: label.len(),
-        font: roboto(),
+        len: text.len(),
+        font,
         ..Default::default()
     };
-    let text = window
+    window
         .text_system()
-        .layout_line(label, CHIP_TEXT_SIZE, &[run], None);
-    text.width + CHIP_PADDING * 2.
+        .layout_line(text, size, &[run], None)
+        .width
+}
+
+/// Places a line of text boxes. GPUI rounds each box up to whole pixels, which would push the
+/// last ones several pixels right of the web's, so each starts at the pixel nearest its place.
+#[derive(Default)]
+pub(in crate::app) struct TextLine {
+    end: Pixels,
+    drawn_end: Pixels,
+}
+
+impl TextLine {
+    pub(in crate::app) fn skip(&mut self, gap: Pixels) {
+        self.end += gap;
+    }
+
+    /// The left margin of the next box, for text this wide.
+    pub(in crate::app) fn push(&mut self, width: Pixels) -> Pixels {
+        self.push_box(width, width.ceil())
+    }
+
+    /// The left margin of the next box, for texts this wide drawn in a box `drawn` wide.
+    pub(in crate::app) fn push_box(&mut self, width: Pixels, drawn: Pixels) -> Pixels {
+        let margin = self.end.round() - self.drawn_end;
+        self.drawn_end += margin + drawn;
+        self.end += width;
+        margin
+    }
+
+    pub(in crate::app) fn drawn_width(&self) -> Pixels {
+        self.drawn_end
+    }
 }
 
 pub(in crate::app) fn filter_chip(

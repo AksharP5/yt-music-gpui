@@ -278,6 +278,8 @@ impl Music {
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
+                            // Centered in whole pixels, the label would sit half a pixel left.
+                            .pl(px(1.))
                             .child("Sign in")
                             .on_click(
                                 cx.listener(|view, _, window, cx| view.connect_account(window, cx)),

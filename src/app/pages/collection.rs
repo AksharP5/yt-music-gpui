@@ -582,6 +582,8 @@ impl Music {
                     .when(podcast || episode.is_some(), |strapline| {
                         strapline.text_color(rgb(0xaaaaaa))
                     })
+                    // The web keeps 4px on both sides of the name.
+                    .when(avatar.is_some(), |strapline| strapline.mr(px(4.)))
                     .children(avatar);
                 match artist {
                     HeaderArtist::Link(link) => strapline

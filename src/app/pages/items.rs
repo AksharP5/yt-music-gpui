@@ -260,17 +260,40 @@ fn give_way_from_end(mut spans: Vec<AnyElement>) -> Option<AnyElement> {
     Some(line)
 }
 
-enum CreditSpan {
-    Text(Div),
-    Link(Stateful<Div>),
+struct CreditSpan {
+    text: SharedString,
+    element: Stateful<Div>,
+    link: bool,
 }
 
 impl CreditSpan {
-    fn into_any_element(self) -> AnyElement {
-        match self {
-            Self::Text(text) => text.into_any_element(),
-            Self::Link(link) => link.into_any_element(),
-        }
+    /// Moves each span to its place in the line.
+    fn place(spans: Vec<Self>, window: &Window) -> impl Iterator<Item = (Stateful<Div>, bool)> {
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let mut line = TextLine::default();
+        spans.into_iter().map(move |span| {
+            let width = text_width(&span.text, style.font(), size, window);
+            (span.element.ml(line.push(width)), span.link)
+        })
+    }
+}
+
+/// A one-line byline. Like the web's, it gives way from its end and ellipsizes there.
+#[derive(IntoElement)]
+struct CreditLine(Vec<CreditSpan>);
+
+impl RenderOnce for CreditLine {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let spans = CreditSpan::place(self.0, window)
+            .map(|(span, _)| span.into_any_element())
+            .collect();
+        div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .children(give_way_from_end(spans))
     }
 }
 
@@ -287,11 +310,7 @@ struct CreditColumn {
 
 impl RenderOnce for CreditColumn {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let links = self
-            .spans
-            .iter()
-            .filter(|span| matches!(span, CreditSpan::Link(_)))
-            .count();
+        let links = self.spans.iter().filter(|span| span.link).count();
         let focus = window.use_keyed_state(self.key, cx, |_, _| Vec::<FocusHandle>::new());
         focus.update(cx, |handles, cx| {
             handles.resize_with(links, || cx.focus_handle().tab_index(0).tab_stop(true));
@@ -299,23 +318,19 @@ impl RenderOnce for CreditColumn {
         let mut handles = focus.read(cx).clone().into_iter();
         let mut focused = None;
         let mut spans = Vec::with_capacity(self.spans.len());
-        for span in self.spans {
-            let span = match span {
-                CreditSpan::Text(text) => text.into_any_element(),
-                CreditSpan::Link(link) => {
-                    let handle = handles.next();
-                    if window.last_input_was_keyboard()
-                        && handle
-                            .as_ref()
-                            .is_some_and(|handle| handle.is_focused(window))
-                    {
-                        focused = Some(spans.len());
-                    }
-                    link.when_some(handle, |link, handle| link.track_focus(&handle))
-                        .into_any_element()
-                }
-            };
-            spans.push(span);
+        for (span, link) in CreditSpan::place(self.spans, window) {
+            let handle = link.then(|| handles.next()).flatten();
+            if window.last_input_was_keyboard()
+                && handle
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_focused(window))
+            {
+                focused = Some(spans.len());
+            }
+            spans.push(
+                span.when_some(handle, |span, handle| span.track_focus(&handle))
+                    .into_any_element(),
+            );
         }
         let line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
         let clipped = |mut spans: Vec<AnyElement>| {
@@ -606,20 +621,7 @@ impl Music {
             return left_to_right(runs.iter().map(CreditRun::label).collect::<String>())
                 .into_any_element();
         }
-        let spans = self
-            .run_spans(runs, cx)
-            .into_iter()
-            .map(CreditSpan::into_any_element)
-            .collect();
-        // Like the web's one-line bylines, the text gives way from its end
-        // and ellipsizes there.
-        div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .children(give_way_from_end(spans))
-            .into_any_element()
+        CreditLine(self.run_spans(runs, cx)).into_any_element()
     }
 
     /// A list row's text column. See [`CreditColumn`].
@@ -642,17 +644,22 @@ impl Music {
         runs.into_iter()
             .enumerate()
             .map(|(index, run)| {
-                let span = div()
-                    .min_w_0()
-                    .truncate()
-                    .child(left_to_right(run.label().to_owned()));
+                let text = left_to_right(run.label().to_owned());
+                let span = div().min_w_0().truncate().child(text.clone());
                 let CreditRun::Link(link) = run else {
-                    return CreditSpan::Text(span);
+                    return CreditSpan {
+                        text,
+                        element: span.id(("text", index)),
+                        link: false,
+                    };
                 };
                 // The line clips each span at its text, which would cut a ring
                 // down to a sliver, so focus underlines the link as cards do.
-                CreditSpan::Link(
-                    span.id(SharedString::from(format!("text-link-{}-{index}", link.id)))
+                CreditSpan {
+                    text,
+                    link: true,
+                    element: span
+                        .id(SharedString::from(format!("text-link-{}-{index}", link.id)))
                         .tab_index(0)
                         .focus_visible(|style| style.underline())
                         .cursor_pointer()
@@ -663,7 +670,7 @@ impl Music {
                             window.focus(&view.focus, cx);
                             view.navigate(Route::Browse(link.clone()), cx);
                         })),
-                )
+                }
             })
             .collect()
     }
@@ -959,21 +966,13 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let font = window.text_style().font();
         let measure = |text: &str| {
-            let text = left_to_right(text);
-            let run = TextRun {
-                len: text.len(),
-                font: font.clone(),
-                ..Default::default()
-            };
-            window
-                .text_system()
-                .shape_line(text, px(size), &[run], None)
-                .width
+            let text = left_to_right(text.to_owned());
+            text_width(&text, window.text_style().font(), px(size), window)
         };
         let separator = "•";
-        let separator_width = measure(separator).ceil() + px(4.);
+        let separator_width = measure(separator);
+        let mut placed = TextLine::default();
         let mut full = String::new();
         let mut line = div()
             .min_w_0()
@@ -992,27 +991,40 @@ impl Music {
         for (index, runs) in columns.iter().enumerate() {
             let label: String = runs.iter().map(CreditRun::label).collect();
             let separated = index > 0;
-            // Linked runs are separate text elements, each rounded up to whole pixels.
-            let width = if runs.iter().any(|run| run.link().is_some()) {
-                runs.iter().map(|run| measure(run.label()).ceil()).sum()
-            } else {
-                measure(&label)
-            };
-            if separated {
+            let separator_margin = separated.then(|| {
                 full.push_str(" • ");
+                placed.skip(px(4.));
+                let before = placed.push(separator_width);
+                placed.skip(px(4.));
+                before
+            });
+            // Linked runs are separate text elements.
+            let mut column = TextLine::default();
+            let mut width = px(0.);
+            if runs.iter().any(|run| run.link().is_some()) {
+                for run in runs {
+                    let run = measure(run.label());
+                    column.push(run);
+                    width += run;
+                }
+            } else {
+                width = measure(&label);
+                column.push(width);
             }
+            let after = placed.push_box(width, column.drawn_width());
             full.push_str(&label);
             line = line.child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .max_w(width.ceil() + if separated { separator_width } else { px(0.) })
                     .overflow_hidden()
-                    .when(separated, |column| {
-                        column
-                            .ml(px(4.))
-                            .child(div().flex_shrink_0().mr(px(4.)).child(separator))
+                    .map(|line| match separator_margin {
+                        Some(before) => line
+                            .ml(before)
+                            .max_w(separator_width.ceil() + after + column.drawn_width())
+                            .child(div().flex_shrink_0().mr(after).child(separator)),
+                        None => line.max_w(column.drawn_width()),
                     })
                     .child(
                         div()

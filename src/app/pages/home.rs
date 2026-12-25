@@ -8,7 +8,6 @@ impl Music {
         &mut self,
         mut content: Div,
         layout: PageLayout,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let home = self.route.is_home() || matches!(self.route, Route::Explore);
@@ -26,26 +25,24 @@ impl Music {
                     .mt(px(above))
                     .mb(px(below))
                     .flex_shrink_0()
-                    .children(self.page.chips.iter().enumerate().map(|(index, choice)| {
+                    .labeled(self.page.chips.iter().enumerate().map(|(index, choice)| {
                         let target = choice.target.clone();
                         let selected = choice.selected;
-                        let width = filter_chip_width(&choice.label, window);
-                        filter_chip(
+                        let chip = filter_chip(
                             ("home-filter", index),
                             choice.label.clone(),
                             selected,
                             self.theme,
                         )
                         .aria_toggled(selected.into())
-                        .w(relative(f32::from(width) / layout.column.max(1.)))
-                        .whitespace_nowrap()
                         .active(move |style| {
                             style.bg(gpui::white().opacity(if selected { 0.7 } else { 0.2 }))
                         })
                         .page_link(Route::Browse(target.clone()), cx)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.navigate(Route::Browse(target.clone()), cx)
-                        }))
+                        }));
+                        (choice.label.clone().into(), chip)
                     })),
             );
         } else if home {
@@ -166,9 +163,7 @@ impl Music {
         content.child(
             self.page_list(window, cx, move |view, index: usize, window, cx| {
                 if index == 0 {
-                    return view
-                        .home_filters(div(), layout, window, cx)
-                        .into_any_element();
+                    return view.home_filters(div(), layout, cx).into_any_element();
                 }
                 view.prefetch_page(index, view.page.shelves.len(), ahead, cx);
                 let shelf = &view.page.shelves[index - 1];
