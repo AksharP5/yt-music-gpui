@@ -1318,10 +1318,11 @@ impl Music {
 
     fn request_comments(&mut self, load: Load, token: Continuation) {
         let state = &mut self.player_page.comments;
+        // Without its error, the row asks again once the pending load ends.
+        *state.load_error(load) = None;
         if state.pending.is_some() {
             return;
         }
-        *state.load_error(load) = None;
         if let Load::Sort(index) = load {
             state.generation = Rc::new(());
             state.drop_reply_drafts();
@@ -1962,13 +1963,15 @@ impl Music {
                         });
                     });
                 }
-                let show_more = button.filter(|_| {
-                    error.is_none() && !state.pending.as_ref().is_some_and(|p| p.load == load)
-                });
+                let show_more = button.filter(|_| error.is_none());
                 let control = parent.map_or(Control::More, Control::Replies);
                 let focus = self.player_page.comments.handle(control, cx);
                 let click = cx.listener(move |view, _, _, cx| {
-                    if Rc::ptr_eq(&view.player_page.comments.generation, &generation) {
+                    let state = &mut view.player_page.comments;
+                    if Rc::ptr_eq(&state.generation, &generation) {
+                        if let Some(parent) = parent {
+                            state.entries[parent].thread.more_replies = None;
+                        }
                         view.request_comments(load, token.clone());
                         cx.notify();
                     }
@@ -3193,6 +3196,10 @@ mod tests {
                             Load::Replies(0),
                         );
                         state.focus_control(Control::Replies(0), window, cx);
+                        state.pending = Some(Pending {
+                            id: u64::MAX,
+                            load: Load::More,
+                        });
                         requests
                     })
                     .unwrap();
@@ -3202,7 +3209,18 @@ mod tests {
                 "scrolling to Show more must not fetch replies"
             );
             key(window, cx, "enter").await;
-            let (_, (song_text::Query::Comments(page), _)) = requests.try_recv().unwrap() else {
+            assert!(requests.is_empty(), "one page of comments loads at a time");
+            window
+                .update(cx, |music, _, cx| {
+                    music.player_page.comments.pending = None;
+                    cx.notify();
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            let (_, (song_text::Query::Comments(page), _)) = requests
+                .try_recv()
+                .expect("the replies asked for load next")
+            else {
                 panic!("Expected replies")
             };
             assert_eq!(page.token(), "reply-tail");
