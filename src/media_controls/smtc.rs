@@ -194,7 +194,7 @@ mod platform {
     const ARTWORK_SIDE: u32 = 512;
 
     /// A track's cover, downloaded for the URL it was asked for.
-    type Artwork = (String, Vec<u8>);
+    type Artwork = (String, Option<Vec<u8>>);
 
     struct WinRtGuard {
         uninitialize: bool,
@@ -305,6 +305,8 @@ mod platform {
         last_status: Option<PlaybackStatus>,
         last_display: Option<Option<DisplayInfo>>,
         last_rate: Option<f64>,
+        /// The address of the cover shown or on its way.
+        cover: Option<String>,
         artwork: mpsc::Sender<Artwork>,
         waker: Arc<Waker>,
     }
@@ -393,6 +395,7 @@ mod platform {
                 last_status: None,
                 last_display: None,
                 last_rate: None,
+                cover: None,
                 artwork,
                 waker,
             })
@@ -440,6 +443,7 @@ mod platform {
                 let updater = self.controls.DisplayUpdater()?;
                 match &display {
                     None => {
+                        self.cover = None;
                         updater.ClearAll()?;
                         updater.Update()?;
                     }
@@ -449,13 +453,8 @@ mod platform {
                         music.SetTitle(&HSTRING::from(&info.title))?;
                         music.SetArtist(&HSTRING::from(&info.artist))?;
                         music.SetAlbumTitle(&HSTRING::from(&info.album))?;
-                        let thumbnail_changed = self
-                            .last_display
-                            .as_ref()
-                            .and_then(Option::as_ref)
-                            .map(|previous| previous.thumbnail_url.as_deref())
-                            != Some(info.thumbnail_url.as_deref());
-                        if thumbnail_changed {
+                        if self.cover != info.thumbnail_url {
+                            self.cover.clone_from(&info.thumbnail_url);
                             let _ = updater.SetThumbnail(None::<&RandomAccessStreamReference>);
                             if let Some(url) = &info.thumbnail_url {
                                 self.download_artwork(url.clone());
@@ -498,23 +497,22 @@ mod platform {
             let _ = thread::Builder::new()
                 .name("media-artwork".into())
                 .spawn(move || {
-                    if let Ok(bytes) = crate::artwork::download_square(&url, ARTWORK_SIDE) {
-                        let _ = artwork.send((url, bytes));
-                        waker.wake();
-                    }
+                    let bytes = crate::artwork::download_square(&url, ARTWORK_SIDE).ok();
+                    let _ = artwork.send((url, bytes));
+                    waker.wake();
                 });
         }
 
-        /// Shows the cover if its track is still the one published.
-        fn show_artwork(&self, (url, bytes): Artwork) -> Result<()> {
-            let current = self
-                .last_display
-                .as_ref()
-                .and_then(Option::as_ref)
-                .and_then(|display| display.thumbnail_url.as_deref());
-            if current != Some(url.as_str()) {
+        /// Shows the cover if its track is still the one published. After a failed download the
+        /// next track asks for it again, as songs of an album share one.
+        fn show_artwork(&mut self, (url, bytes): Artwork) -> Result<()> {
+            if self.cover.as_ref() != Some(&url) {
                 return Ok(());
             }
+            let Some(bytes) = bytes else {
+                self.cover = None;
+                return Ok(());
+            };
             let stream = InMemoryRandomAccessStream::new()?;
             let writer = DataWriter::CreateDataWriter(&stream)?;
             writer.WriteBytes(&bytes)?;
