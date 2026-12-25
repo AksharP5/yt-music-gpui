@@ -749,7 +749,16 @@ pub(crate) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
 /// A tooltip's text, kept in its control's element state and rewritten every frame. GPUI
 /// shows a tooltip with the builder from the frame the pointer arrived in and keeps the view
 /// it built, so text captured then would still read "Pause" after a click paused the song.
-type HintLabel = Rc<RefCell<SharedString>>;
+#[derive(Default)]
+struct HintLabel {
+    text: RefCell<SharedString>,
+    /// When the control was last pressed, and its text then.
+    pressed: RefCell<Option<(Instant, SharedString)>>,
+}
+
+/// How long after a press a tooltip stays away: the half second GPUI waits before it shows
+/// one, and as much again in case the frame that shows it comes late.
+const PRESS_HIDES_HINT: Duration = Duration::from_secs(1);
 
 pub(crate) trait Hinted: Sized {
     /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
@@ -771,6 +780,12 @@ impl Hinted for Stateful<Div> {
             self.aria_label(text.clone()),
             Some(text),
             move |anchor, label| Hint {
+                // GPUI still shows the tooltip a press came before, over whatever the press
+                // opened. Like Chrome, show it only once its text differs.
+                dismissed: label.get().and_then(|label| {
+                    let (at, text) = label.pressed.borrow().clone()?;
+                    (at.elapsed() < PRESS_HIDES_HINT).then_some(text)
+                }),
                 label,
                 theme,
                 anchor,
@@ -782,22 +797,29 @@ impl Hinted for Stateful<Div> {
 fn measured_tooltip<V: Render>(
     control: Stateful<Div>,
     text: Option<SharedString>,
-    build: impl Fn(HintAnchor, Rc<OnceCell<HintLabel>>) -> V + 'static,
+    build: impl Fn(HintAnchor, Rc<OnceCell<Rc<HintLabel>>>) -> V + 'static,
 ) -> Stateful<Div> {
     let anchor = HintAnchor::default();
     let measured = anchor.clone();
     let label = Rc::new(OnceCell::new());
     let stored = label.clone();
+    let pressed: Rc<OnceCell<Rc<HintLabel>>> = label.clone();
     control
+        .capture_any_mouse_down(move |_, _, _| {
+            if let Some(label) = pressed.get() {
+                let text = label.text.borrow().clone();
+                label.pressed.replace(Some((Instant::now(), text)));
+            }
+        })
         .child(
             canvas(
                 move |bounds, window, _| {
                     measured.set(bounds);
                     let Some(text) = text else { return };
                     let lasting = window.with_global_id("hint".into(), |id, window| {
-                        window.with_element_state(id, |label: Option<HintLabel>, _| {
+                        window.with_element_state(id, |label: Option<Rc<HintLabel>>, _| {
                             let label = label.unwrap_or_default();
-                            label.replace(text);
+                            label.text.replace(text);
                             (label.clone(), label)
                         })
                     });
@@ -816,7 +838,9 @@ fn measured_tooltip<V: Render>(
 
 struct Hint {
     /// Filled while the control paints, before any tooltip can show.
-    label: Rc<OnceCell<HintLabel>>,
+    label: Rc<OnceCell<Rc<HintLabel>>>,
+    /// The text that stays hidden because the control was pressed first.
+    dismissed: Option<SharedString>,
     theme: Theme,
     anchor: HintAnchor,
 }
@@ -825,8 +849,11 @@ impl Render for Hint {
         let text = self
             .label
             .get()
-            .map(|label| label.borrow().clone())
+            .map(|label| label.text.borrow().clone())
             .unwrap_or_default();
+        if self.dismissed.as_ref() == Some(&text) {
+            return Empty.into_any_element();
+        }
         #[cfg(all(test, unix))]
         crate::app::native_tests::layout::observe_hint(&text, _cx);
         HintPlacement::new(
@@ -841,6 +868,7 @@ impl Render for Hint {
                 .text_size(px(12.))
                 .child(text),
         )
+        .into_any_element()
     }
 }
 
