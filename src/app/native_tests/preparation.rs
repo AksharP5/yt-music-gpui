@@ -490,6 +490,11 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
             view.sleep_minute(0, cx);
             assert!(view.playback.is_paused());
             assert_eq!(view.sleep_choice(), SleepChoice::Off);
+            assert!(view.toast.take().is_some());
+
+            view.set_sleep_timer(SleepChoice::Minutes(5), cx);
+            view.sleep_minute(0, cx);
+            assert!(view.toast.is_none(), "the listener had already paused");
 
             view.toggle_play(cx);
             view.set_sleep_timer(SleepChoice::EndOfTrack, cx);
