@@ -1074,12 +1074,15 @@ mod tests {
             .replace(vec![episode.clone(), track("next")], 0);
         Store { path: path.clone() }.save(&library).unwrap();
 
+        // Each write waits for `resume`, so what follows is queued before the writer can take it.
         let (written, saved_rx) = std::sync::mpsc::channel();
+        let (resume, held) = std::sync::mpsc::channel();
         let (writer, errors) = LibraryWriter::with_save(
             Store { path: path.clone() },
             move |store, library, durable| {
                 store.save_with_durability(library, durable)?;
                 let _ = written.send((durable, library.queue.index, library.last_position.clone()));
+                let _ = held.recv();
                 Ok(())
             },
         );
@@ -1101,24 +1104,30 @@ mod tests {
             duration: Some(3600.),
         });
         writer.save_positions(&library, true);
+        let waits = |writer: &LibraryWriter| {
+            let pending = writer.queue.pending.lock().unwrap();
+            pending.request.as_ref().unwrap().not_before.is_some()
+        };
+        assert!(
+            waits(&writer),
+            "an idle writer leaves time for the full save"
+        );
         library.queue.select(1);
         writer.save(&library);
+        assert!(!waits(&writer), "a full save is written at once");
+        resume.send(()).unwrap();
         let (durable, index, last_position) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(durable, "full track-switch save must be durable");
-        assert_eq!(index, Some(1));
+        assert_eq!(index, Some(1), "the two saves must be one write");
         assert_eq!(last_position.as_ref().map(|p| p.seconds), Some(125.));
-        assert!(
-            saved_rx
-                .recv_timeout(std::time::Duration::from_millis(50))
-                .is_err(),
-            "track switch must write library.json once instead of twice"
-        );
 
         // A pending non-durable checkpoint flushed by shutdown upgrades to durable.
         library.positions.set("guest", &episode, 130., 3600., false);
         writer.save_positions(&library, false);
+        writer.queue.pending.lock().unwrap().closed = true;
+        drop(resume);
         drop(writer);
         let (durable, _, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
