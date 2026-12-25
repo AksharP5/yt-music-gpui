@@ -4,7 +4,6 @@ use super::*;
 use crate::app::player_bar::hover_fill;
 use gpui::accesskit::ActionData;
 use std::cell::{OnceCell, RefCell};
-use unicode_segmentation::UnicodeSegmentation;
 
 pub(in crate::app) fn text_link_hover(
     id: impl Into<ElementId>,
@@ -890,7 +889,7 @@ impl Render for Hint {
                 .bg(self.theme.raised)
                 .text_color(self.theme.text)
                 .text_size(px(12.))
-                .child(text),
+                .child(wrapping_text(text)),
         )
         .into_any_element()
     }
@@ -1445,7 +1444,11 @@ pub(in crate::app) fn clamp_lines(
     hanging: Pixels,
     lines: usize,
     window: &Window,
-) -> SharedString {
+) -> BrokenText {
+    let room = wrap_width - hanging;
+    if reads_right_to_left(&text) {
+        return BrokenText::clamped(&text, style, room, lines, window);
+    }
     let size = style.font_size.to_pixels(window.rem_size());
     let run = style.to_run(text.len());
     let Ok(shaped) =
@@ -1453,7 +1456,7 @@ pub(in crate::app) fn clamp_lines(
             .text_system()
             .shape_text(text.clone(), size, &[run], Some(wrap_width), None)
     else {
-        return text;
+        return BrokenText::unbroken(text);
     };
     let mut start = 0;
     let mut ends = Vec::new();
@@ -1467,7 +1470,7 @@ pub(in crate::app) fn clamp_lines(
         start += line.len() + 1;
     }
     if ends.len() <= lines {
-        return text;
+        return BrokenText::unbroken(text);
     }
     let last_start = lines.checked_sub(2).map_or(0, |line| {
         ends[line] + usize::from(text.as_bytes().get(ends[line]) == Some(&b'\n'))
@@ -1476,14 +1479,15 @@ pub(in crate::app) fn clamp_lines(
         .get(..ends[lines - 1])
         .and_then(|shown| shown.split_at_checked(last_start))
     else {
-        return text;
+        return BrokenText::unbroken(text);
     };
-    let room = wrap_width - hanging;
-    format!(
+    let text = format!(
         "{kept}{}",
         end_with_ellipsis(last.trim_end(), style, room, window)
-    )
-    .into()
+    );
+    let mut text = BrokenText::unbroken(text.into());
+    text.cut = true;
+    text
 }
 
 /// The text cut to fit one line, at any letter, as CSS's `text-overflow: ellipsis` does.
@@ -1502,34 +1506,6 @@ fn clamp_line(
     end_with_ellipsis(&text, style, width, window).into()
 }
 
-/// As much of `line` as fits in `width` with an ellipsis after it.
-fn end_with_ellipsis(line: &str, style: &TextStyle, width: Pixels, window: &Window) -> String {
-    const ELLIPSIS: &str = "…";
-    let size = style.font_size.to_pixels(window.rem_size());
-    let measure = |text: &str| {
-        window
-            .text_system()
-            .layout_line(text, size, &[style.to_run(text.len())], None)
-    };
-    let room = width - measure(ELLIPSIS).width;
-    let layout = measure(line);
-    let fitting = line
-        .grapheme_indices(true)
-        .map(|(index, grapheme)| index + grapheme.len())
-        .take_while(|end| layout.x_for_index(*end) <= room)
-        .last()
-        .unwrap_or(0);
-    format!("{}{ELLIPSIS}", line.get(..fitting).unwrap_or(line))
-}
-
-/// The part of a text's range that is left after [`clamp_lines`].
-pub(in crate::app) fn range_within(
-    text: &str,
-    range: std::ops::Range<usize>,
-) -> std::ops::Range<usize> {
-    text.floor_char_boundary(range.start)..text.floor_char_boundary(range.end)
-}
-
 /// Text that ends in an ellipsis where a browser would put it. GPUI's own ellipsis drops
 /// punctuation before it and letters that would still fit.
 pub(in crate::app) struct ClampedText {
@@ -1537,6 +1513,8 @@ pub(in crate::app) struct ClampedText {
     /// `None` keeps the text on one line and cuts it at any letter.
     lines: Option<usize>,
     hanging: bool,
+    /// Lines that read right to left start at the right edge.
+    from_right: bool,
 }
 
 impl ClampedText {
@@ -1545,6 +1523,7 @@ impl ClampedText {
             text: text.into(),
             lines: Some(lines),
             hanging: false,
+            from_right: false,
         }
     }
 
@@ -1553,6 +1532,7 @@ impl ClampedText {
             text: text.into(),
             lines: None,
             hanging: false,
+            from_right: false,
         }
     }
 
@@ -1563,10 +1543,31 @@ impl ClampedText {
             ..Self::new(hanging_text(text), lines)
         }
     }
+
+    /// A title in a [`HangingSpace`] box that is laid out in its own direction, unlike most.
+    pub(in crate::app) fn hanging_title(title: &str, lines: usize) -> Self {
+        Self {
+            hanging: true,
+            from_right: !ltr_mark(title).is_empty(),
+            ..Self::new(format!("{title} "), lines)
+        }
+    }
+}
+
+/// All of the text, on as many lines as it needs.
+pub(in crate::app) fn wrapping_text(text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
+    if reads_right_to_left(&text) {
+        ClampedText::new(text, usize::MAX).into_any_element()
+    } else {
+        text.into_any_element()
+    }
 }
 
 #[derive(Default)]
 pub(in crate::app) struct ClampedLayout {
+    /// Kept free at the right.
+    margin: Pixels,
     wrap_width: Option<Pixels>,
     line_height: Pixels,
     size: Size<Pixels>,
@@ -1594,7 +1595,8 @@ impl Element for ClampedText {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let state = Self::RequestLayoutState::default();
         let measured = state.clone();
-        let (text, max_lines, hanging) = (self.text.clone(), self.lines, self.hanging);
+        let (text, max_lines) = (self.text.clone(), self.lines);
+        let (hanging, from_right) = (self.hanging, self.from_right);
         let style = window.text_style();
         let id =
             window.request_measured_layout(Style::default(), move |known, available, window, _| {
@@ -1607,16 +1609,18 @@ impl Element for ClampedText {
                     return layout.size;
                 }
                 let font_size = style.font_size.to_pixels(window.rem_size());
+                let space = px(if hanging {
+                    hanging_space(font_size.into())
+                } else {
+                    0.
+                });
+                let right_to_left = reads_right_to_left(&text);
                 let text = match (wrap_width, max_lines) {
                     (Some(width), Some(max_lines)) => {
-                        let space = px(if hanging {
-                            hanging_space(font_size.into())
-                        } else {
-                            0.
-                        });
-                        clamp_lines(text.clone(), &style, width, space, max_lines, window)
+                        clamp_lines(text.clone(), &style, width, space, max_lines, window).text
                     }
                     (Some(width), None) => clamp_line(text.clone(), &style, width, window),
+                    (None, _) if right_to_left => text.trim_end().to_owned().into(),
                     (None, _) => text.clone(),
                 };
                 let run = style.to_run(text.len());
@@ -1626,7 +1630,7 @@ impl Element for ClampedText {
                         text,
                         font_size,
                         &[run],
-                        wrap_width.filter(|_| max_lines.is_some()),
+                        wrap_width.filter(|_| max_lines.is_some() && !right_to_left),
                         None,
                     )
                     .unwrap_or_default();
@@ -1641,7 +1645,17 @@ impl Element for ClampedText {
                     size.height += line.height;
                     size.width = size.width.max(line.width).ceil();
                 }
+                // Its lines have lost the space at their end, which others count.
+                let margin = if right_to_left { space } else { px(0.) };
+                size.width += margin;
+                if from_right
+                    && lines.len() > 1
+                    && let Some(width) = wrap_width
+                {
+                    size.width = width;
+                }
                 *layout = ClampedLayout {
+                    margin,
                     wrap_width,
                     line_height,
                     size,
@@ -1674,7 +1688,15 @@ impl Element for ClampedText {
         cx: &mut App,
     ) {
         let layout = layout.borrow();
-        let align = window.text_style().text_align;
+        let align = if self.from_right {
+            TextAlign::Right
+        } else {
+            window.text_style().text_align
+        };
+        let bounds = Bounds {
+            size: size(bounds.size.width - layout.margin, bounds.size.height),
+            ..bounds
+        };
         let mut origin = bounds.origin;
         for line in &layout.lines {
             if let Err(error) =

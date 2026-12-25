@@ -90,6 +90,9 @@ fn about_text(
 
 /// How many lines `text` wraps to in the About biography's style at `width`.
 fn about_rows(text: &SharedString, width: Pixels, window: &Window) -> usize {
+    if reads_right_to_left(text) {
+        return BrokenText::new(text.clone(), &sized_style(14., window), width, window).rows();
+    }
     let run = window.text_style().to_run(text.len());
     window
         .text_system()
@@ -440,20 +443,13 @@ impl Music {
             if links.is_empty() {
                 ClampedText::hanging(&preview, 2).into_any_element()
             } else {
-                let style = TextStyle {
-                    font_size: px(14.).into(),
-                    ..window.text_style()
-                };
+                let style = sized_style(14., window);
                 let space = px(hanging_space(14.));
                 let width = px(layout.column.min(640.)) + space;
                 let preview = clamp_lines(preview, &style, width, space, 2, window);
-                let links = links
-                    .into_iter()
-                    .filter(|(range, _)| range.start < preview.len())
-                    .map(|(range, url)| (range_within(&preview, range), url))
-                    .collect::<Vec<_>>();
-                let text =
-                    StyledText::new(preview).with_highlights(links.iter().map(|(range, _)| {
+                let links = preview.links(links);
+                let text = StyledText::new(preview.text).with_highlights(links.iter().map(
+                    |(range, _)| {
                         (
                             range.clone(),
                             HighlightStyle {
@@ -461,7 +457,8 @@ impl Music {
                                 ..Default::default()
                             },
                         )
-                    }));
+                    },
+                ));
                 primary_text_links(
                     "artist-biography",
                     text,
@@ -475,10 +472,19 @@ impl Music {
         } else if header.description_links.is_empty() {
             #[cfg(all(test, unix))]
             crate::app::native_tests::render::observe_biography(Some(&toggle), &[], None, cx);
-            self.page.description.clone().into_any_element()
+            wrapping_text(self.page.description.clone())
         } else {
+            let width = px(layout.column.min(640.));
+            let style = sized_style(14., window);
+            let description =
+                BrokenText::new(self.page.description.clone().into(), &style, width, window);
+            let links: Vec<_> = header
+                .description_links
+                .into_iter()
+                .map(|(range, url)| (description.range(range), url))
+                .collect();
             let focus_first_link = biography.update(cx, |state, cx| {
-                state.links.resize_with(header.description_links.len(), || {
+                state.links.resize_with(links.len(), || {
                     cx.focus_handle().tab_index(0).tab_stop(true)
                 });
                 std::mem::take(&mut state.focus_first_link)
@@ -487,20 +493,16 @@ impl Music {
             let hovered = *text_link_hover(link_id, window, cx).read(cx);
             let handles = &biography.read(cx).links;
             scroll = biography.read(cx).scroll;
-            let text = StyledText::new(self.page.description.clone()).with_highlights(
-                header
-                    .description_links
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (range, _))| {
-                        (
-                            range.clone(),
-                            HighlightStyle {
-                                color: (hovered != Some(index)).then_some(blue),
-                                ..Default::default()
-                            },
-                        )
-                    }),
+            let text = StyledText::new(description.text.clone()).with_highlights(
+                links.iter().enumerate().map(|(index, (range, _))| {
+                    (
+                        range.clone(),
+                        HighlightStyle {
+                            color: (hovered != Some(index)).then_some(blue),
+                            ..Default::default()
+                        },
+                    )
+                }),
             );
             let layout = text.layout().clone();
             let ring = handles
@@ -508,7 +510,7 @@ impl Music {
                 .position(|focus| focus.is_focused(window))
                 .map(|index| {
                     let layout = layout.clone();
-                    let range = header.description_links[index].0.clone();
+                    let range = links[index].0.clone();
                     canvas(
                         move |_, _, _| citation_bounds(&layout, range),
                         move |_, fragments, window, _| {
@@ -537,21 +539,20 @@ impl Music {
             let reveal = if focus_first_link {
                 handles
                     .first()
-                    .zip(header.description_links.first())
+                    .zip(links.first())
                     .map(|(focus, (range, _))| (focus.clone(), range.start))
             } else {
                 None
             };
             let controls = biography_link_controls(
                 "artist-biography-link",
-                &self.page.description,
-                &header.description_links,
+                &description.text,
+                &links,
                 handles,
             );
             // A focused link past the clamp lays the whole text out, scrolled just
             // enough to show the link.
-            let focused = header
-                .description_links
+            let focused = links
                 .iter()
                 .zip(handles)
                 .find(|(_, focus)| focus.is_focused(window))
@@ -606,7 +607,7 @@ impl Music {
                 .child(primary_text_links(
                     link_id,
                     text,
-                    header.description_links,
+                    links,
                     open_biography_link,
                     window,
                     cx,
@@ -984,7 +985,14 @@ impl Music {
         let collapsed = toggle.is_some() && !about.expanded;
         let scroll = about.scroll.clone();
         let (text, ranges) = about_text(&self.page.description, links, collapsed);
-        let text = StyledText::new(text).with_highlights(ranges.iter().enumerate().map(
+        let (style, width) = (sized_style(14., window), px(layout.column));
+        let text = if collapsed && reads_right_to_left(&text) {
+            BrokenText::clamped(&text, &style, width, ABOUT_LINES, window)
+        } else {
+            BrokenText::new(text, &style, width, window)
+        };
+        let ranges: Vec<_> = ranges.into_iter().map(|range| text.range(range)).collect();
+        let text = StyledText::new(text.text).with_highlights(ranges.iter().enumerate().map(
             |(index, range)| {
                 let hovered = focus.hovered == Some(index);
                 let style = HighlightStyle {

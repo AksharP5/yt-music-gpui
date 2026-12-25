@@ -412,7 +412,7 @@ impl Music {
                         div()
                             .mt(px(8.))
                             .text_color(self.theme.muted)
-                            .child(shelf.strapline.clone()),
+                            .child(wrapping_text(shelf.strapline.clone())),
                     )
                     .child(button),
             )
@@ -931,10 +931,12 @@ impl Music {
             .max_w_full()
             // The web wraps long titles to a second line, then clips them.
             .line_clamp(2)
+            .max_h(px((text_size * 1.2).round() * 2.))
+            .overflow_hidden()
             .text_size(px(text_size))
             .line_height(relative(1.2))
             .font_weight(FontWeight::BOLD)
-            .child(left_to_right(title.clone()))
+            .child(wrapping_text(left_to_right(title.clone())))
             .id(("shelf-title", index))
             .aria_label(title);
         let Some(link) = link else {

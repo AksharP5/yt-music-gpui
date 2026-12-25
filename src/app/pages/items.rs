@@ -166,7 +166,7 @@ impl RenderOnce for CardSubtitle {
             window,
         );
         for range in &mut ranges {
-            *range = range_within(&text, range.clone());
+            *range = text.range(range.clone());
         }
         let focus =
             window.use_keyed_state("card-subtitle-links", cx, |_, _| Vec::<FocusHandle>::new());
@@ -176,7 +176,7 @@ impl RenderOnce for CardSubtitle {
             });
         });
         let handles = focus.read(cx);
-        let text = StyledText::new(text).with_highlights(
+        let text = StyledText::new(text.text).with_highlights(
             ranges
                 .iter()
                 .zip(handles)
@@ -436,9 +436,10 @@ pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> D
         .overflow_hidden()
         .map(|line| {
             if artist {
-                line.text_center().child(left_to_right(title.to_owned()))
+                line.text_center()
+                    .child(wrapping_text(left_to_right(title.to_owned())))
             } else {
-                line.child(hanging_text(title))
+                line.child(ClampedText::hanging_title(title, usize::MAX))
             }
         })
 }

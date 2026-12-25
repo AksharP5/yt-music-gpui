@@ -121,7 +121,7 @@ impl Music {
                                 .text_size(px(text_size))
                                 .line_height(px(20.))
                                 .text_color(muted)
-                                .child(section.names.clone()),
+                                .child(wrapping_text(section.names.clone())),
                         ),
                 );
             }

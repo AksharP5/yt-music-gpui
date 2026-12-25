@@ -432,7 +432,24 @@ impl Music {
             .collect();
         links.sort_by_key(|(range, _)| range.start);
         if links.is_empty() {
-            return body.child(episode.description.clone()).into_any_element();
+            return body
+                .child(wrapping_text(episode.description.clone()))
+                .into_any_element();
+        }
+
+        let row = if layout.tier >= Tier::Wide {
+            layout.collection_columns().1
+        } else {
+            layout.column + 2. * layout.inset
+        };
+        let description = BrokenText::new(
+            episode.description.clone().into(),
+            &sized_style(14., window),
+            px(row - 2. * inset),
+            window,
+        );
+        for (range, _) in &mut links {
+            *range = description.range(range.clone());
         }
 
         let focus = window.use_keyed_state(("episode-link-focus", self.list_id), cx, |_, _| {
@@ -464,7 +481,7 @@ impl Music {
                 },
             )
         });
-        let text = StyledText::new(episode.description.clone()).with_highlights(highlights);
+        let text = StyledText::new(description.text.clone()).with_highlights(highlights);
         let layout = text.layout().clone();
         let follow = {
             let track = Rc::new(track.clone());
@@ -487,7 +504,7 @@ impl Music {
             .zip(&focus.read(cx).links)
             .enumerate()
             .map(|(index, ((range, link), handle))| {
-                let label = episode.description.get(range.clone()).unwrap_or_default();
+                let label = description.text.get(range.clone()).unwrap_or_default();
                 let link = link.clone();
                 let follow = follow.clone();
                 div()
@@ -600,7 +617,9 @@ impl Music {
                             view.navigate(Route::Browse(link.clone()), cx)
                         }))
                         .into_any_element(),
-                    HeaderArtist::Text(text) => strapline.child(text).into_any_element(),
+                    HeaderArtist::Text(text) => {
+                        strapline.child(left_to_right(text)).into_any_element()
+                    }
                 }
             });
             if let Some(url) = header.thumbnail {
@@ -740,6 +759,9 @@ impl Music {
             }
         }
         if episode.is_none() && !self.page.description.is_empty() {
+            // The web shows line breaks as spaces until the text is opened.
+            let words: Vec<_> = self.page.description.split_whitespace().collect();
+            let description = words.join(" ");
             let description = div()
                 .id("page-description")
                 .role(Role::Button)
@@ -758,7 +780,7 @@ impl Music {
                         .line_height(relative(1.4))
                 })
                 .cursor_pointer()
-                .child(ClampedText::new(self.page.description.clone(), 2))
+                .child(ClampedText::new(description, 2))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let description = Overlay::Description {
                         title: podcast.then(|| view.page.title.clone()),
@@ -1157,7 +1179,7 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|title| title.underline())
-            .child(ClampedText::hanging(&track.title, 2))
+            .child(ClampedText::hanging_title(&track.title, 2))
             .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -1412,7 +1434,7 @@ impl Music {
                     .text_size(px(title_size))
                     .line_height(px(title_line))
                     .font_weight(FontWeight::BOLD)
-                    .child(left_to_right(self.page.title.clone())),
+                    .child(wrapping_text(left_to_right(self.page.title.clone()))),
             )
             .when(play, |heading| {
                 heading.child(self.play_all_button(false, cx))
