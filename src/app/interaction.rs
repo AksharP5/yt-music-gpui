@@ -243,6 +243,9 @@ impl Music {
             {
                 window.prevent_default();
                 cx.stop_propagation();
+                if event.is_held {
+                    return;
+                }
                 let keystroke = Keystroke {
                     modifiers: Modifiers::none(),
                     ..event.keystroke.clone()
@@ -275,7 +278,9 @@ impl Music {
                 // Stops GPUI from turning this press into a click on the focused control.
                 window.prevent_default();
                 cx.stop_propagation();
-                self.toggle_play(cx);
+                if !event.is_held {
+                    self.toggle_play(cx);
+                }
             }
             _ => {}
         }
@@ -322,6 +327,17 @@ impl Music {
         let secondary = modifiers == Modifiers::secondary_key(cx);
         if secondary && key == "q" {
             cx.quit();
+            return;
+        }
+        // A held key goes on moving, seeking and changing the volume. Anything else happens once
+        // a press, so that holding Dislike doesn't rate one song after another.
+        let repeats = match key {
+            "tab" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => true,
+            "left" | "right" | "h" | "l" => !secondary && !modifiers.alt,
+            "=" | "-" => !modifiers.shift,
+            _ => false,
+        };
+        if event.is_held && !repeats {
             return;
         }
         if mini_player::is_shortcut(event, cx) {

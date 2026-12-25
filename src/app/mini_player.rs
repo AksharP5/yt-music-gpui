@@ -372,11 +372,14 @@ impl Music {
             // As in the main window, Space never clicks the focused control.
             "space" if !modifiers.modified() => {
                 window.prevent_default();
-                self.toggle_play(cx);
+                if !event.is_held {
+                    self.toggle_play(cx);
+                }
             }
-            "escape" if !modifiers.modified() => toggle(cx.entity(), cx),
             "tab" if modifiers == Modifiers::shift() => window.focus_prev(cx),
             "tab" if !modifiers.modified() => window.focus_next(cx),
+            _ if event.is_held => return,
+            "escape" if !modifiers.modified() => toggle(cx.entity(), cx),
             "q" if secondary => cx.quit(),
             "right" if secondary => self.skip_next(cx),
             "left" if secondary => self.previous(cx),
