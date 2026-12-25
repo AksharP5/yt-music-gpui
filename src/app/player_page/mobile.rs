@@ -521,7 +521,7 @@ impl Music {
                     .line_height(px(title_line))
                     .font_weight(FontWeight::BOLD)
                     .truncate()
-                    .child(title),
+                    .child(ClampedText::single_line(title)),
             )
             .child(
                 div()
@@ -534,7 +534,7 @@ impl Music {
                     .line_height(px(22.))
                     .text_color(gpui::white().opacity(0.7))
                     .truncate()
-                    .child(self.current_artists()),
+                    .child(ClampedText::single_line(self.current_artists())),
             )
             .child(seek)
             .child(

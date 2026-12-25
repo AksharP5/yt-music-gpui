@@ -380,7 +380,7 @@ impl Music {
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(left_to_right(track.title.clone())),
+                            .child(ClampedText::single_line(left_to_right(track.title.clone()))),
                         track.title,
                         self.theme,
                     ))

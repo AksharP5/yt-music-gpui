@@ -354,7 +354,7 @@ impl Music {
                                         .text_size(px(14.))
                                         .line_height(px(20.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(left_to_right(source)),
+                                        .child(ClampedText::single_line(left_to_right(source))),
                                 )
                         },
                     ))
@@ -972,7 +972,7 @@ impl Music {
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(left_to_right(track.title.clone())),
+                            .child(ClampedText::single_line(left_to_right(track.title.clone()))),
                         track.title.clone(),
                         self.theme,
                     ))

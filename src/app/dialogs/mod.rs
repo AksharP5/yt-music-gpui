@@ -2110,7 +2110,7 @@ impl Music {
                                 .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::NORMAL)
-                                .child(choice.title),
+                                .child(ClampedText::single_line(choice.title)),
                         )
                         .when(!choice.byline.is_empty(), |card| {
                             card.child(
@@ -2121,7 +2121,7 @@ impl Music {
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(gpui::white().opacity(0.7))
-                                    .child(choice.byline),
+                                    .child(ClampedText::single_line(choice.byline)),
                             )
                         })
                         .on_click(cx.listener(move |view, _, window, cx| {
@@ -2248,14 +2248,18 @@ impl Music {
                                                     div()
                                                         .truncate()
                                                         .font_weight(FontWeight::MEDIUM)
-                                                        .child(choice.title.clone()),
+                                                        .child(ClampedText::single_line(
+                                                            choice.title.clone(),
+                                                        )),
                                                 )
                                                 .when(!byline.is_empty(), |text| {
                                                     text.child(
                                                         div()
                                                             .truncate()
                                                             .text_color(gpui::white().opacity(0.7))
-                                                            .child(byline),
+                                                            .child(ClampedText::single_line(
+                                                                byline,
+                                                            )),
                                                     )
                                                 }),
                                         )

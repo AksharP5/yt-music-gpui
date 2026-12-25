@@ -531,7 +531,7 @@ fn entry_lines(
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(theme.muted)
-            .child(subtitle.clone()),
+            .child(ClampedText::single_line(subtitle.clone())),
         subtitle,
         theme,
     );
@@ -561,7 +561,7 @@ fn entry_lines(
                 .text_size(px(14.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(title.clone()),
+                .child(ClampedText::single_line(title.clone())),
             title,
             theme,
         ))
