@@ -21,8 +21,8 @@ pub enum PageRequest {
 }
 
 impl PageRequest {
-    /// Playlists, albums and podcast shows keep their ID so a queue started
-    /// from their page can load the rest after a restart.
+    /// Playlists, albums, podcast shows and the library's song lists keep their ID so a
+    /// queue started from their page can load the rest after a restart.
     pub fn for_page(id: &str) -> Self {
         if reloadable_browse(id) {
             Self::Collection(id.to_owned())
@@ -32,9 +32,17 @@ impl PageRequest {
     }
 }
 
+/// Lists one new like, save, upload or episode adds to at the top.
+fn newest_first_browse(id: &str) -> bool {
+    matches!(
+        id,
+        "VLLM" | "VLSE" | "FEmusic_liked_videos" | "FEmusic_library_privately_owned_tracks"
+    ) || id.starts_with("MPSP")
+}
+
 fn reloadable_browse(id: &str) -> bool {
-    matches!(id, "VLLM" | "VLSE")
-        || ["VLPL", "VLOLAK5uy", "VLRDCLAK5uy", "MPREb", "MPSP"]
+    newest_first_browse(id)
+        || ["VLPL", "VLOLAK5uy", "VLRDCLAK5uy", "MPREb"]
             .iter()
             .any(|prefix| id.starts_with(prefix))
 }
@@ -247,10 +255,13 @@ impl SavedSource {
     /// when reacquired after a restart, and one new like or episode moves every row of
     /// Liked Music or a show, so they deduplicate instead of checking a strict prefix.
     fn is_unordered(&self) -> bool {
-        self.shuffled
-            || self.target.is_generated()
-            || self.target.is_shuffled_watch()
-            || self.target.is_newest_first()
+        self.is_mixed() || self.target.is_newest_first()
+    }
+
+    /// YouTube already mixes these songs, and a generated mix never ends, so shuffling the
+    /// queue does not load the rest first.
+    fn is_mixed(&self) -> bool {
+        self.shuffled || self.target.is_generated() || self.target.is_shuffled_watch()
     }
 }
 
@@ -267,7 +278,7 @@ impl SavedTarget {
 
     fn is_newest_first(&self) -> bool {
         match self {
-            Self::Browse(id) => matches!(id.as_str(), "VLLM" | "VLSE") || id.starts_with("MPSP"),
+            Self::Browse(id) => newest_first_browse(id),
             Self::Watch(target) => target.is_newest_first(),
         }
     }
@@ -568,16 +579,17 @@ impl Worker {
                 reordered: page.custom_reload,
             });
         }
-        self.set_source(
-            queue,
-            page.continuation
-                .as_ref()
-                .map(|continuation| SourceContinuation::Page {
-                    page: request,
-                    continuation: continuation.clone(),
-                }),
-            session,
-        );
+        let continuation = match &page.continuation {
+            Some(continuation) => Some(SourceContinuation::Page {
+                page: request,
+                continuation: continuation.clone(),
+            }),
+            None if page.saved_without_rest => {
+                queue.source.clone().map(SourceContinuation::Restore)
+            }
+            None => None,
+        };
+        self.set_source(queue, continuation, session);
     }
 
     /// An issued playback queue continues independently of optional recommendations.
@@ -762,7 +774,10 @@ impl Worker {
                 queue.source_id = None;
             }
         }
-        if queue.shuffled && queue.incomplete && !unordered {
+        if queue.shuffled
+            && queue.incomplete
+            && !queue.source.as_ref().is_some_and(SavedSource::is_mixed)
+        {
             self.load(session, false)?;
         }
         Ok(true)
@@ -2076,6 +2091,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_queue_from_a_saved_copy_loads_the_rest_of_its_list() {
+        let (mut worker, events) = Worker::spawn(|request| {
+            request.read(|next| {
+                Ok(match next {
+                    SourceContinuation::Restore(_) => next_page(&["a", "b", "c"], Some("next")),
+                    _ => next_page(&["d"], None),
+                })
+            })
+        });
+        let mut saved = page(&["a", "b"], None);
+        let mut queue = Queue::default();
+        let playlist = || PageRequest::for_page("VLPLlong");
+        worker.replace_queue(&mut queue, &saved, 1, playlist(), None);
+        assert!(!queue.incomplete, "The saved copy is the whole list");
+
+        saved.saved_without_rest = true;
+        worker.replace_queue(&mut queue, &saved, 1, playlist(), None);
+        while worker.load(None, false).unwrap() {
+            worker.deliver(&events, &mut queue, None).unwrap();
+        }
+        assert_eq!(ids(&queue), ["a", "b", "c", "d"]);
+        assert_eq!(queue.index, Some(1));
+        assert!(!queue.incomplete);
+    }
+
+    #[test]
+    fn shuffling_liked_music_loads_every_song() {
+        let mut pages = vec![next_page(&["d"], None), next_page(&["c"], Some("last"))];
+        let (mut worker, events) = Worker::spawn(move |_| Ok(pages.pop().unwrap()));
+        let mut queue = Queue::default();
+        worker.replace_queue(
+            &mut queue,
+            &page(&["a", "b"], Some("next")),
+            0,
+            PageRequest::for_page("VLLM"),
+            None,
+        );
+        worker.shuffle(&mut queue, None).unwrap();
+        worker.deliver(&events, &mut queue, None).unwrap();
+        assert!(matches!(
+            worker.source.as_ref().unwrap().state,
+            State::Loading(_)
+        ));
+        worker.deliver(&events, &mut queue, None).unwrap();
+        let mut songs = ids(&queue);
+        songs.sort_unstable();
+        assert_eq!(songs, ["a", "b", "c", "d"]);
+        assert!(!queue.incomplete);
+    }
+
+    #[test]
     fn a_sorted_playlist_queue_loads_its_remaining_songs_after_a_restart() {
         let mut sorted = page(&["d", "a", "c"], Some("sorted-next"));
         sorted.custom_reload = true;
@@ -2161,6 +2227,8 @@ pub(crate) mod tests {
             "VLOLAK5uy_album",
             "MPREbalbum",
             "MPSPPLshow",
+            "FEmusic_liked_videos",
+            "FEmusic_library_privately_owned_tracks",
         ] {
             assert!(
                 matches!(PageRequest::for_page(id), PageRequest::Collection(ref saved) if saved == id),
@@ -2199,6 +2267,7 @@ pub(crate) mod tests {
             "VLLM",
             "VLSE",
             "MPSPPLshow",
+            "FEmusic_liked_videos",
         ] {
             let (mut worker, _) = Worker::spawn(|_| panic!());
             let mut queue = Queue::default();

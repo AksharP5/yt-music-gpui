@@ -1150,6 +1150,8 @@ pub struct Page {
     /// Standalone text section, such as "About the artist" on the player page's Related tab.
     pub about: Option<DescriptionSection>,
     pub continuation: Option<Continuation>,
+    /// A copy saved to disk, where the rest of the list can't be: YouTube has more of it.
+    pub(crate) saved_without_rest: bool,
     /// A revalidation kept a tail from an earlier browse. It may have moved or missing rows.
     pub(crate) retained_previous_tail: bool,
     /// Loaded from a custom `Query::Reload` (sort or filter chip), so mutations must

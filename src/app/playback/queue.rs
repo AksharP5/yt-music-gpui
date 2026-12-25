@@ -595,6 +595,7 @@ impl Music {
             .map(str::to_owned);
         let request = match (&self.route, browse_id.as_deref()) {
             (Route::Search(search), _) => PageRequest::Search(search.clone()),
+            (Route::Library(section), None) => PageRequest::for_page(&section.link().id),
             (_, Some(id)) => PageRequest::for_page(id),
             _ => PageRequest::Browse,
         };
