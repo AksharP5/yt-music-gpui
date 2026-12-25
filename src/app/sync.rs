@@ -1493,6 +1493,10 @@ impl Music {
                     &collection.id,
                 );
             }
+            // A guide read from before the change would undo it, so a new one replaces it.
+            if self.catalog_requests.is_loading(CatalogTarget::Sidebar) {
+                self.request(Query::Revalidate(Box::new(Query::SidebarPlaylists)), cx);
+            }
         }
         if let Mutation::EditPlaylist { id, title, .. } = mutation {
             self.patch_sidebar(
