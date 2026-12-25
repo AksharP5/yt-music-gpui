@@ -493,7 +493,7 @@ impl Music {
         }
     }
 
-    /// Mouse Back and Forward close a More menu and still navigate, as on the web. A dialog
+    /// Mouse Back and Forward close a More menu or sign-in prompt and still navigate, as on the web. A dialog
     /// keeps them from leaving the page under it.
     pub(super) fn mouse_history(
         &mut self,
@@ -501,7 +501,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay_kind().is_none_or(Overlay::is_more_menu)
+        if self.overlay_kind().is_none_or(Overlay::leaves_page_live)
             && let MouseButton::Navigate(direction) = event.button
         {
             self.close_overlay(window, cx);
@@ -937,7 +937,7 @@ impl Render for Music {
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = self.render_overlay(window, cx);
         self.cut_covers_from_video(window, cx);
-        let more_menu = self.overlay_kind().is_some_and(Overlay::is_more_menu);
+        let live_page = self.overlay_kind().is_some_and(Overlay::leaves_page_live);
         let overlay = overlay.map(|overlay| {
             div()
                 .id("overlay-focus")
@@ -946,16 +946,16 @@ impl Render for Music {
                 .tab_stop(false)
                 .absolute()
                 .inset_0()
-                // A More menu blocks only the page's scrolling; dialogs block everything.
-                .when(more_menu, |layer| {
+                // Over a live page only scrolling is blocked; dialogs block everything.
+                .when(live_page, |layer| {
                     layer.on_scroll(|_, _, cx| cx.stop_propagation())
                 })
                 // Clear of the header, where the layer taking focus would stop a press from
                 // moving the window on macOS.
-                .when(more_menu && self.window_buttons > 0., |layer| {
+                .when(live_page && self.window_buttons > 0., |layer| {
                     layer.top(px(HEADER_HEIGHT))
                 })
-                .when(!more_menu, |layer| layer.occlude())
+                .when(!live_page, |layer| layer.occlude())
                 .child(overlay)
         });
         let overlay_bottom = player_height + banner_height;

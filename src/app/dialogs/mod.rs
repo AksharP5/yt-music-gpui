@@ -151,6 +151,12 @@ impl Overlay {
         )
     }
 
+    /// A More menu or sign-in prompt leaves the page under it live, as on the web: it keeps
+    /// its hover, and a press outside closes the popover and still reaches what it landed on.
+    pub(in crate::app) fn leaves_page_live(&self) -> bool {
+        self.is_more_menu() || matches!(self, Self::SignInPrompt(_))
+    }
+
     /// Arrow keys move between a menu's items, and choosing one closes the menu.
     pub(in crate::app) fn is_menu(&self) -> bool {
         matches!(
@@ -1374,9 +1380,16 @@ impl Music {
                     .child(subtitle.to_owned())
             }))
             .children(actions)
-            // As on the web, a More menu leaves the page live: a press outside closes it and
-            // still reaches what it landed on, and the page keeps its hover.
-            .occlude()
+            .map(|body| Self::over_live_page(body, cx));
+        div()
+            .id("menu-focus")
+            .child(self.anchored_body(place.origin, Anchor::TopLeft, px(0.), body))
+            .into_any_element()
+    }
+
+    /// The body of an overlay that [leaves the page live](Overlay::leaves_page_live).
+    fn over_live_page<E: InteractiveElement>(body: E, cx: &Context<Self>) -> E {
+        body.occlude()
             .on_mouse_down_out(cx.listener(|view, _, window, cx| view.close_overlay(window, cx)))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
@@ -1385,11 +1398,7 @@ impl Music {
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(Self::mouse_history),
-            );
-        div()
-            .id("menu-focus")
-            .child(self.anchored_body(place.origin, Anchor::TopLeft, px(0.), body))
-            .into_any_element()
+            )
     }
 
     /// The whole page description, laid out like music.youtube.com's dialog: a close

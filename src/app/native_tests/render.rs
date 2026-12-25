@@ -1526,11 +1526,12 @@ fn dislike_tooltip_stays_off_the_sign_in_prompt() -> Result<()> {
     })
 }
 
-/// From the keyboard the pointer can rest anywhere, so a guest's Dislike prompt hangs below
-/// the row's Like and Dislike, where the web puts it, rather than at the pointer.
+/// A guest's Dislike prompt hangs from the row's Like and Dislike, as on the web. From the
+/// keyboard the pointer can rest anywhere, and near the window's right edge a prompt hung
+/// from the pointer would cover the row.
 #[test]
 #[ignore = "requires an isolated native window and isolated guest data"]
-fn keyboard_dislike_prompt_hangs_below_the_rating_buttons() -> Result<()> {
+fn dislike_prompt_hangs_from_the_rating_buttons() -> Result<()> {
     use crate::app::SignInPrompt;
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -1548,23 +1549,36 @@ fn keyboard_dislike_prompt_hangs_below_the_rating_buttons() -> Result<()> {
         ui.hover(point(px(1200.), px(700.))).await;
         ui.key("tab").await;
         ui.key("enter").await;
-        ui.update(|music, _, _| {
+        let prompt = |music: &mut Music| {
             assert!(
                 matches!(
                     music.overlay_kind(),
                     Some(Overlay::SignInPrompt(SignInPrompt::Dislike))
                 ),
-                "Enter on Dislike asks a guest to sign in"
-            );
-            assert_eq!(
-                music
-                    .overlay
-                    .as_ref()
-                    .and_then(crate::app::OpenOverlay::pointer),
-                Some(point(px(647.5), px(220.))),
-                "the prompt hangs below Like and Dislike, not at the pointer"
+                "Dislike asks a guest to sign in"
             );
             assert!(music.library.queue.current().is_none(), "nothing plays");
+            let pair = music
+                .overlay
+                .as_ref()
+                .and_then(crate::app::OpenOverlay::button_bounds)
+                .expect("the prompt hangs from Like and Dislike");
+            assert_eq!(pair.bottom_left(), point(px(647.5), px(220.)));
+        };
+        ui.update(|music, _, _| prompt(music));
+        ui.key("escape").await;
+        let dislike = point(px(704.), px(202.));
+        ui.hover(dislike).await;
+        ui.click(dislike, gpui::MouseButton::Left);
+        ui.update(|music, _, _| prompt(music));
+        ui.frame().await;
+        // The page stays live under the prompt, as on the web.
+        let liked = |music: &mut Music| music.library.liked.len();
+        let before = ui.update(|music, _, _| liked(music));
+        ui.click(point(px(665.), px(202.)), gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(music.overlay.is_none(), "a press outside closes the prompt");
+            assert_eq!(liked(music), before - 1, "and still reaches Like");
         });
     })
 }
