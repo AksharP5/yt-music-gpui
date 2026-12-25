@@ -53,6 +53,8 @@ const STEPS: [u32; 13] = [
     32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048,
 ];
 const WASH: u32 = 64;
+/// The longest side that is downloaded or decoded.
+const MAX_SIDE: u32 = 4096;
 /// How far a smaller loaded size may be stretched while the shown size loads.
 /// Adjacent steps differ by no more, so a window resize keeps its art.
 const MAX_STAND_IN_STRETCH: f32 = 1.5;
@@ -608,7 +610,9 @@ fn google_sized(url: &str, width: u32, height: u32) -> Option<String> {
         }
     }
     let aspect = source_width? as f32 / source_height? as f32;
-    let target_width = width.max((height as f32 * aspect).ceil() as u32);
+    let target_width = width
+        .max((height as f32 * aspect).ceil() as u32)
+        .min((MAX_SIDE as f32 * aspect.min(1.)) as u32);
     let target_height = (target_width as f32 / aspect).round() as u32;
     if target_width == 0 || target_height == 0 {
         return None;
@@ -1112,8 +1116,8 @@ fn decode(bytes: &[u8], resolution: Resolution, still: bool) -> anyhow::Result<R
     let source = std::io::Cursor::new(bytes);
     let mut reader = image::ImageReader::new(source.clone()).with_guessed_format()?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(64 * 1024 * 1024);
     if matches!(resolution, Resolution::Comment { .. }) {
         match reader.format() {
@@ -1867,6 +1871,14 @@ mod tests {
                 Resolution::cover(size(px(1440.), px(400.)), 1.)
             ),
             ["https://lh3.googleusercontent.com/banner=w1536-h640-p-l90-rj"]
+        );
+        // On a dense display its height would ask for more than is decoded.
+        assert_eq!(
+            sources(
+                "https://lh3.googleusercontent.com/banner=w1500-h625-p-l90-rj",
+                Resolution::cover(size(px(1440.), px(660.)), 3.)
+            ),
+            ["https://lh3.googleusercontent.com/banner=w4096-h1707-p-l90-rj"]
         );
         assert_eq!(
             sources(
