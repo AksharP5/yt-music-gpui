@@ -117,7 +117,10 @@ def directory(path, create=False):
                     os.mkdir(part, 0o755, dir_fd=fd)
                 except FileExistsError:
                     pass
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except NotADirectoryError:
+                raise ValueError(f'Unsafe install directory: {current} is a link or a file. Replace it with a real directory.') from None
             os.close(fd)
             fd = child
             info = os.fstat(fd)
@@ -277,10 +280,11 @@ try:
     elif action == 'install':
         stage, ytdlp, deno = map(Path, args)
         saved = load_manifest()
-        sources = {name: stage / name for name in targets if name not in ('yt-dlp', 'deno')}
-        sources['yt-dlp'] = ytdlp
-        if deno.is_file():
-            sources['deno'] = deno
+        sources = {'deno': deno} if deno.is_file() else {}
+        sources |= {name: stage / name for name in targets if name not in ('yt-music-gpui', 'yt-dlp', 'deno')}
+        # The app needs exactly its own yt-dlp, so those two come last and together:
+        # an upgrade cut short before them leaves a pair that works.
+        sources |= {'yt-dlp': ytdlp, 'yt-music-gpui': stage / 'yt-music-gpui'}
         # Refuse to take ownership of existing files installed by another method.
         for name in sources:
             dest = targets[name]
