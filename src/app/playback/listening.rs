@@ -2,6 +2,10 @@
 use super::*;
 use crate::{history::Watchtime, listening::ListeningTime};
 
+/// How often a playing episode's position is saved, which writes the whole library. A pause, a
+/// seek and quitting save it at once, so only a crash loses this much.
+const CHECKPOINT: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub(in crate::app) struct ListeningState {
     active: Option<ActiveListening>,
@@ -291,7 +295,7 @@ impl Music {
             Instant::now(),
         );
         let due = active.time.due();
-        let checkpoint = active.checkpoint.elapsed() >= Duration::from_secs(10);
+        let checkpoint = active.checkpoint.elapsed() >= CHECKPOINT;
         if due {
             self.report_listening(false);
         }
