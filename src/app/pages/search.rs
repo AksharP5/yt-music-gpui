@@ -24,7 +24,7 @@ fn result_action(
         .role(Role::Button)
         .aria_label(label)
         .keyboard_control(theme)
-        .when_some(width, |action, width| action.w(width).pr(px(6.)))
+        .when_some(width, |action, width| action.w(width))
         .when(width.is_none(), |action| {
             action.px(px(if filled { 16. } else { 15. }))
         })
@@ -186,18 +186,19 @@ impl Music {
         // The web shows each card's own buttons and sizes them per layout.
         // In one wide row, a radio's lone Play is 180px and two actions share
         // up to 290px with their gap.
-        // Beside related songs: artists 125px,
-        // songs and videos 119px. Stacked below 800px: 137px.
+        // Beside related songs: artists 125px, songs and videos 119px, or less
+        // where two no longer fit the card's half. Stacked below 800px: 137px.
+        let half = layout.search_width() / 2.;
         let button_width = match (&item, compact, stacked) {
             (Item::Track(_), true, false) => None,
-            (Item::Track(_), false, false) => Some(px(119.)),
+            (Item::Track(_), false, false) => Some(px(((half - 192.) / 2.).min(119.))),
             (Item::Collection(collection), true, false)
                 if collection.details.card.actions.len() == 1 =>
             {
                 Some(px(180.))
             }
             (Item::Collection(_), true, false) => None,
-            (_, false, false) if artist => Some(px(125.)),
+            (_, false, false) if artist => Some(px(((half - 174.) / 2.).min(125.))),
             _ if phone => None,
             _ => Some(px(137.)),
         };
@@ -338,8 +339,11 @@ impl Music {
             .child(self.byline(item.explicit(), subtitle, layout.text_size(), cx));
         // Cards with a page end in a chevron to it; songs, videos and radios
         // end in their menu.
-        let end = if matches!(&item, Item::Collection(collection) if collection.details.card.chevron)
-        {
+        let chevron =
+            matches!(&item, Item::Collection(collection) if collection.details.card.chevron);
+        // The menu's 40px button centers its dots where the web's 36px one does.
+        let menu_inset = if chevron { 0. } else { 2. };
+        let end = if chevron {
             details_chevron(("featured-details", shelf), self.theme)
                 .aria_label(item.title().to_owned())
                 .page_link(self.row_route(index), cx)
@@ -376,18 +380,18 @@ impl Music {
                 .child(
                     div()
                         .flex()
-                        .items_start()
+                        .items_center()
                         .child(art)
-                        .child(text.ml(px(16.)).mt(px(4.)))
-                        .child(end.mt(px(18.)).mr(px(-8.))),
+                        .child(text.ml(px(16.)).relative().top(px(1.)))
+                        .child(end.mt(px(4.)).mr(px(-8. - menu_inset))),
                 )
                 .child(actions)
         } else if compact && !stacked {
             // The menu matches the buttons' height, 8px past the last one.
-            card.pl(px(15.))
+            card.pl(px(16.))
                 .child(art)
                 .h(px(132.))
-                .pr(px(7.))
+                .pr(px(8.))
                 .child(text)
                 .child(actions)
                 .child(end.max_w(px(36.)).max_h(px(36.)).ml(px(-8.)))
@@ -408,13 +412,19 @@ impl Music {
         } else {
             // Beside related songs the card grows with them, as it does when
             // the web heads them "More from YouTube".
-            card.pl(px(15.))
+            card.pl(px(16.))
                 .child(art)
                 .when(stacked, |card| card.h(px(164.)))
                 .when(!stacked, |card| card.min_h(px(232.)))
-                .pr(px(15.))
+                .pr(px(16.))
                 .child(text.child(actions.mt(px(4.))))
-                .child(div().absolute().top(px(4.)).right(px(8.)).child(end))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(4. - menu_inset))
+                        .right(px(8. - menu_inset))
+                        .child(end),
+                )
         };
         // The web lays the result over its own art, blurred by 60px at 70%
         // under a gradient to black, then lightens the card by 10% and the
@@ -508,7 +518,7 @@ fn details_chevron(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
         .justify_center()
         .cursor_pointer()
         .hover(|style| style.bg(gpui::white().opacity(0.1)))
-        .child(icon("forward", 20., rgb(0xf1f1f1).into()))
+        .child(icon("forward", 18., rgb(0xf1f1f1).into()))
 }
 
 impl Music {

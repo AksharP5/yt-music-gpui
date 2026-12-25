@@ -358,7 +358,7 @@ impl Music {
                             if phone {
                                 button.min_w(px(88.)).pl(px(10.)).pr(px(16.)).gap(px(6.))
                             } else {
-                                button.w(px(136.)).pr(px(6.)).gap(px(6.))
+                                button.w(px(136.)).pr(px(4.)).gap(px(6.))
                             }
                         })
                         .h(px(36.))
@@ -630,7 +630,7 @@ impl Music {
             .w_full()
             .px(px(inset))
             .pt(px(if phone { 26. } else { top }))
-            .pb(px(if phone { 37. } else { 32. }))
+            .pb(px(if phone { 36. } else { 32. }))
             .flex()
             .flex_col()
             .child(

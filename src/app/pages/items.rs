@@ -414,6 +414,7 @@ impl Music {
                 .w(px(edge))
                 .h(px(height))
                 .when(!wide, |image| image.rounded(px(radius)))
+                .when(wide && edge == 48., |image| image.mt(px(1.)))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
             None => div()
@@ -707,6 +708,7 @@ impl Music {
                             .flex_1()
                             .min_w_0()
                             .px(px(12.))
+                            .pt(px(1.))
                             .text_size(px(14.))
                             .line_height(relative(1.2))
                             .font_weight(FontWeight::MEDIUM)
@@ -1762,6 +1764,7 @@ impl Music {
                 .items_center()
                 .justify_center()
                 .text_size(px(text_size))
+                .line_height(relative(1.2))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xaaaaaa))
                 .when(!active, |d| {
@@ -1916,7 +1919,7 @@ impl Music {
             .child(art);
         row = if style == RowStyle::ArtistTable {
             // Show all leaves room for a duration and a checkbox after the row actions.
-            let trailing = if song_table { 220.5 } else { 150. };
+            let trailing = if song_table { 220.5 } else { 150.5 };
             let columns = (page.column - 64. - trailing).max(0.);
             let column = |runs: Vec<CreditRun>| {
                 let full: String = runs.iter().map(CreditRun::label).collect();
@@ -1940,7 +1943,9 @@ impl Music {
                     .flex()
                     .items_center()
                     .gap(px(16.))
+                    .pt(px(1.))
                     .text_size(px(text_size))
+                    .line_height(relative(1.2))
                     .child(full_text(
                         div()
                             .w(px(columns * 0.4))
@@ -2012,6 +2017,8 @@ impl Music {
                     },
                     self.theme,
                 )
+                // Centered whole-pixel lines sit half a pixel above the web's.
+                .when(style == RowStyle::ArtistStacked, |text| text.pt(px(1.)))
                 .when(
                     subtitle.iter().any(|r| !r.label().is_empty()) || explicit || badge.is_some(),
                     |d| {
@@ -2136,6 +2143,7 @@ impl Music {
                 .items_center()
                 .justify_end()
                 .text_size(px(text_size))
+                .line_height(relative(1.2))
                 .text_color(self.theme.muted)
                 .child(
                     div()

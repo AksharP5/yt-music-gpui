@@ -619,7 +619,7 @@ impl Music {
             } else {
                 let card = self.card(item, id, width, layout, page, window, cx);
                 if rows > 1 && card_height > 0. {
-                    div().min_h(px(card_height)).child(card).into_any_element()
+                    div().h(px(card_height)).child(card).into_any_element()
                 } else {
                     card
                 }
@@ -679,7 +679,10 @@ impl Music {
                     .flex_shrink_0()
                     .w(px(row_width))
                     .px(px(card_lead))
-                    .min_h(px(card_height * rows as f32 + row_gap * (rows - 1) as f32))
+                    // Whole-pixel text lines would make the row taller than the web's.
+                    .when(card_height > 0., |row| {
+                        row.h(px(card_height * rows as f32 + row_gap * (rows - 1) as f32))
+                    })
                     .when(range.start > 0, |row| {
                         row.child(
                             div()
@@ -716,19 +719,19 @@ impl Music {
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
             let motion = arrow_scroll.clone();
-            tinted_button_with_hover(
+            // The web greys a disabled arrow, then still hovers it, all at 40%.
+            let color = if disabled {
+                rgb(0x9b9b9b).into()
+            } else {
+                self.theme.text
+            };
+            icon_button(
                 (name, index),
-                glyph,
-                label,
-                // The web greys a disabled arrow, then still hovers it, all at 40%.
-                if disabled {
-                    rgb(0x9b9b9b).into()
-                } else {
-                    self.theme.text
-                },
+                icon(glyph, 18., color),
                 gpui::white().opacity(0.1),
                 self.theme,
             )
+            .hint(label, self.theme)
             .size(px(if small_arrows { 24. } else { 36. }))
             .tab_stop(!disabled)
             .border_1()
@@ -1107,10 +1110,11 @@ impl Music {
         };
         let rows = item_count.div_ceil(columns);
         let narrow = page.tier == Tier::Narrow;
+        let heading_size = if page.tier < Tier::Wide { 20. } else { 24. };
         let heading_height = if title.is_empty() {
             0.
         } else {
-            (if narrow { 20. } else { 24. }) * 1.2 + 24.
+            heading_size * 1.2 + 24.
         };
         let stride = row_height + gap;
         let viewport = self.detail_list.viewport_snapshot.viewport;
@@ -1192,7 +1196,7 @@ impl Music {
                 })
                 .children(visible_rows.map(|_| {
                     div()
-                        .min_h(px(row_height))
+                        .h(px(row_height))
                         .flex()
                         .items_start()
                         .gap(px(gap))
@@ -1220,7 +1224,7 @@ impl Music {
                         .aria_level(2)
                         .aria_label(title.clone())
                         .mb(px(24.))
-                        .text_size(px(if narrow { 20. } else { 24. }))
+                        .text_size(px(heading_size))
                         .line_height(relative(1.2))
                         .font_weight(FontWeight::BOLD)
                         .child(left_to_right(title)),

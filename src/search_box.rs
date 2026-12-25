@@ -1127,7 +1127,13 @@ impl Render for SearchBox {
                         })),
                 )
             })
-            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(px(2.))
+                    .child(self.input.clone()),
+            )
             .when(!empty, |view| {
                 view.child(
                     div()
