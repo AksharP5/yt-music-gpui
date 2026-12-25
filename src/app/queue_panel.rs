@@ -612,7 +612,7 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             },
         );
-        let pressed = track.id.clone();
+        let pressed = track.version(self.library.video).id.clone();
         self.track_row(
             ("queue-row", index),
             &track,

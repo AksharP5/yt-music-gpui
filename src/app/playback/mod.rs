@@ -820,10 +820,36 @@ impl Music {
         .map(|(track, _)| track)
     }
 
+    /// Lists the next track as the song or video that will play, before its stream is found.
+    fn switch_next_version(&mut self) {
+        let video = self.library.video;
+        let Some(next) = self
+            .next_track()
+            .filter(|next| next.version(video).id != next.id)
+        else {
+            return;
+        };
+        let id = next.id.clone();
+        let queue = &mut self.library.queue;
+        let index = queue.next_index(self.library.repeat, true, |track| {
+            is_disliked(&self.ratings, track)
+        });
+        match index {
+            Some(index) if Some(index) != queue.index => queue.switch_version(index, video),
+            Some(_) => {}
+            None => {
+                if let Some(track) = self.autoplay_tracks.iter_mut().find(|track| track.id == id) {
+                    track.switch_version(video);
+                }
+            }
+        }
+    }
+
     fn prepare_upcoming(&mut self) {
         if self.player.is_none() {
             return;
         }
+        self.switch_next_version();
         let scope = self.listening_scope();
         let state = if self.active_id.is_some() && self.playback != Playback::Stopped {
             PreparationState::Playing
