@@ -324,17 +324,21 @@ pub(in crate::app) fn write_saved_window(
     Ok(())
 }
 
-/// Where the window goes back to, given where it last went back to. A maximized or full
-/// screen window keeps the content size it last had as an ordinary window: X11 reports
-/// the frame it fills, and macOS full screen a frame that includes the title bar.
+/// Where the window goes back to, given where it last went back to. Full screen goes back to
+/// what it covered, maximized or not. A maximized window keeps the content size it last had as
+/// an ordinary window: X11 reports the frame it fills.
 pub(in crate::app) fn restorable_bounds(
     window: &Window,
     last: Option<WindowBounds>,
 ) -> WindowBounds {
-    let fullscreen = window.is_fullscreen();
-    let maximized = !fullscreen && window.is_maximized();
+    if window.is_fullscreen()
+        && let Some(last) = last
+    {
+        return last;
+    }
+    let maximized = !window.is_fullscreen() && window.is_maximized();
     let bounds = match last {
-        Some(last) if fullscreen || maximized => last.get_bounds(),
+        Some(last) if maximized => last.get_bounds(),
         _ => Bounds::new(
             window.window_bounds().get_bounds().origin,
             window.viewport_size(),
