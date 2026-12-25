@@ -1943,19 +1943,22 @@ impl Music {
         };
         let album = vec![CreditRun::Plain(" • ".into()), album];
         let label = |runs: &[CreditRun]| runs.iter().map(CreditRun::label).collect::<String>();
-        let measure = |runs: &[CreditRun]| {
-            let text = SharedString::from(label(runs));
-            let run = TextRun {
-                len: text.len(),
-                font: roboto(),
-                ..Default::default()
-            };
-            f32::from(
-                window
-                    .text_system()
-                    .shape_line(text, px(text_size), &[run], None)
-                    .width,
-            )
+        // Each run is its own text element, rounded up to whole pixels.
+        let measure = |runs: &[CreditRun]| -> f32 {
+            runs.iter()
+                .map(|run| {
+                    let text = left_to_right(run.label().to_owned());
+                    let run = TextRun {
+                        len: text.len(),
+                        font: roboto(),
+                        ..Default::default()
+                    };
+                    let line = window
+                        .text_system()
+                        .shape_line(text, px(text_size), &[run], None);
+                    f32::from(line.width.ceil())
+                })
+                .sum()
         };
         // The explicit badge takes 16 px plus a 4 px right margin.
         let width = width - if explicit { 20. } else { 0. };
