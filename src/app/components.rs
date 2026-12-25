@@ -86,6 +86,19 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
             cx.listener(move |view, _, _, cx| view.press_link(route.clone(), cx)),
         )
     }
+
+    /// Starts finding `track`'s stream when the left button goes down here, so the click
+    /// that plays it starts sooner.
+    fn play_press(self, track: Option<&Track>, cx: &Context<Music>) -> Self {
+        let Some(track) = track.filter(|track| !track.details.unavailable) else {
+            return self;
+        };
+        let id = track.id.clone();
+        self.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, _| view.press_song(&id)),
+        )
+    }
 }
 
 impl<T: InteractiveElement> PageLink for T {}

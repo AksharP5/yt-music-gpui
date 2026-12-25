@@ -248,10 +248,19 @@ impl RecentStreams {
         self.0.retain(|stream| stream.key != *key);
     }
 
+    pub(super) fn contains(&self, key: &StreamKey) -> bool {
+        self.0
+            .iter()
+            .any(|stream| stream.key == *key && Self::lasts(stream))
+    }
+
     pub(super) fn take(&mut self, key: &StreamKey) -> Option<ResolvedStream> {
         let index = self.0.iter().position(|stream| stream.key == *key)?;
-        let stream = self.0.remove(index)?;
-        (SystemTime::now() + Self::TIME_LEFT < stream.expires).then_some(stream)
+        self.0.remove(index).filter(Self::lasts)
+    }
+
+    fn lasts(stream: &ResolvedStream) -> bool {
+        SystemTime::now() + Self::TIME_LEFT < stream.expires
     }
 
     pub(super) fn clear(&mut self) {

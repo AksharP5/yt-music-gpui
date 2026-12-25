@@ -1115,6 +1115,7 @@ impl Music {
             .cursor_pointer()
             .child(art)
             .child(self.play_scrim(group, 2.))
+            .play_press(Some(track), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
                 view.play_item(index, cx);
@@ -1316,20 +1317,39 @@ impl Music {
                 },
             )
             .child(icon(glyph_name, glyph, foreground))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, _, _| view.press_page()),
+            )
             .on_click(cx.listener(|view, _, _, cx| view.play_page(cx)))
+    }
+
+    /// Starts finding the first song's stream when [`Self::play_page`] would play it.
+    fn press_page(&self) {
+        if self.queue_from_page() || self.page_shuffle().is_some() {
+            return;
+        }
+        if let Some(first) = self.row_items().find_map(Item::playable_track) {
+            self.press_song(&first.id);
+        }
     }
 
     pub(in crate::app) fn play_page(&mut self, cx: &mut Context<Self>) {
         if self.queue_from_page() {
             self.toggle_play(cx);
-        } else if let Some(collection) = self.page_collection()
-            && collection.details.playlist_shuffle == Some(true)
-            && let Some(query) = PlaybackQuery::collection(&collection, PlaybackOrder::Shuffled)
-        {
+        } else if let Some(query) = self.page_shuffle() {
             self.start_queue(query, cx);
         } else {
             self.replace_page_queue(0, cx);
         }
+    }
+
+    /// The shuffled queue Play starts for a playlist set to shuffle.
+    fn page_shuffle(&self) -> Option<PlaybackQuery> {
+        let collection = self.page_collection()?;
+        (collection.details.playlist_shuffle == Some(true))
+            .then(|| PlaybackQuery::collection(&collection, PlaybackOrder::Shuffled))
+            .flatten()
     }
 
     /// The title of a page without a collection header, such as Charts with

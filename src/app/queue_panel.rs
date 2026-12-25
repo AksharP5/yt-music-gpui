@@ -612,6 +612,7 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             },
         );
+        let pressed = track.id.clone();
         self.track_row(
             ("queue-row", index),
             &track,
@@ -633,6 +634,7 @@ impl Music {
                 view.player_page.drag_pointer = event.position;
                 view.player_page.press = Some(event.position);
                 view.drag = Some(Drag::Queue);
+                view.press_song(&pressed);
             }),
         )
         .on_mouse_down(
@@ -790,6 +792,7 @@ impl Music {
             move |view, cx| view.play_recommendation(index, cx),
             cx,
         )
+        .play_press(Some(&track), cx)
         .child(
             canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                 .absolute()
