@@ -2997,6 +2997,37 @@ mod tests {
         }
     }
 
+    /// The Release workflow runs this on its own files before it publishes them: installed
+    /// apps would refuse a release that fails it, and a published release can't be changed.
+    #[test]
+    #[ignore = "requires the files and the attestation of a release about to be published"]
+    fn installed_apps_accept_the_new_release() {
+        let variable = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let attestation = std::fs::read(variable("YT_MUSIC_ATTESTATION")).unwrap();
+        let tag = variable("GITHUB_REF_NAME");
+        let version = Version::parse_semver(tag.strip_prefix('v').unwrap()).unwrap();
+        let commit_sha = variable("GITHUB_SHA");
+        let files = std::fs::read_dir(variable("YT_MUSIC_RELEASE_FILES")).unwrap();
+        let mut verified = 0;
+        for file in files {
+            let path = file.unwrap().path();
+            let archive_name = path.file_name().unwrap().to_str().unwrap();
+            let archive_sha256 = encode_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
+            verify_provenance_bundle(
+                &attestation,
+                &ExpectedProvenance {
+                    version,
+                    commit_sha: &commit_sha,
+                    archive_name,
+                    archive_sha256: &archive_sha256,
+                },
+            )
+            .unwrap_or_else(|error| panic!("{archive_name}: {error:#}"));
+            verified += 1;
+        }
+        assert!(verified > 0);
+    }
+
     #[test]
     #[ignore = "fetches live v0.2.59 attestations from api.github.com to verify pinned Sigstore trust root"]
     fn live_v0_2_59_linux_and_macos_attestations_verify_natively() {
