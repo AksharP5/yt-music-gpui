@@ -1282,6 +1282,52 @@ fn restored_home_can_finish_after_activation_without_a_duplicate_request() -> Re
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_song_started_before_the_saved_account_connects_keeps_its_place() -> Result<()> {
+    use crate::player::record_play_requests;
+
+    startup_window(Startup::Restore, async |window, commands, cx| {
+        for paused in [false, true] {
+            let (player, played) = record_play_requests();
+            let activating = window
+                .update(cx, |view, window, cx| {
+                    let operation = if paused {
+                        let operation = Operation::default();
+                        view.account_operation =
+                            Some(AccountOperation::Restoring(operation.clone()));
+                        operation
+                    } else {
+                        restored_requests(view, &commands, window, cx).0
+                    };
+                    view.library.queue.replace(vec![track("song-000001")], 0);
+                    view.active_id = Some(900);
+                    view.playback = Playback::Loaded {
+                        paused,
+                        buffering: false,
+                    };
+                    view.position = 42.;
+                    view.account_event(
+                        verified_session(operation, session("saved-startup")),
+                        Some(window),
+                        cx,
+                    );
+                    view.player.replace(player)
+                })
+                .unwrap();
+            wait_for_startup_activation(window, cx).await;
+            window
+                .update(cx, |view, _, _| {
+                    assert!(view.account.is_some());
+                    assert_eq!(view.playback, Playback::loading(paused));
+                    assert_eq!(played(), [(42., paused)]);
+                    view.player = activating;
+                })
+                .unwrap();
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn failed_restore_discards_early_home_and_sidebar() -> Result<()> {
     startup_window(Startup::Restore, async |window, commands, cx| {
         window

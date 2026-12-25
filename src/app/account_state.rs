@@ -925,7 +925,7 @@ impl Music {
                     self.catalog_requests.discard_restore();
                 }
                 let pending = pending.or_else(|| {
-                    renewing
+                    (renewing || restoring && result.is_ok())
                         .then(|| self.pending_advance.take().map(PendingAdvance::intent))
                         .flatten()
                         .map(PlaybackIntent::Advance)
@@ -1008,7 +1008,7 @@ impl Music {
                             }
                         };
                         let resume = pending.or_else(|| {
-                            if renewing
+                            if (renewing || restoring)
                                 && self.active_id.is_some()
                                 && self.playback != Playback::Stopped
                             {
@@ -1019,7 +1019,7 @@ impl Music {
                                         paused: self.playback.is_paused(),
                                         mode: WatchMode::Details,
                                         watch: track.details.watch.clone(),
-                                        record_history: false,
+                                        record_history: restoring,
                                         advance: None,
                                     })
                                 })
