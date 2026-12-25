@@ -1,8 +1,8 @@
 use crate::{
     auth::{self, Operation, Session, SharedSession},
     catalog::{
-        Account, ArtistSubscription, Catalog, Collection, Continuation, Page, Rating, Track, find,
-        parse_page, valid_video_id,
+        Account, ArtistSubscription, Catalog, Collection, Continuation, Dismissal, DismissalUndo,
+        Item, Page, Rating, Track, find, parse_page, valid_video_id,
     },
     comments::{MaybePosted, Thread, Vote, posted_comment},
 };
@@ -179,6 +179,15 @@ pub enum Mutation {
     RemoveHistory {
         token: String,
     },
+    /// Takes a card off Home.
+    DismissCard {
+        dismissal: Dismissal,
+    },
+    /// Undoes a dismissal, putting the card back where it was.
+    RestoreCard {
+        undo: DismissalUndo,
+        card: Box<HomeCard>,
+    },
     /// One recent search, removed from the account's search history.
     RemoveSearchHistory {
         token: String,
@@ -199,6 +208,15 @@ pub enum Mutation {
         parent: Option<String>,
     },
 }
+
+/// A card and its place on Home.
+#[derive(Clone)]
+pub struct HomeCard {
+    pub item: Item,
+    pub shelf: String,
+    pub index: usize,
+}
+
 impl Mutation {
     pub fn key(&self) -> String {
         match self {
@@ -213,6 +231,8 @@ impl Mutation {
             | Self::RemoveFromPlaylist { id, .. }
             | Self::MoveInPlaylist { id, .. } => playlist_id(id).to_owned(),
             Self::RemoveHistory { token } | Self::RemoveSearchHistory { token } => token.clone(),
+            Self::DismissCard { dismissal } => dismissal.token.clone(),
+            Self::RestoreCard { undo, .. } => undo.token.clone(),
             Self::VoteComment { comment_id, .. } => format!("comment:{comment_id}"),
             Self::PostComment {
                 video_id, parent, ..
@@ -1375,9 +1395,15 @@ impl Catalog {
                     json!({"playlistId":playlist_id(id),"actions":[action]}),
                 )
             }
-            Mutation::RemoveHistory { token } | Mutation::RemoveSearchHistory { token } => {
-                ("feedback", json!({"feedbackTokens":[token]}))
+            Mutation::RemoveHistory { token }
+            | Mutation::RemoveSearchHistory { token }
+            | Mutation::DismissCard {
+                dismissal: Dismissal { token, .. },
             }
+            | Mutation::RestoreCard {
+                undo: DismissalUndo { token, .. },
+                ..
+            } => ("feedback", json!({"feedbackTokens":[token]})),
             Mutation::VoteComment { action, .. } => (
                 "comment/perform_comment_action",
                 json!({"actions":[action]}),

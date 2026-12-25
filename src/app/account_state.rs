@@ -1230,8 +1230,22 @@ impl Music {
                             }
                             _ => {}
                         }
+                        let dismissed = match &mutation {
+                            Mutation::DismissCard { dismissal } => {
+                                Some((dismissal.clone(), self.home_card(dismissal)))
+                            }
+                            _ => None,
+                        };
                         if !matches!(mutation, Mutation::AddToPlaylist { .. }) {
                             self.patch_confirmed(&mutation, cx);
+                        }
+                        if let Some((dismissal, card)) = dismissed {
+                            self.show_dismissal_toast(dismissal, card, cx);
+                        }
+                        if let Mutation::RestoreCard { undo, .. } = &mutation
+                            && let Some(confirmation) = undo.confirmation.clone()
+                        {
+                            self.show_toast(confirmation, cx);
                         }
                         if let Mutation::RemoveSearchHistory { token } = &mutation {
                             self.search.update(cx, |search, cx| {

@@ -625,6 +625,17 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
         }
         _ => {}
     }
+    if let Mutation::RestoreCard { card, .. } = mutation
+        && route.is_home()
+        && let Some(shelf) = page
+            .shelves
+            .iter_mut()
+            .find(|shelf| shelf.title == card.shelf)
+        && !shelf.items.iter().any(|item| item.id() == card.item.id())
+    {
+        let index = card.index.min(shelf.items.len());
+        shelf.items.insert(index, card.item.clone());
+    }
     for shelf in &mut page.shelves {
         shelf.items.retain(|item| match (item, mutation) {
             (Item::Track(current), Mutation::RateSong { track, rating }) => {
@@ -663,6 +674,10 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
             {
                 current.id != collection.id
             }
+            (current, Mutation::DismissCard { dismissal }) => !current
+                .dismissals()
+                .iter()
+                .any(|offered| offered.token == dismissal.token),
             (Item::Collection(current), Mutation::DeletePlaylist { id }) => {
                 current.id.trim_start_matches("VL") != id.trim_start_matches("VL")
             }
@@ -1601,6 +1616,9 @@ impl Music {
             .map(CacheKey::Library)
             .collect();
         keys.extend(targets.pages.iter().map(|id| CacheKey::browse_id(id)));
+        if targets.home {
+            keys.push(CacheKey::Home);
+        }
         // Confirmed changes patch the browse page on screen, whatever it shows.
         if let Some(key @ CacheKey::Browse(_)) = shown
             && !keys.contains(&key)
@@ -1693,6 +1711,7 @@ struct MutationCacheTargets {
     unpatched: Vec<Section>,
     /// Browse IDs whose default page shows the change.
     pages: Vec<String>,
+    home: bool,
     sidebar: SidebarCacheAction,
 }
 
@@ -1706,6 +1725,7 @@ impl MutationCacheTargets {
             CacheKey::Library(section) => {
                 self.sections.contains(&section) || self.unpatched.contains(&section)
             }
+            CacheKey::Home => self.home,
             CacheKey::Browse(_) => self.pages.iter().any(|id| CacheKey::browse_id(id) == key),
             _ => false,
         }
@@ -1716,6 +1736,7 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
     let mut sections = Vec::new();
     let mut unpatched = Vec::new();
     let mut pages = Vec::new();
+    let mut home = false;
     let mut sidebar = SidebarCacheAction::Keep;
     match mutation {
         Mutation::RateSong { .. } => {
@@ -1791,6 +1812,7 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
         Mutation::RemoveHistory { .. } => {
             sections.push(Section::History);
         }
+        Mutation::DismissCard { .. } | Mutation::RestoreCard { .. } => home = true,
         Mutation::CreatePlaylist { .. }
         | Mutation::RemoveSearchHistory { .. }
         | Mutation::VoteComment { .. }
@@ -1800,6 +1822,7 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
         sections,
         unpatched,
         pages,
+        home,
         sidebar,
     }
 }

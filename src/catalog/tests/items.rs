@@ -934,6 +934,82 @@ fn library_feedback_is_separate_from_song_rating() {
 }
 
 #[test]
+fn a_home_card_keeps_the_ways_to_dismiss_it_and_their_undo() {
+    let notice = |text: &str, button: Value| {
+        json!({"openPopupAction":{"popup":{"notificationActionRenderer":{
+            "responseText":{"runs":[{"text":text}]}, "actionButton":button
+        }}}})
+    };
+    let undo = |token: &str, actions: Value| {
+        json!({"buttonRenderer":{"text":{"simpleText":"Undo"},"command":{"feedbackEndpoint":{
+            "feedbackToken":token,"actions":actions
+        }}}})
+    };
+    let row = json!({"musicTwoRowItemRenderer":{
+        "title":{"runs":[{"text":"An album"}]},
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"MPREalbum"}},
+        "menu":{"menuRenderer":{"items":[
+            {"menuServiceItemRenderer":{
+                "text":{"runs":[{"text":"Add to queue"}]},"icon":{"iconType":"ADD_TO_REMOTE_QUEUE"},
+                "serviceEndpoint":{"queueAddEndpoint":{}}
+            }},
+            {"menuServiceItemRenderer":{
+                "text":{"runs":[{"text":"Not interested"}]},"icon":{"iconType":"NOT_INTERESTED"},
+                "serviceEndpoint":{"feedbackEndpoint":{"feedbackToken":"dismiss","actions":[
+                    {"hideEnclosingAction":{"hack":true}},
+                    notice("Removed from Home", undo("keep", json!([]))),
+                ]}}
+            }},
+            {"toggleMenuServiceItemRenderer":{
+                "defaultText":{"runs":[{"text":"Hide artist recommendations"}]},
+                "defaultIcon":{"iconType":"VISIBILITY_OFF"},
+                "defaultServiceEndpoint":{"feedbackEndpoint":{"feedbackToken":"hide","actions":[
+                    {"hideEnclosingAction":{"hack":true}},
+                    notice("Artist will be hidden", undo("unhide", json!([notice("Artist added", json!(null))]))),
+                ]}}
+            }}
+        ]}}
+    }});
+    let item = parse_item(&row).unwrap();
+    let offered: Vec<_> = item
+        .dismissals()
+        .iter()
+        .map(|dismissal| {
+            let undo = dismissal.undo.as_ref().unwrap();
+            (
+                dismissal.label.as_str(),
+                dismissal.kind,
+                dismissal.token.as_str(),
+                dismissal.confirmation.as_str(),
+                undo.token.as_str(),
+                undo.confirmation.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            (
+                "Not interested",
+                DismissalKind::NotInterested,
+                "dismiss",
+                "Removed from Home",
+                "keep",
+                None
+            ),
+            (
+                "Hide artist recommendations",
+                DismissalKind::HideCreator,
+                "hide",
+                "Artist will be hidden",
+                "unhide",
+                Some("Artist added")
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_search_rows_album_comes_from_its_go_to_album_action() {
     let row = json!({"menu":{"menuRenderer":{"items":[
         {"menuNavigationItemRenderer":{"text":{"runs":[{"text":"Go to album"}]},
