@@ -1183,15 +1183,17 @@ impl Music {
             parent,
         };
         // A box reopened after a new sort must not queue behind the post still on its way.
-        let sent =
-            !self.pending_mutations.contains_key(&mutation.key()) && self.mutate(mutation, cx);
+        let waiting = self.pending_mutations.contains_key(&mutation.key());
+        let sent = !waiting && self.mutate(mutation, cx);
         if let Some(draft) = self.player_page.comments.drafts.get_mut(&target) {
             draft.posting = sent;
-            draft.error = (!sent).then(|| {
-                self.error
-                    .take()
-                    .unwrap_or_else(|| "Your last comment here is still being posted.".into())
-            });
+            draft.error = if waiting {
+                Some("Your last comment here is still being posted.".into())
+            } else if sent {
+                None
+            } else {
+                self.error.take()
+            };
         }
         cx.notify();
     }
@@ -3389,6 +3391,23 @@ mod tests {
             );
             window
                 .update(cx, |music, window, cx| {
+                    // A new sort drops the box while its reply is still being posted.
+                    let state = &mut music.player_page.comments;
+                    let target = *state.drafts.keys().next().unwrap();
+                    state.drafts.clear();
+                    music.open_comment_draft(target, window, cx);
+                    let state = &music.player_page.comments;
+                    state.drafts[&target]
+                        .input
+                        .update(cx, |input, cx| input.set_value("Again".into(), cx));
+                    music.error = Some("Playback failed".into());
+                    music.post_comment(target, cx);
+                    assert_eq!(
+                        music.player_page.comments.drafts[&target].error.as_deref(),
+                        Some("Your last comment here is still being posted.")
+                    );
+                    assert_eq!(music.error.take().as_deref(), Some("Playback failed"));
+                    assert!(sent(&commands).is_empty());
                     music.player_page.comments.drafts.clear();
                     music.player_page.comments.rebuild_controls();
                     music
