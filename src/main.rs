@@ -230,6 +230,10 @@ fn main() {
             eprintln!("Could not load the interface font: {error:#}");
         }
         input::init(cx);
+        // GPUI colors the edges of letters on Linux, which shows as fringes. Browsers there
+        // smooth text in shades of gray.
+        #[cfg(target_os = "linux")]
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         #[cfg(target_os = "macos")]
         app_menu::init(cx);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
