@@ -36,7 +36,7 @@ struct DisplayInfo {
 }
 
 /// WinRT `Windows.Foundation.TimeSpan` values in 100-nanosecond ticks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Timeline {
     start_ticks: i64,
     end_ticks: i64,
@@ -467,9 +467,9 @@ mod platform {
                 self.last_display = Some(display);
             }
 
-            if let Some(tl) = timeline(&state, position_us)
-                && let Ok(props) = SystemMediaTransportControlsTimelineProperties::new()
-            {
+            if let Ok(props) = SystemMediaTransportControlsTimelineProperties::new() {
+                // Windows keeps the last timeline, so a track of unknown length needs an empty one.
+                let tl = timeline(&state, position_us).unwrap_or_default();
                 let _ = props.SetStartTime(TimeSpan {
                     Duration: tl.start_ticks,
                 });
