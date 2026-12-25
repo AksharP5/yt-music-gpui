@@ -88,6 +88,21 @@ impl NativeWindow<'_> {
         self.dispatch(mouse_click(position, button));
     }
 
+    /// The click that makes the previous one, wherever it was, a double-click.
+    fn second_click(&mut self, position: Point<Pixels>) {
+        self.dispatch(left_click(position).map(|event| match event {
+            PlatformInput::MouseDown(down) => PlatformInput::MouseDown(MouseDownEvent {
+                click_count: 2,
+                ..down
+            }),
+            PlatformInput::MouseUp(up) => PlatformInput::MouseUp(MouseUpEvent {
+                click_count: 2,
+                ..up
+            }),
+            event => event,
+        }));
+    }
+
     async fn hover(&mut self, position: Point<Pixels>) {
         self.dispatch([PlatformInput::MouseMove(MouseMoveEvent {
             position,

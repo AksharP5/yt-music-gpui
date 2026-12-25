@@ -4189,6 +4189,13 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
                 assert_eq!(order(view), ids, "A click must not reorder the queue");
             });
         }
+        ui.second_click(row(4, 80.));
+        ui.update(|view, _, _| {
+            assert!(
+                !view.playback.is_paused(),
+                "A double-click must play its row, not pause it again"
+            );
+        });
         // A row drags from anywhere on it, such as its title.
         let (start, end) = (row(1, 120.), row(3, 120.));
 

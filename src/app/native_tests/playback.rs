@@ -2038,6 +2038,68 @@ fn switching_from_video_to_song_gives_the_new_stream_a_retry() -> Result<()> {
 
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn a_video_click_pauses_while_loading_ends_and_needs_two_clicks_for_full_screen() -> Result<()> {
+    use crate::{app::VideoFullscreen, player::record_play_requests, watch::WatchMode};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, _requests) = record_play_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let mut track = continuation_page(0..1, None).tracks().remove(0);
+            track.details.wide_thumbnail = true;
+            view.library.queue.replace(vec![track], 0);
+            view.library.autoplay = false;
+            view.library.video = true;
+            view.toggle_player_page(cx);
+            view.play_current_at(None, false, WatchMode::Details, cx);
+        });
+        ui.frame().await;
+        let video = ui.update(|view, _, _| view.player_page.video_bounds.get().unwrap().center());
+
+        ui.second_click(video);
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.video_fullscreen,
+                VideoFullscreen::Off,
+                "The first click of this double-click was on the page the player covered"
+            );
+        });
+
+        ui.click(video, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                view.playback,
+                Playback::Loading { paused: false, .. }
+            ));
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+        });
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(700))
+            .await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.playback.is_paused(),
+                "Music that starts within the double-click wait must still pause"
+            );
+        });
+
+        ui.click(video, gpui::MouseButton::Left);
+        ui.second_click(video);
+        ui.update(|view, _, _| {
+            assert_ne!(view.video_fullscreen, VideoFullscreen::Off);
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn seek_drag_does_not_seek_a_replacement_song() -> Result<()> {
     use crate::{media_controls::Event, player::PlayerEvent};
