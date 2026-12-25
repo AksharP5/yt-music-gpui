@@ -673,8 +673,8 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         if runs.iter().all(|r| r.link().is_none()) {
-            return left_to_right(runs.iter().map(CreditRun::label).collect::<String>())
-                .into_any_element();
+            let text = runs.iter().map(CreditRun::label).collect::<String>();
+            return ClampedText::single_line(left_to_right(text)).into_any_element();
         }
         CreditLine(self.run_spans(runs, cx)).into_any_element()
     }
@@ -700,7 +700,10 @@ impl Music {
             .enumerate()
             .map(|(index, run)| {
                 let text = left_to_right(run.label().to_owned());
-                let span = div().min_w_0().truncate().child(text.clone());
+                let span = div()
+                    .min_w_0()
+                    .truncate()
+                    .child(ClampedText::single_line(text.clone()));
                 let CreditRun::Link(link) = run else {
                     return CreditSpan {
                         text,
@@ -967,6 +970,33 @@ impl Music {
         .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
             style.opacity(1.)
         })
+    }
+
+    /// Gives a row's menu its room only while the row is hovered. The button stays at the
+    /// row's end, so its open menu doesn't move once the pointer leaves the row.
+    fn row_menu_slot(
+        &self,
+        index: usize,
+        menu: Stateful<Div>,
+        width: f32,
+        keyboard_controls: bool,
+    ) -> Stateful<Div> {
+        div()
+            .id(("menu-slot", index))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .overflow_hidden()
+            .w(px(if keyboard_controls { width } else { 0. }))
+            .group_hover("music-row", move |slot| slot.w(px(width)))
+            .child(
+                menu.size(px(width))
+                    .flex_shrink_0()
+                    .when(keyboard_controls, |menu| menu.opacity(1.))
+                    .when(!self.quiet_menu_button, |menu| {
+                        menu.inset_keyboard_control(self.theme)
+                    }),
+            )
     }
 
     pub(super) fn episode_menu(
@@ -1349,13 +1379,14 @@ impl Music {
                 ),
             };
             let rated = item.track().filter(|_| song);
-            let focus = rated.is_some().then(|| {
+            let focus = (!unavailable).then(|| {
                 window
                     .use_keyed_state(("quick-pick-focus", id), cx, |_, cx| {
-                        cx.focus_handle().tab_index(0).tab_stop(true)
+                        cx.focus_handle().tab_index(0)
                     })
                     .read(cx)
                     .clone()
+                    .tab_stop(title_route.is_none())
             });
             self.focus_brought_in(id, focus.as_ref(), window, cx);
             let keyboard_controls = window.last_input_was_keyboard()
@@ -1369,14 +1400,11 @@ impl Music {
                 }
                 None if unavailable => div().into_any_element(),
                 // The web gives titles the menu's room until the row is hovered.
-                None => self
-                    .item_row_menu("quick-menu", id, "music-row", cx)
-                    .w_0()
-                    .group_hover("music-row", |style| style.opacity(1.).w(px(40.)))
-                    .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
-                        style.opacity(1.).w(px(40.))
-                    })
-                    .into_any_element(),
+                None => {
+                    let menu = self.item_row_menu("quick-menu", id, "music-row", cx);
+                    self.row_menu_slot(id, menu, 40., keyboard_controls)
+                        .into_any_element()
+                }
             };
             let row = self
                 .item_row(
@@ -2121,9 +2149,10 @@ impl Music {
             } else {
                 ClampedText::single_line(shown.clone()).into_any_element()
             };
-            // Below 936px the web gives each Top songs column its own ellipsis.
+            // The web gives each column of a song its own ellipsis in search results, and below
+            // 936px in Top songs.
             let columns = track
-                .filter(|_| style == RowStyle::ArtistStacked)
+                .filter(|_| matches!(style, RowStyle::Search | RowStyle::ArtistStacked))
                 .and_then(|track| track.details.byline_columns.as_deref());
             row.child(
                 row_title(
@@ -2176,6 +2205,7 @@ impl Music {
                 ),
             )
         };
+        const MENU_WIDTH: f32 = 36.;
         // A category's results are divided; the web's mixed results are not.
         let divided =
             matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
@@ -2185,11 +2215,9 @@ impl Music {
             })
         };
         let Some(track) = track else {
-            row = row.child(
-                self.item_row_menu("collection-menu", index, "music-row", cx)
-                    .size(px(36.))
-                    .when(keyboard_controls, |menu| menu.opacity(1.)),
-            );
+            // The web gives titles the menu's room until the row is hovered.
+            let menu = self.item_row_menu("collection-menu", index, "music-row", cx);
+            row = row.child(self.row_menu_slot(index, menu, MENU_WIDTH, keyboard_controls));
             return wrap_row(row).into_any_element();
         };
         let artist_table = style.artist();
@@ -2270,7 +2298,6 @@ impl Music {
         // Wide album and playlist rows reserve the controls' space even
         // when the pointer leaves. Narrower rows give it back to the text.
         const CONTROLS_WIDTH: f32 = 126.5;
-        const MENU_WIDTH: f32 = 36.;
         let reserve = table_controls
             || (matches!(style, RowStyle::Album | RowStyle::Playlist) && page.tier >= Tier::Large);
         match controls_mode {

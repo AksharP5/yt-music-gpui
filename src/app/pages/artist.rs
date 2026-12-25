@@ -880,7 +880,9 @@ impl Music {
             .text_size(px(title_size))
             .line_height(relative(1.2))
             .font_weight(FontWeight::BOLD)
-            .child(left_to_right(self.page.title.clone()));
+            .child(ClampedText::single_line(left_to_right(
+                self.page.title.clone(),
+            )));
         // The name and buttons share a 36px row centered on the photo, the
         // buttons 8px in from the column's end.
         let details = if phone {

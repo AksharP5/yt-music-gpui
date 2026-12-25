@@ -94,7 +94,7 @@ impl Render for DraggedSong {
             .text_color(self.theme.text)
             .text_size(px(14.))
             .truncate()
-            .child(self.title.clone())
+            .child(ClampedText::single_line(self.title.clone()))
     }
 }
 

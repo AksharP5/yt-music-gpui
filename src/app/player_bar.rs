@@ -678,10 +678,9 @@ impl Music {
                         .text_size(px(text_size))
                         .line_height(px(text_size * 1.2))
                         .child(full_text(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(left_to_right(track.title.clone())),
+                            div().truncate().font_weight(FontWeight::MEDIUM).child(
+                                ClampedText::single_line(left_to_right(track.title.clone())),
+                            ),
                             track.title,
                             self.theme,
                         ))
@@ -1174,13 +1173,13 @@ impl Music {
                                 div()
                                     .truncate()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(title),
+                                    .child(ClampedText::single_line(title)),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_color(gpui::white().opacity(0.7))
-                                    .child(byline),
+                                    .child(ClampedText::single_line(byline)),
                             ),
                     )
                     .child(

@@ -246,14 +246,14 @@ impl Music {
                 div()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(title),
+                    .child(ClampedText::single_line(title)),
             )
             .child(
                 div()
                     .truncate()
                     .text_size(px(12.))
                     .text_color(gpui::white().opacity(0.7))
-                    .child(self.status_or_artists()),
+                    .child(ClampedText::single_line(self.status_or_artists())),
             );
         // The text moves the window.
         #[cfg(windows)]

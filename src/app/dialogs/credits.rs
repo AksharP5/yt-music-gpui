@@ -89,19 +89,19 @@ impl Music {
                                     div()
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(song.title.clone()),
+                                        .child(ClampedText::single_line(song.title.clone())),
                                 )
                                 .child(
                                     div()
                                         .truncate()
                                         .text_color(muted)
-                                        .child(song.artist.clone()),
+                                        .child(ClampedText::single_line(song.artist.clone())),
                                 )
                                 .child(
                                     div()
                                         .truncate()
                                         .text_color(muted)
-                                        .child(song.detail.clone()),
+                                        .child(ClampedText::single_line(song.detail.clone())),
                                 ),
                         ),
                 );
