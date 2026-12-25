@@ -261,32 +261,16 @@ pub enum UpdateStatus {
     ManualRequired {
         release: ReleaseInfo,
         reason: String,
+        /// The download failed on the connection, so installing may work later.
+        retry: bool,
     },
     Failed(String),
 }
 
-/// Why a self-update left the installation untouched, as shown to the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstallFailure(pub String);
-
-impl From<anyhow::Error> for InstallFailure {
-    fn from(error: anyhow::Error) -> Self {
-        Self(error.to_string())
-    }
-}
-
-impl fmt::Display for InstallFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for InstallFailure {}
-
 /// Installs an authenticated update for Linux home-folder installs, the macOS app and the
 /// Windows release folder.
 /// Returns `Err` when the installation was left untouched and manual update is needed.
-pub fn install_update(version: Version) -> Result<(), InstallFailure> {
+pub fn install_update(version: Version) -> anyhow::Result<()> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         linux::install_release(version)
@@ -306,10 +290,9 @@ pub fn install_update(version: Version) -> Result<(), InstallFailure> {
     )))]
     {
         let _ = version;
-        Err(InstallFailure(
+        anyhow::bail!(
             "Automatic installation is only supported for x86_64 Linux home-folder installs, the Apple silicon Mac app and the x86_64 Windows release folder."
-                .into(),
-        ))
+        )
     }
 }
 

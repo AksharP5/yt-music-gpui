@@ -12,11 +12,11 @@
 //! and the executable goes last: whichever version starts next knows whether to
 //! finish the swap or to clean up after it.
 
+use super::Version;
 use super::release::{
     self, ReleaseSource, SUBPROCESS_TIMEOUT, is_sha256_hex, run_command_with_timeout,
     verify_provenance_native,
 };
-use super::{InstallFailure, Version};
 use crate::os::app_exe;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use flate2::read::DeflateDecoder;
@@ -111,16 +111,16 @@ fn is_safe_name(name: &str) -> bool {
         })
 }
 
-pub fn install_release(version: Version) -> std::result::Result<(), InstallFailure> {
+pub fn install_release(version: Version) -> Result<()> {
     let folder = check_can_install()?;
     let source = ReleaseSource {
-        client: release::download_client().map_err(InstallFailure::from)?,
+        client: release::download_client()?,
         api_base: release::GITHUB_API_BASE,
         download_base: release::GITHUB_RELEASE_DOWNLOAD_BASE,
         enforce_allowlist: true,
         verify_provenance: &verify_provenance_native,
     };
-    let staged = stage_release(&folder, version, &source).map_err(InstallFailure::from)?;
+    let staged = stage_release(&folder, version, &source)?;
     *STAGED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(staged);
@@ -147,15 +147,12 @@ fn app_folder(exe: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn check_can_install() -> std::result::Result<PathBuf, InstallFailure> {
-    let exe = app_exe().map_err(|error| InstallFailure(error.to_string()))?;
-    let folder = release_folder(&exe).ok_or_else(|| {
-        InstallFailure(
-            "YouTube Music isn't running from its release folder. Update from the release page."
-                .into(),
-        )
-    })?;
-    check_can_replace(&folder, &exe).map_err(InstallFailure)?;
+fn check_can_install() -> Result<PathBuf> {
+    let exe = app_exe()?;
+    let folder = release_folder(&exe).context(
+        "YouTube Music isn't running from its release folder. Update from the release page.",
+    )?;
+    check_can_replace(&folder, &exe).map_err(anyhow::Error::msg)?;
     Ok(folder)
 }
 

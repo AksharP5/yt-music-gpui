@@ -725,9 +725,8 @@ async fn settle(
 #[ignore = "requires a native window and isolated guest data"]
 fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
     use crate::app::SettingsSection::About;
-    use crate::updates::{
-        CheckOutcome, InstallFailure, InstallKind, ReleaseInfo, UpdateStatus, Version,
-    };
+    use crate::updates::{CheckOutcome, InstallKind, ReleaseInfo, UpdateStatus, Version};
+    use anyhow::Context as _;
     use std::time::Duration;
 
     check_cache_window(async |mut ui| {
@@ -760,7 +759,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         ui.update(|view, _, cx| {
             view.install_update_with(
                 fallback_release,
-                || Err(InstallFailure("gh is missing".into())),
+                || Err(anyhow::anyhow!("gh is missing")),
                 cx,
             );
             assert!(matches!(view.update_status, UpdateStatus::Installing(_)));
@@ -776,11 +775,39 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                 UpdateStatus::ManualRequired {
                     release: release.clone(),
                     reason: "gh is missing".into(),
+                    retry: false,
                 }
             );
             assert_eq!(view.library.installer_required_update, None);
         });
         ui.frame().await;
+
+        // A dropped connection leaves the update there to try again
+        let interrupted = release.clone();
+        ui.update(|view, _, cx| {
+            view.install_update_with(
+                interrupted,
+                || {
+                    reqwest::blocking::get("http://127.0.0.1:0").context("Download failed")?;
+                    Ok(())
+                },
+                cx,
+            );
+        });
+        settle(&mut ui, |view| {
+            !matches!(view.update_status, UpdateStatus::Installing(_))
+        })
+        .await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::ManualRequired {
+                    release: release.clone(),
+                    reason: "Download failed".into(),
+                    retry: true,
+                }
+            );
+        });
 
         // 1b. A release whose copy never replaced the app is remembered: a later check of it,
         // including after a restart, offers Open release, not Install
@@ -952,6 +979,7 @@ fn tab_brings_each_about_control_into_view() -> anyhow::Result<()> {
             reason: "Install manifest path mismatch for LICENSE, or XDG_DATA_HOME changed \
                      since installation"
                 .into(),
+            retry: false,
         };
         for (width, height, status) in [
             (360., 480., UpdateStatus::Available(release.clone())),

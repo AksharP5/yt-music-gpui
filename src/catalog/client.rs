@@ -522,8 +522,8 @@ pub(crate) fn read_response(response: impl Read) -> Result<Value> {
     serde_json::from_slice(&bytes).context("YouTube Music returned an unreadable response")
 }
 
-/// Whether the same request may succeed when sent again: it never reached YouTube, the reply
-/// broke off, or YouTube was too busy to answer.
+/// Whether the same request may succeed when sent again: it never reached the server, the reply
+/// broke off, or the server was too busy to answer.
 pub(crate) fn temporary_failure(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         // A reply that breaks off fails its read with an IO error around reqwest's own.

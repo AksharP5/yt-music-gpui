@@ -1,7 +1,7 @@
 //! Settings sections, controls, and selection menus.
 
 use super::{super::*, overlay_surface};
-use crate::app::playback::sleep::SleepChoice;
+use crate::{app::playback::sleep::SleepChoice, catalog::temporary_failure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SettingsSection {
@@ -342,7 +342,7 @@ impl Music {
     pub(in crate::app) fn install_update_with(
         &mut self,
         release: updates::ReleaseInfo,
-        run_install: impl FnOnce() -> Result<(), updates::InstallFailure> + Send + 'static,
+        run_install: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if !self.update_install_kind.supports_self_update()
@@ -370,6 +370,7 @@ impl Music {
                         view.update_status = UpdateStatus::ManualRequired {
                             release,
                             reason: failure.to_string(),
+                            retry: temporary_failure(&failure),
                         };
                     }
                 }
@@ -390,6 +391,7 @@ impl Music {
                 url: version.release_url(),
             },
             reason: INSTALLER_REQUIRED_REASON.into(),
+            retry: false,
         };
     }
 
@@ -934,11 +936,22 @@ impl Music {
                         "Restart to update",
                         AboutUpdateAction::Restart,
                     ),
-                    UpdateStatus::ManualRequired { release, .. } => (
-                        format!("Version {} couldn't be installed.", release.version),
-                        "Open release",
-                        AboutUpdateAction::OpenUrl(release.url.clone()),
-                    ),
+                    UpdateStatus::ManualRequired { release, retry, .. } => {
+                        let summary = format!("Version {} couldn't be installed.", release.version);
+                        if *retry {
+                            (
+                                summary,
+                                "Try again",
+                                AboutUpdateAction::Install(release.clone()),
+                            )
+                        } else {
+                            (
+                                summary,
+                                "Open release",
+                                AboutUpdateAction::OpenUrl(release.url.clone()),
+                            )
+                        }
+                    }
                     UpdateStatus::Failed(message) => (
                         message.clone(),
                         "Check for updates",
@@ -1269,12 +1282,21 @@ fn apply_update_check_outcome(
                         UpdateStatus::ManualRequired {
                             release: failed,
                             reason,
+                            ..
                         } if failed.version == release.version => reason.clone(),
                         _ => INSTALLER_REQUIRED_REASON.into(),
                     };
-                    *update_status = UpdateStatus::ManualRequired { release, reason };
+                    *update_status = UpdateStatus::ManualRequired {
+                        release,
+                        reason,
+                        retry: false,
+                    };
                 } else if let Some(reason) = blocker {
-                    *update_status = UpdateStatus::ManualRequired { release, reason };
+                    *update_status = UpdateStatus::ManualRequired {
+                        release,
+                        reason,
+                        retry: false,
+                    };
                 } else {
                     if ctx.auto_install_enabled {
                         auto_install = Some(release.clone());

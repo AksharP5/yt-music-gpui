@@ -1250,13 +1250,17 @@ impl Music {
                     Some(("Restart to update", BannerAction::Restart)),
                 ))
             }
-            UpdateStatus::ManualRequired { release, .. }
+            UpdateStatus::ManualRequired { release, retry, .. }
                 if self.update_dismissed != Some(release.version) =>
             {
                 Some((
                     release.version,
                     format!("Version {} is available.", release.version),
-                    Some(("Open release", BannerAction::OpenUrl(release.url.clone()))),
+                    Some(if *retry {
+                        ("Install update", BannerAction::Install(release.clone()))
+                    } else {
+                        ("Open release", BannerAction::OpenUrl(release.url.clone()))
+                    }),
                 ))
             }
             _ => None,
