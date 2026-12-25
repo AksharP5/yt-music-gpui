@@ -269,6 +269,45 @@ fn pressing_a_name_under_a_card_loads_that_page_not_the_cards() -> anyhow::Resul
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn clamped_text_ends_after_whole_words() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        for (text, shown) in [
+            (
+                "Nat King Cole Trio, Bing Crosby",
+                "Nat King Cole Trio, Bing Crosby",
+            ),
+            (
+                "Nat King Cole Trio, Frank Sinatra, Pentatonix",
+                "Nat King Cole Trio, Frank Sinatra,…",
+            ),
+            (
+                "Bing Crosby, Frank Sinatra, Gene Autry, Elvis Presley",
+                "Bing Crosby, Frank Sinatra, Gene Autr…",
+            ),
+            ("One\nTwo\nThree", "One\nTwo…"),
+        ] {
+            let clamped = ui.update(|_, window, _| {
+                let style = gpui::TextStyle {
+                    font_family: "Roboto".into(),
+                    font_size: px(16.).into(),
+                    ..window.text_style()
+                };
+                crate::app::components::clamp_lines(
+                    text.into(),
+                    &style,
+                    px(145.),
+                    px(0.),
+                    2,
+                    window,
+                )
+            });
+            assert_eq!(clamped, shown);
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CollectionDetails, CreditRun, Item};
 

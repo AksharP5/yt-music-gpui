@@ -680,9 +680,7 @@ impl Music {
                     .text_size(px(title_size))
                     .line_height(relative(1.2))
                     .font_weight(FontWeight::BOLD)
-                    .line_clamp(title_lines)
-                    .text_ellipsis()
-                    .child(left_to_right(title)),
+                    .child(ClampedText::new(left_to_right(title), title_lines)),
             );
             if !header.owner.is_empty() {
                 let avatar = header.owner_thumbnail.as_deref().map(|url| {
@@ -753,8 +751,6 @@ impl Music {
                 .text_size(px(text_size))
                 .text_color(self.theme.muted)
                 .line_height(relative(1.2))
-                .line_clamp(2)
-                .text_ellipsis()
                 .overflow_hidden()
                 .when(podcast, |description| {
                     description
@@ -762,7 +758,7 @@ impl Music {
                         .line_height(relative(1.4))
                 })
                 .cursor_pointer()
-                .child(self.page.description.clone())
+                .child(ClampedText::new(self.page.description.clone(), 2))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let description = Overlay::Description {
                         title: podcast.then(|| view.page.title.clone()),
@@ -1155,15 +1151,13 @@ impl Music {
             .flex_1()
             .min_w_0()
             .pb(px(2.))
-            .line_clamp(2)
-            .text_ellipsis()
             .hanging_space(text_size)
             .text_size(px(text_size))
             .line_height(relative(1.2))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|title| title.underline())
-            .child(hanging_text(&track.title))
+            .child(ClampedText::hanging(&track.title, 2))
             .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -1217,11 +1211,9 @@ impl Music {
                                 .mb(px(if text_size < 16. { 15. } else { 16. }))
                                 .text_size(px(text_size))
                                 .line_height(relative(1.2))
-                                .line_clamp(2)
-                                .text_ellipsis()
                                 .hanging_space(text_size)
                                 .text_color(self.theme.muted)
-                                .child(hanging_text(&description)),
+                                .child(ClampedText::hanging(&description, 2)),
                         )
                     })
                     .when(!byline.is_empty(), |row| {
