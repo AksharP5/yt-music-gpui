@@ -5,9 +5,16 @@ use crate::{history::Watchtime, listening::ListeningTime};
 #[derive(Default)]
 pub(in crate::app) struct ListeningState {
     active: Option<ActiveListening>,
-    pub(super) resume_candidate: Option<(String, Instant)>,
+    pub(super) resume_candidate: Option<ResumeCandidate>,
     /// Where the restored current song stopped before the restart, until playback starts.
     pub(in crate::app) restored: Option<LastPosition>,
+}
+
+/// A play that moves to the account's saved position if that arrives soon after.
+pub(super) struct ResumeCandidate {
+    track_id: String,
+    at: Instant,
+    start: f64,
 }
 
 impl ListeningState {
@@ -210,11 +217,12 @@ impl Music {
         let start = self.listening.take_restored(self.library.queue.current());
         self.play_current_at(start, paused, mode, cx);
         if self.active_id.is_some() {
-            self.listening.resume_candidate = self
-                .library
-                .queue
-                .current()
-                .map(|track| (track.id.clone(), Instant::now()));
+            self.listening.resume_candidate =
+                self.library.queue.current().map(|track| ResumeCandidate {
+                    track_id: track.id.clone(),
+                    at: Instant::now(),
+                    start: self.position,
+                });
         }
     }
 
@@ -222,15 +230,15 @@ impl Music {
         let Some(track) = self.library.queue.current().cloned() else {
             return;
         };
-        let Some((id, at)) = &self.listening.resume_candidate else {
+        let Some(candidate) = &self.listening.resume_candidate else {
             return;
         };
-        if id != &track.id || at.elapsed() > Duration::from_secs(10) {
+        if candidate.track_id != track.id || candidate.at.elapsed() > Duration::from_secs(10) {
             return;
         }
-        let start = self.library.positions.get(&self.listening_scope(), &track);
-        if start > 0. && (start - self.position).abs() > 2. {
-            self.seek_current(start, cx);
+        let saved = self.library.positions.get(&self.listening_scope(), &track);
+        if saved > 0. && (saved - candidate.start).abs() > 2. {
+            self.seek_current(saved, cx);
         }
         if let Some(active) = &mut self.listening.active
             && active.track.id == track.id
@@ -600,7 +608,11 @@ mod tests {
                 position: 65.,
                 checkpoint: t0,
             }),
-            resume_candidate: Some((song.id.clone(), t0)),
+            resume_candidate: Some(super::ResumeCandidate {
+                track_id: song.id.clone(),
+                at: t0,
+                start: 0.,
+            }),
             restored: None,
         };
 

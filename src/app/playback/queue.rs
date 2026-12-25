@@ -220,6 +220,21 @@ impl Music {
             return;
         }
         let Some(watch) = &self.now_playing else {
+            // The song's details never arrived, so what to play after it is still unknown.
+            if self
+                .pending_advance
+                .is_some_and(PendingAdvance::is_autoplay)
+                && self.watch_pending.is_none()
+                && let Some(track) = self.library.queue.current().cloned()
+            {
+                self.playback_request(
+                    PlaybackQuery::Watch {
+                        track: Box::new(track),
+                        mode: WatchMode::Details,
+                    },
+                    cx,
+                );
+            }
             return;
         };
         if !watch.current.as_ref().is_some_and(|track| {
@@ -460,6 +475,7 @@ impl Music {
                             }
                             PostWatchAction::ReplaceAndPlay { swap_media } => {
                                 let paused = self.playback.is_paused();
+                                self.listening.restored = None;
                                 if swap_media {
                                     self.swap_current_media_for_replace();
                                 }
@@ -588,6 +604,7 @@ impl Music {
             request,
             session,
         );
+        self.listening.restored = None;
         self.open_player_on_queue = false;
         self.player_open = self.library.queue.current().is_some();
         if let Some(id) = browse_id.as_deref() {
@@ -909,6 +926,7 @@ impl Music {
         self.now_playing = None;
         self.cancel_queue_drag();
         self.library.queue.replace(vec![track], 0);
+        self.listening.restored = None;
         self.open_player_on_queue = false;
         self.player_open = true;
         self.play_current_resuming(false, mode, cx);
