@@ -95,6 +95,47 @@ fn next_reaches_radio_past_a_disliked_queue_tail() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn removing_the_only_queued_song_moves_on_to_autoplay() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let songs = continuation_page(0..3, None).tracks();
+            for (autoplay, paused, expected) in [
+                (true, false, &["Song 2"][..]),
+                (true, true, &["Song 2"]),
+                (false, false, &[]),
+            ] {
+                let (player, _requests) = crate::player::record_play_requests();
+                super::isolate_playback(view);
+                view.account = None;
+                view.player = Some(player);
+                view.library.autoplay = autoplay;
+                view.library.queue.replace(vec![songs[0].clone()], 0);
+                view.play_current_at(None, paused, crate::watch::WatchMode::Details, cx);
+                view.autoplay_tracks = songs[1..].to_vec().into();
+                view.remove_queue_track(0, cx);
+                let titles: Vec<_> = view
+                    .library
+                    .queue
+                    .tracks
+                    .iter()
+                    .map(|track| track.title.as_str())
+                    .collect();
+                assert_eq!(titles, expected);
+                if autoplay {
+                    assert_eq!(view.library.queue.index, Some(0));
+                    assert_ne!(view.playback, Playback::Stopped);
+                    assert_eq!(view.playback.is_paused(), paused);
+                    assert_eq!(view.autoplay_tracks.len(), 1);
+                } else {
+                    assert_eq!(view.playback, Playback::Stopped);
+                }
+            }
+        });
+    })
+}
+
 fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
     use crate::{
         app::{PlaybackQuery, PlaybackResult},

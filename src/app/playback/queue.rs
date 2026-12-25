@@ -1315,6 +1315,28 @@ impl Music {
             return;
         }
         self.cancel_queue_drag();
+        let queue = &self.library.queue;
+        if queue.tracks.len() == 1
+            && queue.index == Some(0)
+            && self.library.music_autoplay()
+            && self.library.repeat != Repeat::All
+            && !self.replacing_queue()
+            && self
+                .autoplay_tracks
+                .iter()
+                .any(|track| !is_disliked(&self.ratings, track))
+        {
+            // Autoplay continues from the only song, so it moves on before that song goes.
+            self.finish_listening(false);
+            let playback = self.playback;
+            self.advance_queue(
+                QueueAdvance {
+                    natural: false,
+                    playback,
+                },
+                cx,
+            );
+        }
         let previous_id = self.library.queue.current().map(|track| track.id.clone());
         let removed_current = self.library.queue.remove(index);
         // The visible rows still belong to the old queue. Only Next should
