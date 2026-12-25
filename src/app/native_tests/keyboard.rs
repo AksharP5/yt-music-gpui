@@ -1234,9 +1234,9 @@ mod focus_return {
         let layout = view.page_layout(window);
         let inset = (bounds.size.width - px(layout.search_width())) / 2.;
         let save_center = if layout.tier < crate::app::pages::Tier::Wide {
-            115.
+            139.
         } else {
-            149.
+            173.
         };
         point(
             bounds.left() + inset + px(326.),

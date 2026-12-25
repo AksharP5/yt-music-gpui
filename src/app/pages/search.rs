@@ -99,6 +99,8 @@ impl Music {
             _ => vec![CreditRun::Plain(item.card_subtitle().to_owned())],
         };
         let heading = self.page.shelves[shelf].title.clone();
+        // Their margins collapse into one.
+        let corrected = self.page.correction.is_some();
         let mut related = Vec::new();
         for offset in 1..self.page.shelves[shelf].items.len().min(4) {
             let id = index + offset;
@@ -446,8 +448,12 @@ impl Music {
             .child(
                 card.bg(gpui::white().opacity(0.1))
                     .rounded(px(8.))
-                    .when(!related.is_empty() && !stacked, |card| {
-                        card.rounded_r(px(0.))
+                    .when(!related.is_empty(), |card| {
+                        if stacked {
+                            card.rounded_b(px(0.))
+                        } else {
+                            card.rounded_r(px(0.))
+                        }
                     })
                     .when(stacked, |card| card.flex_none().w_full()),
             )
@@ -455,11 +461,12 @@ impl Music {
                 body.child(
                     div()
                         .flex_1()
-                        .when(stacked, |songs| songs.flex_none().w_full())
-                        .when(!stacked, |songs| songs.min_w(px(280.)))
+                        .when(stacked, |songs| {
+                            songs.flex_none().w_full().rounded_b(px(8.))
+                        })
+                        .when(!stacked, |songs| songs.min_w(px(280.)).rounded_r(px(8.)))
                         .px(px(16.))
                         .py(px(8.))
-                        .rounded_r(px(8.))
                         .bg(gpui::white().opacity(0.05))
                         .when(!heading.is_empty(), |songs| {
                             songs.child(
@@ -479,7 +486,8 @@ impl Music {
         div()
             .w_full()
             .px(px(inset))
-            .pb(px(32.))
+            .pt(px(if corrected { 0. } else { 24. }))
+            .pb(px(24.))
             .child(panel)
             .into_any_element()
     }
