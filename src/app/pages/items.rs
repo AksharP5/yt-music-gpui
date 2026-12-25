@@ -935,7 +935,8 @@ impl Music {
                 .into_any_element(),
             _ => title.into_any_element(),
         };
-        row_title(heading, item.title(), text_size, 4., self.theme)
+        let gap = if text_size >= 16. { 4. } else { 3. };
+        row_title(heading, item.title(), text_size, gap, self.theme)
     }
 
     pub(in crate::app) fn shelf_song_byline(

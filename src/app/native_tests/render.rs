@@ -2169,18 +2169,18 @@ async fn responsive_search(ui: &mut NativeWindow<'_>) {
             ui.cx,
             &format!("responsive-search-{width}-{compact}"),
         );
-        // The guest's 44px filter row starts directly below the header.
+        // The card starts 24px below the guest's 44px filter row and the header.
         let x = left + column / 2;
         assert!(
-            image.get_pixel(x, 112).0[0] > 3,
+            image.get_pixel(x, 136).0[0] > 3,
             "Top-result background must span the search column"
         );
         assert!(
-            image.get_pixel(x, 108 + height - 4).0[0] > 3,
+            image.get_pixel(x, 132 + height - 4).0[0] > 3,
             "Top-result card must use the web's height"
         );
         assert_eq!(
-            image.get_pixel(x, 108 + height + 2).0[0],
+            image.get_pixel(x, 132 + height + 2).0[0],
             3,
             "Top-result card must end at the web's height"
         );
@@ -5030,12 +5030,12 @@ fn a_hovered_row_more_lets_the_top_result_card_show_through() -> Result<()> {
         ui.hover(point(px(1.), px(70.))).await;
         let rest = capture_frame(ui.window, ui.cx, "row-more-rest");
         // The related song sits under the card's heading, between x 775 and 1190.
-        ui.hover(logical(device(950.), top + device(77.))).await;
+        ui.hover(logical(device(950.), top + device(101.))).await;
         let row = capture_frame(ui.window, ui.cx, "row-more-row-hover");
         let (dot_left, dot_top, dot_right, dot_bottom) = new_ring_bounds(
             &rest,
             &row,
-            (device(1100.), top, device(1200.), top + device(140.)),
+            (device(1100.), top, device(1200.), top + device(164.)),
         )
         .expect("Hovering the related song must reveal its More button");
         let (x, y) = ((dot_left + dot_right) / 2, (dot_top + dot_bottom) / 2);
