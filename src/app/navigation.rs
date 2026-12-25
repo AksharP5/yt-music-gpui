@@ -1391,7 +1391,7 @@ impl Music {
                     active.fetched_at?,
                 ))
             });
-        let push_back = self.route != *route;
+        let push_back = !self.route.same_page(route);
         let snapshot_for_back = push_back && self.can_snapshot_page();
         self.page.custom_reload = self.sync.page_custom_reload;
         let shared = (cache.is_some() || snapshot_for_back)
@@ -1437,7 +1437,17 @@ impl Music {
         if self.page_cache.len() > PAGE_CACHE_LIMIT {
             self.page_cache.pop_front();
         }
-        self.show_route(route, cx);
+        let busy = self.search.read(cx).is_open()
+            || self
+                .overlay_kind()
+                .is_some_and(|overlay| !overlay.is_menu());
+        if busy {
+            // Someone typing a search or filling in a dialog meanwhile keeps their place.
+            self.replace_page(route, cx);
+            self.focus_page = false;
+        } else {
+            self.show_route(route, cx);
+        }
         self.error = error;
         self.notice = notice;
     }
@@ -1478,9 +1488,21 @@ impl Music {
 
     /// Clears the page for `route`, leaving only its title until its content arrives.
     fn show_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.pending_navigation = None;
         self.focus_after_navigation(cx);
         self.focus_page = self.keyboard_in_use;
+        // Like the web, the search box only keeps a query on its results.
+        let query = match &route {
+            Route::Search(search) => search.query.clone(),
+            _ => String::new(),
+        };
+        self.search
+            .update(cx, |input, cx| input.set_query(query, cx));
+        self.replace_page(route, cx);
+    }
+
+    fn replace_page(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.pending_navigation = None;
+        self.card_focus = None;
         self.artwork.cancel_pending();
         self.close_player_page();
         self.list_id = self.list_id.wrapping_add(1);
@@ -1498,18 +1520,14 @@ impl Music {
             title: route.loading_title(),
             ..Page::default()
         };
-        if self.overlay_kind().is_some_and(Overlay::in_page) {
+        if self
+            .overlay_kind()
+            .is_some_and(|overlay| overlay.in_page() || matches!(overlay, Overlay::Selection))
+        {
             self.drop_overlay(cx);
         }
         self.rows.clear();
         self.list_rows.clear();
-        // Like the web, the search box only keeps a query on its results.
-        let query = match &route {
-            Route::Search(search) => search.query.clone(),
-            _ => String::new(),
-        };
-        self.search
-            .update(cx, |input, cx| input.set_query(query, cx));
         self.route = route;
     }
 
