@@ -1416,15 +1416,56 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
             view.stalled(track_id, true, cx);
             assert_eq!(requests(), []);
 
-            // Music never starts unexpectedly long after an outage began.
+            // Music never starts unexpectedly long after it stopped.
             view.stalled(track_id, false, cx);
-            view.network = Network::Offline(
-                std::time::Instant::now()
-                    .checked_sub(std::time::Duration::from_secs(3600))
-                    .unwrap(),
-            );
+            let hour_ago = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(3600))
+                .unwrap();
+            view.outage = Some(crate::app::Outage::Waiting {
+                track_id,
+                since: hour_ago,
+            });
             view.back_online(cx);
             assert_eq!(requests(), [(121., true)]);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn a_song_retried_after_a_live_stream_plays() -> Result<()> {
+    use crate::app::Playback;
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(
+                &["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"],
+                None,
+                None,
+            )
+            .queue;
+            view.library.queue.replace(songs, 0);
+            for (index, live) in [(0, true), (1, false)] {
+                view.library.queue.select(index);
+                view.play_current(cx);
+                view.reload_stream().unwrap();
+                let started = PlayerEvent::Started {
+                    track_id: view.active_id.unwrap(),
+                    paused: false,
+                    captions: false,
+                    live,
+                };
+                view.player_event(started, cx);
+                assert_eq!(view.library.queue.index, Some(index));
+                assert!(matches!(view.playback, Playback::Loaded { .. }));
+                assert_eq!(view.plays_live(), live);
+            }
         });
     })
 }

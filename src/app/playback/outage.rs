@@ -8,13 +8,13 @@ use super::*;
 
 /// How long a song buffers without receiving anything before the connection is checked.
 const STALL: Duration = Duration::from_secs(3);
-/// After a longer outage the song comes back paused, so music never starts unexpectedly.
+/// After a longer wait the song comes back paused, so music never starts unexpectedly.
 const RESUME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Outage {
     /// This playback goes on once YouTube can be reached.
-    Waiting(u64),
+    Waiting { track_id: u64, since: Instant },
     /// This playback started again after an outage. Another failed connection ends it.
     Resumed(u64),
 }
@@ -70,8 +70,7 @@ impl Music {
         reachable: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.waiting_stream() != Some(track_id) || self.outage == Some(Outage::Waiting(track_id))
-        {
+        if self.waiting_stream() != Some(track_id) || self.waiting_since(track_id).is_some() {
             return;
         }
         if !reachable {
@@ -94,19 +93,28 @@ impl Music {
     }
 
     pub(super) fn wait_for_connection(&mut self, track_id: u64, cx: &mut Context<Self>) {
-        self.outage = Some(Outage::Waiting(track_id));
+        self.outage = Some(Outage::Waiting {
+            track_id,
+            since: Instant::now(),
+        });
         self.connection_lost(cx);
         self.notify_playback(cx);
     }
 
-    /// YouTube can be reached again after `outage`.
-    pub(in crate::app) fn resume_after_outage(&mut self, outage: Duration, cx: &mut Context<Self>) {
-        let waiting =
-            matches!(self.outage, Some(Outage::Waiting(id)) if Some(id) == self.active_id);
-        if !waiting {
-            return;
+    /// When this playback began to wait for the connection, if it does.
+    pub(super) fn waiting_since(&self, playback: u64) -> Option<Instant> {
+        match self.outage {
+            Some(Outage::Waiting { track_id, since }) if track_id == playback => Some(since),
+            _ => None,
         }
-        if outage > RESUME_LIMIT {
+    }
+
+    /// YouTube can be reached again.
+    pub(in crate::app) fn resume_after_outage(&mut self, cx: &mut Context<Self>) {
+        let Some(since) = self.active_id.and_then(|id| self.waiting_since(id)) else {
+            return;
+        };
+        if since.elapsed() > RESUME_LIMIT {
             self.playback = self.playback.with_pause(true);
         }
         match self.reload_stream() {

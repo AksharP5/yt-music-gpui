@@ -79,6 +79,7 @@ impl Music {
         paused: bool,
         cx: &mut Context<Self>,
     ) {
+        self.drop_song_link();
         let loading = Playback::loading(paused);
         if let Some(resume) = self
             .account_operation
@@ -168,6 +169,7 @@ impl Music {
     pub(in crate::app) fn cancel_playback_lookup(&mut self) {
         self.playback_generation.fetch_add(1, Ordering::Relaxed);
         self.watch_pending = None;
+        self.drop_song_link();
         self.discard_pending_playback();
     }
 

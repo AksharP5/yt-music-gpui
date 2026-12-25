@@ -1170,9 +1170,7 @@ impl Music {
     /// Messages that only said YouTube could not be reached are out of date once it can
     /// be. A song the outage interrupted goes on; a stopped player stays stopped.
     pub(super) fn reconnected(&mut self, cx: &mut Context<Self>) {
-        if let Network::Offline(since) = self.network {
-            self.resume_after_outage(since.elapsed(), cx);
-        }
+        self.resume_after_outage(cx);
         self.network = Network::BackOnline(Instant::now());
         if self.error.as_deref().is_some_and(pages::only_offline) {
             self.error = None;
