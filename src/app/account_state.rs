@@ -1438,7 +1438,7 @@ impl Music {
                     self.resume_account_position(cx);
                 }
                 if session_rejected {
-                    self.refresh_session(true, cx);
+                    self.refresh_session(false, cx);
                 }
                 match result {
                     Ok(()) => {
