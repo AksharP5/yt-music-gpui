@@ -1763,6 +1763,8 @@ impl Music {
                     ShelfLayout::Videos if layout.window < 616. => 20.,
                     ShelfLayout::Videos if layout.tier == Tier::Narrow => 44.,
                     ShelfLayout::Videos => 74.,
+                    // Whole-pixel lines of 14px text make a row 1px taller than the web's.
+                    _ if cards.text_size() < 16. => 39.,
                     _ => 40.,
                 };
                 let grid = CardGrid {

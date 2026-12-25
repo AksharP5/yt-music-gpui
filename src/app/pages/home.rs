@@ -117,6 +117,7 @@ impl Music {
                                     .whitespace_normal()
                                     .text_size(px(text_size))
                                     .line_height(relative(1.2))
+                                    .when(layout.tier >= Tier::Large, |title| title.mb(px(1.)))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(link.title.clone()),
                             )

@@ -987,6 +987,7 @@ impl Render for Music {
             .when(!transparent, |view| view.bg(self.theme.bg))
             .text_color(self.theme.text)
             .text_size(px(14.))
+            .line_height(relative(1.6))
             .font(roboto())
             .flex()
             .flex_col()

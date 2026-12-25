@@ -544,6 +544,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text_size = layout.text_size();
+        let small = text_size < 16.;
         let header = self.page.header.clone();
         let title = self.page.title.clone();
         let has_tracks = self.row_items().any(|item| matches!(item, Item::Track(_)));
@@ -725,7 +726,13 @@ impl Music {
                             ))
                         })
                         .when(!header.stats.is_empty(), |d| {
-                            d.child(div().w_full().truncate().child(left_to_right(header.stats)))
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .when(small, |stats| stats.mt(px(-1.)))
+                                    .truncate()
+                                    .child(left_to_right(header.stats)),
+                            )
                         }),
                 );
             }
@@ -777,7 +784,13 @@ impl Music {
                     view.open_overlay(description, window, cx);
                 }));
             // Extra measured width avoids GPUI wrapping a line that fits on the web.
-            heading = heading.child(div().w_full().flex().child(description));
+            heading = heading.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .when(small && podcast, |text| text.mt(px(-1.)))
+                    .child(description),
+            );
         }
         let playlist_shuffle = collection
             .as_ref()
@@ -794,6 +807,8 @@ impl Music {
                 },
             ))
             .mt(px(8.))
+            // The header's odd width there puts the buttons on half pixels.
+            .when(layout.tier == Tier::Large, |actions| actions.pl(px(1.)))
             .justify_center();
         if let Some(shuffled) = playlist_shuffle {
             let theme = self.theme;
@@ -1099,7 +1114,8 @@ impl Music {
             .bg(self.theme.raised)
             .when_some(image, |frame, image| {
                 frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
-            });
+            })
+            .when(text_size >= 16., |frame| frame.mt(px(1.)));
         // The web darkens the whole 48px square around the 16:9 thumbnail on hover.
         let play = div()
             .id(("show-episode-play", index))
@@ -1188,7 +1204,7 @@ impl Music {
                         let description = episode_description_preview(&episode.description);
                         row.child(
                             div()
-                                .mb(px(16.))
+                                .mb(px(if text_size < 16. { 15. } else { 16. }))
                                 .text_size(px(text_size))
                                 .line_height(relative(1.2))
                                 .line_clamp(2)
@@ -1201,7 +1217,7 @@ impl Music {
                         row.child(
                             div()
                                 .text_size(px(14.))
-                                .line_height(px(19.6))
+                                .line_height(px(19.))
                                 .text_color(self.theme.muted)
                                 .child(left_to_right(byline)),
                         )

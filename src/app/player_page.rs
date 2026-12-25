@@ -1743,22 +1743,28 @@ impl Music {
             } else {
                 gpui::transparent_black()
             };
-            tinted_button_with_hover((id, index), name, label, self.theme.text, hover, self.theme)
-                .tab_stop(enabled)
-                .size(px(if small_arrows { 24. } else { 36. }))
-                .border_1()
-                .border_color(gpui::white().opacity(0.2))
-                .opacity(if enabled { 1. } else { 0.4 })
-                .when(!enabled, |button| button.cursor_default())
-                .when(enabled, |button| {
-                    button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
-                        let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
-                        motion.start(0, side, &scroll, animate, |base| {
-                            (base + step).clamp(-end, 0.)
-                        });
-                        view.content_view.update(cx, |_, cx| cx.notify());
-                    }))
-                })
+            icon_button(
+                (id, index),
+                icon(name, 18., self.theme.text),
+                hover,
+                self.theme,
+            )
+            .hint(label, self.theme)
+            .tab_stop(enabled)
+            .size(px(if small_arrows { 24. } else { 36. }))
+            .border_1()
+            .border_color(gpui::white().opacity(0.2))
+            .opacity(if enabled { 1. } else { 0.4 })
+            .when(!enabled, |button| button.cursor_default())
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
+                    let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
+                    motion.start(0, side, &scroll, animate, |base| {
+                        (base + step).clamp(-end, 0.)
+                    });
+                    view.content_view.update(cx, |_, cx| cx.notify());
+                }))
+            })
         };
         let shown = -f32::from(scroll.offset().x);
         let arrows = (row_width > side + 1.).then(|| {
