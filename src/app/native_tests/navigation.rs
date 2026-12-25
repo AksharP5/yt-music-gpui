@@ -739,6 +739,60 @@ fn confirmed_edits_keep_other_saved_pages_opening_at_once() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_dismissed_home_card_leaves_and_undo_puts_it_back_in_its_place() -> Result<()> {
+    use crate::catalog::{Dismissal, DismissalKind, DismissalUndo, Item};
+
+    check_cache(|view, window, cx| {
+        let (commands, sent) = async_channel::unbounded();
+        view.account_commands = commands;
+        let next_edit = || {
+            let account::Command::Apply { mutation, .. } = sent.try_recv().unwrap() else {
+                panic!("Expected an edit to be sent")
+            };
+            *mutation
+        };
+        let ids = |view: &Music| {
+            view.page
+                .tracks()
+                .into_iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>()
+        };
+        let dismissal = Dismissal {
+            label: "Hide artist recommendations".into(),
+            kind: DismissalKind::HideCreator,
+            token: "hide".into(),
+            confirmation: "Artist will be hidden".into(),
+            undo: Some(DismissalUndo {
+                token: "unhide".into(),
+                confirmation: Some("Artist added".into()),
+            }),
+        };
+        view.navigate(Route::Home, cx);
+        let mut home = page("Home", "home-tail");
+        let Item::Track(card) = &mut home.shelves[0].items[1] else {
+            panic!("Expected a song card")
+        };
+        card.details.dismissals = [dismissal.clone()].into();
+        reply(view, home, cx);
+        let before = ids(view);
+
+        assert!(view.mutate(Mutation::DismissCard { dismissal }, cx));
+        confirm(view, window, next_edit(), cx);
+        let mut remaining = before.clone();
+        remaining.remove(1);
+        assert_eq!(ids(view), remaining);
+        assert_eq!(view.toast.as_ref().unwrap().text, "Artist will be hidden");
+
+        assert!(view.run_toast_action(cx));
+        confirm(view, window, next_edit(), cx);
+        assert_eq!(ids(view), before);
+        assert_eq!(view.toast.as_ref().unwrap().text, "Artist added");
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn rejected_optimistic_like_does_not_survive_navigation() -> Result<()> {
     check_cache(|view, window, cx| {
         let (commands, pending) = async_channel::unbounded();

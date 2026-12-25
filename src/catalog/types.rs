@@ -403,6 +403,8 @@ pub struct TrackDetails {
     #[serde(skip)]
     pub remove_history: Option<String>,
     #[serde(skip)]
+    pub dismissals: Arc<[Dismissal]>,
+    #[serde(skip)]
     pub set_video_id: Option<String>,
     /// The song and video of a queue row YouTube Music offers as both.
     #[serde(skip)]
@@ -459,6 +461,7 @@ impl TrackDetails {
         self.add_library = None;
         self.remove_library = None;
         self.remove_history = None;
+        self.dismissals = Arc::default();
         self.set_video_id = None;
         self.pair = None;
         if let Some(episode) = &mut self.episode {
@@ -497,6 +500,93 @@ pub struct CollectionDetails {
     pub rank: Option<ChartRank>,
     #[serde(skip)]
     pub(crate) subtitle_runs: Vec<CreditRun>,
+    #[serde(skip)]
+    pub dismissals: Arc<[Dismissal]>,
+}
+
+/// A menu item that takes a card off Home, such as "Not interested" or "Hide artist
+/// recommendations", in YouTube Music's words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dismissal {
+    pub label: String,
+    pub kind: DismissalKind,
+    pub token: String,
+    /// What the toast says once the card is gone.
+    pub confirmation: String,
+    pub undo: Option<DismissalUndo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DismissalKind {
+    NotInterested,
+    HideCreator,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DismissalUndo {
+    pub token: String,
+    pub confirmation: Option<String>,
+}
+
+impl Dismissal {
+    pub(super) fn from_menu(menu: &Value) -> Arc<[Self]> {
+        entries(&menu["menuRenderer"]["items"])
+            .filter_map(Self::from_menu_item)
+            .collect()
+    }
+
+    fn from_menu_item(item: &Value) -> Option<Self> {
+        let toggle = &item["toggleMenuServiceItemRenderer"];
+        let (icon, label, endpoint) = if toggle.is_object() {
+            (
+                &toggle["defaultIcon"],
+                &toggle["defaultText"],
+                &toggle["defaultServiceEndpoint"],
+            )
+        } else {
+            let service = &item["menuServiceItemRenderer"];
+            (
+                &service["icon"],
+                &service["text"],
+                &service["serviceEndpoint"],
+            )
+        };
+        let kind = match icon["iconType"].as_str() {
+            Some("NOT_INTERESTED") => DismissalKind::NotInterested,
+            Some("VISIBILITY_OFF") => DismissalKind::HideCreator,
+            Some("REMOVE_FROM_HISTORY") => return None,
+            _ => DismissalKind::Other,
+        };
+        let feedback = &endpoint["feedbackEndpoint"];
+        entries(&feedback["actions"]).find(|action| action.get("hideEnclosingAction").is_some())?;
+        let notice = feedback_notice(feedback)?;
+        let undo = notice.pointer("/actionButton/buttonRenderer/command/feedbackEndpoint");
+        Some(Self {
+            label: Some(text(label)).filter(|label| !label.trim().is_empty())?,
+            kind,
+            token: feedback_token(feedback)?,
+            confirmation: text(&notice["responseText"]),
+            undo: undo.and_then(|undo| {
+                Some(DismissalUndo {
+                    token: feedback_token(undo)?,
+                    confirmation: feedback_notice(undo).map(|notice| text(&notice["responseText"])),
+                })
+            }),
+        })
+    }
+}
+
+fn feedback_token(feedback: &Value) -> Option<String> {
+    feedback["feedbackToken"]
+        .as_str()
+        .filter(|token| !token.is_empty() && valid_service_params(token))
+        .map(str::to_owned)
+}
+
+fn feedback_notice(feedback: &Value) -> Option<&Value> {
+    entries(&feedback["actions"])
+        .find_map(|action| action.pointer("/openPopupAction/popup/notificationActionRenderer"))
 }
 
 /// The buttons on a top search result, which vary by kind on the web.
@@ -715,6 +805,13 @@ impl Item {
             Self::Navigation(link) => &link.title,
         }
     }
+    pub fn dismissals(&self) -> &[Dismissal] {
+        match self {
+            Self::Track(t) => &t.details.dismissals,
+            Self::Collection(c) => &c.details.dismissals,
+            Self::Navigation(_) => &[],
+        }
+    }
     pub fn subtitle(&self) -> &str {
         match self {
             Self::Track(t) => &t.artist,
@@ -823,12 +920,7 @@ impl ArtistRecommendations {
         let item = entries(&menu["menuRenderer"]["items"])
             .filter_map(|item| item.get("toggleMenuServiceItemRenderer"))
             .find(|item| item["defaultIcon"]["iconType"] == "VISIBILITY_OFF")?;
-        let token = |endpoint: &str| {
-            item.pointer(&format!("/{endpoint}/feedbackEndpoint/feedbackToken"))
-                .and_then(Value::as_str)
-                .filter(|token| !token.is_empty() && valid_service_params(token))
-                .map(str::to_owned)
-        };
+        let token = |endpoint: &str| feedback_token(&item[endpoint]["feedbackEndpoint"]);
         Some(Self {
             hidden: item["isToggled"].as_bool().unwrap_or(false),
             hide: token("defaultServiceEndpoint")?,

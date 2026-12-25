@@ -7,8 +7,8 @@ use super::{
     podcast::episode_context,
     types::{
         ArtistSubscription, BrowseLink, CardAction, CardControls, ChartRank, Collection,
-        CollectionDetails, Continuation, Item, PlaylistTarget, Rating, Shelf, ShelfLayout,
-        ShelfMore, ShelfThumbnail, Track, TrackDetails, WatchTarget,
+        CollectionDetails, Continuation, Dismissal, Item, PlaylistTarget, Rating, Shelf,
+        ShelfLayout, ShelfMore, ShelfThumbnail, Track, TrackDetails, WatchTarget,
     },
 };
 use serde_json::Value;
@@ -305,6 +305,7 @@ pub(super) fn collection_details(row: &Value, browse_id: &str) -> CollectionDeta
         None
     };
     CollectionDetails {
+        dismissals: Dismissal::from_menu(&row["menu"]),
         play: row.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint")
             .or_else(|| row.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint"))
             .or_else(|| find(&row["buttons"], "musicPlayButtonRenderer").and_then(|button| button.get("playNavigationEndpoint")))
@@ -399,6 +400,7 @@ pub(crate) fn track_details(
                     .map(|key| text(&row[key]))
                     .find(|label| !label.is_empty())
             }),
+        dismissals: Dismissal::from_menu(&row["menu"]),
         video: watch.as_ref().is_some_and(WatchTarget::is_video),
         watch: watch.map(Arc::new),
         rating: item_rating(row),

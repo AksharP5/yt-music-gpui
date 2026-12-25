@@ -9,7 +9,8 @@ mod song_menu;
 
 use super::playback::queue::CollectionTrackSource;
 use super::*;
-use crate::catalog::{ArtistRecommendations, CreditRun};
+use crate::account::HomeCard;
+use crate::catalog::{ArtistRecommendations, CreditRun, Dismissal, DismissalKind, DismissalUndo};
 use crate::playlist_choices::{ChoiceList, Destination};
 use share::Share;
 use std::borrow::Borrow;
@@ -551,6 +552,9 @@ impl Music {
                 },
                 cx,
             ),
+            ToastAction::RestoreCard { undo, card } => {
+                self.mutate(Mutation::RestoreCard { undo, card }, cx)
+            }
             ToastAction::UnhideArtist { artist, toggle } => {
                 self.hide_artist(artist, toggle, false, cx);
                 true
@@ -1003,6 +1007,8 @@ impl Music {
                 "menu-credits" => Some("menu-credits"),
                 "menu-share" => Some("menu-share"),
                 "menu-hide-artist" => Some("menu-eye-off"),
+                "menu-not-interested" => Some("menu-not-interested"),
+                "menu-dismiss" => Some("menu-remove"),
                 "menu-unhide-artist" => Some("menu-eye"),
                 "menu-sleep" => Some("menu-sleep"),
                 "menu-stats" => Some("menu-stats"),
@@ -1271,18 +1277,18 @@ impl Music {
                 track,
                 index,
                 queue_entry,
-            } => self.action_menu(
-                &track.title,
-                self.song_menu_actions(track, *index, queue_entry.as_ref(), cx),
-                window,
-                cx,
-            ),
-            Overlay::Collection(collection) => self.action_menu(
-                &collection.title,
-                self.collection_menu_actions(collection, cx),
-                window,
-                cx,
-            ),
+            } => {
+                let mut actions = self.song_menu_actions(track, *index, queue_entry.as_ref(), cx);
+                if index.is_some() {
+                    actions.extend(self.dismissal_actions(&track.details.dismissals, cx));
+                }
+                self.action_menu(&track.title, actions, window, cx)
+            }
+            Overlay::Collection(collection) => {
+                let mut actions = self.collection_menu_actions(collection, cx);
+                actions.extend(self.dismissal_actions(&collection.details.dismissals, cx));
+                self.action_menu(&collection.title, actions, window, cx)
+            }
             Overlay::Selection => self.action_menu("", self.selection_actions(cx), window, cx),
         })
     }
@@ -1846,6 +1852,69 @@ impl Music {
 }
 
 impl Music {
+    /// The ways YouTube Music offers to take this card off Home.
+    fn dismissal_actions(
+        &self,
+        dismissals: &Arc<[Dismissal]>,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.route.is_home() {
+            return Vec::new();
+        }
+        dismissals
+            .iter()
+            .map(|dismissal| {
+                let id = match dismissal.kind {
+                    DismissalKind::NotInterested => "menu-not-interested",
+                    DismissalKind::HideCreator => "menu-hide-artist",
+                    DismissalKind::Other => "menu-dismiss",
+                };
+                let dismissal = dismissal.clone();
+                self.menu_action(id, dismissal.label.clone(), cx, move |view, window, cx| {
+                    // YouTube refuses these for guests, though its website shows them the toast.
+                    if view.account.is_none() {
+                        view.open_sign_in_prompt(SignInPrompt::Dislike, window, cx);
+                        return;
+                    }
+                    let dismissal = dismissal.clone();
+                    view.mutate(Mutation::DismissCard { dismissal }, cx);
+                })
+            })
+            .collect()
+    }
+
+    /// The card on screen that `dismissal` takes off Home.
+    pub(in crate::app) fn home_card(&self, dismissal: &Dismissal) -> Option<Box<HomeCard>> {
+        self.page.shelves.iter().find_map(|shelf| {
+            let index = shelf.items.iter().position(|item| {
+                item.dismissals()
+                    .iter()
+                    .any(|offered| offered.token == dismissal.token)
+            })?;
+            Some(Box::new(HomeCard {
+                item: shelf.items[index].clone(),
+                shelf: shelf.title.clone(),
+                index,
+            }))
+        })
+    }
+
+    pub(in crate::app) fn show_dismissal_toast(
+        &mut self,
+        dismissal: Dismissal,
+        card: Option<Box<HomeCard>>,
+        cx: &mut Context<Self>,
+    ) {
+        match (dismissal.undo, card) {
+            (Some(undo), Some(card)) => self.show_action_toast(
+                dismissal.confirmation,
+                ToastAction::RestoreCard { undo, card },
+                cx,
+            ),
+            _ => self.show_toast(dismissal.confirmation, cx),
+        }
+    }
+
     /// Covers, titles and bylines under "All playlists", with a fixed New playlist footer.
     fn playlist_picker_dialog(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme;
@@ -2221,13 +2290,17 @@ pub(in crate::app) enum ToastAction {
         artist: String,
         toggle: ArtistRecommendations,
     },
+    RestoreCard {
+        undo: DismissalUndo,
+        card: Box<HomeCard>,
+    },
 }
 
 impl ToastAction {
     fn label(&self) -> &'static str {
         match self {
             Self::AddDuplicate { .. } => "Add anyway",
-            Self::UnhideArtist { .. } => "Undo",
+            Self::UnhideArtist { .. } | Self::RestoreCard { .. } => "Undo",
         }
     }
 }
