@@ -169,10 +169,15 @@ fn episode_timestamp(run: &Value, video_id: &str) -> Option<u32> {
     {
         return None;
     }
-    match endpoint.get("startTimeSeconds") {
-        Some(value) => u32::try_from(value.as_u64()?).ok(),
-        None if matches!(label, "0:00" | "00:00" | "0:00:00") => Some(0),
-        None => None,
+    link_start(endpoint, label)
+}
+
+/// The second a link in text jumps to. YouTube leaves out the start for `0:00`, just as it does
+/// for a link to a whole video.
+pub(crate) fn link_start(watch: &Value, label: &str) -> Option<u32> {
+    match watch.get("startTimeSeconds") {
+        Some(seconds) => u32::try_from(seconds.as_u64()?).ok(),
+        None => matches!(label, "0:00" | "00:00" | "0:00:00" | "00:00:00").then_some(0),
     }
 }
 

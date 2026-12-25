@@ -182,7 +182,7 @@ fn chapter_offsets_are_authoritative_with_narrow_zero_defaults_and_stable_dedupl
             },
         ]
     );
-    for label in ["0:00", "00:00", "0:00:00"] {
+    for label in ["0:00", "00:00", "0:00:00", "00:00:00"] {
         let description = json!({"runs":[chapter_link(label,None,video),{"text":" Beginning"}]});
         assert_eq!(episode_chapters(&description, video)[0].start_seconds, 0);
     }
@@ -203,7 +203,7 @@ fn chapter_links_require_matching_video_valid_offsets_and_plain_same_line_titles
             json!({"runs":[chapter_link("00:00",Some(offset),video),{"text":" Invalid offset"}]});
         assert!(episode_chapters(&description, video).is_empty());
     }
-    for label in ["00:15", "00:00:00", "Watch this episode"] {
+    for label in ["00:15", "Watch this episode"] {
         let description =
             json!({"runs":[chapter_link(label,None,video),{"text":" No issued position"}]});
         assert!(episode_chapters(&description, video).is_empty());
