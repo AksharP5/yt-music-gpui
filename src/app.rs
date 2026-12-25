@@ -288,6 +288,8 @@ pub struct Music {
     sleep_timer: Option<playback::sleep::SleepTimer>,
     /// The first page has loaded, so playback lookups no longer compete with startup.
     startup_settled: bool,
+    /// When a moving pointer last had the connections a click uses reopened.
+    reconnected: Option<Instant>,
     history_track: Option<u64>,
     listening: playback::listening::ListeningState,
     playback: Playback,

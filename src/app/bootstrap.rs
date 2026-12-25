@@ -574,6 +574,7 @@ impl Music {
             active_audio_device,
             sleep_timer: None,
             startup_settled: false,
+            reconnected: None,
             history_track: None,
             listening: playback::listening::ListeningState::default(),
             playback: Playback::Stopped,
