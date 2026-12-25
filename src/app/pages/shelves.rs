@@ -2,9 +2,10 @@
 
 use super::super::*;
 use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
+use crate::catalog::ShelfThumbnail;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct ShelfSize {
+pub(in crate::app) struct ShelfSize {
     width: f32,
     text_size: f32,
     pub(super) subtitle_lines: usize,
@@ -12,6 +13,16 @@ pub(super) struct ShelfSize {
 }
 
 impl ShelfSize {
+    /// Square cards of a fixed `width`, as in the player page's Related tab.
+    pub(in crate::app) fn square(width: f32, text_size: f32) -> Self {
+        Self {
+            width,
+            text_size,
+            subtitle_lines: 2,
+            art_height: width,
+        }
+    }
+
     pub(super) fn new(width: f32, text_size: f32, layout: ShelfLayout, route: &Route) -> Self {
         let album = matches!(route, Route::Browse(link) if link.id.starts_with("MPRE"));
         Self {
@@ -69,6 +80,72 @@ struct ArrowScroll {
     viewport: f32,
 }
 
+/// The scroll a carousel's arrow started and that is still under way.
+#[derive(Clone, Default)]
+pub(in crate::app) struct CarouselMotion(Rc<Cell<Option<ArrowScroll>>>);
+
+impl CarouselMotion {
+    /// Moves the carousel on, unless something else has moved or resized it since.
+    pub(in crate::app) fn advance(
+        &self,
+        visit: usize,
+        viewport: f32,
+        scroll: &ScrollHandle,
+        window: &Window,
+    ) {
+        let Some(mut active) = self.0.take() else {
+            return;
+        };
+        let offset = scroll.offset();
+        if active.visit != visit || active.viewport != viewport || active.offset != offset.x {
+            return;
+        }
+        let distance = active.target - active.from;
+        let duration = f32::from(distance).abs().sqrt() / 60.;
+        let progress = active.started.elapsed().as_secs_f32() / duration;
+        active.offset = if progress >= 1. {
+            active.target
+        } else {
+            active.from + distance * cubic_bezier(0.4, 0., 0., 1., progress)
+        };
+        scroll.set_offset(point(active.offset, offset.y));
+        if progress < 1. {
+            self.0.set(Some(active));
+            window.request_animation_frame();
+        }
+    }
+
+    /// Scrolls to `target` of where the carousel is, or is already heading.
+    pub(in crate::app) fn start(
+        &self,
+        visit: usize,
+        viewport: f32,
+        scroll: &ScrollHandle,
+        animate: bool,
+        target: impl FnOnce(f32) -> f32,
+    ) {
+        let offset = scroll.offset();
+        let base = self
+            .0
+            .take()
+            .filter(|active| animate && active.offset == offset.x)
+            .map_or(offset.x, |active| active.target);
+        let x = px(target(base.into()));
+        if animate && x != offset.x {
+            self.0.set(Some(ArrowScroll {
+                visit,
+                started: Instant::now(),
+                from: offset.x,
+                target: x,
+                offset: offset.x,
+                viewport,
+            }));
+        } else {
+            scroll.set_offset(point(x, offset.y));
+        }
+    }
+}
+
 fn measure_shelf_height_with(
     shelf: &Shelf,
     size: ShelfSize,
@@ -123,6 +200,29 @@ fn measure_shelf_height_with(
         }
     }
     best
+}
+
+/// The height of a shelf's tallest card, measured again only at another size.
+pub(in crate::app) fn cards_height(
+    shelf: &Shelf,
+    size: ShelfSize,
+    cached: &mut Option<ShelfHeight>,
+    window: &Window,
+) -> f32 {
+    if let Some(cached) = cached.as_ref().filter(|cached| cached.size == size) {
+        return cached.height;
+    }
+    let mut widths = cached
+        .take()
+        .map(|cached| cached.widths)
+        .unwrap_or_default();
+    let height = measure_shelf_height(shelf, size, &mut widths, window);
+    *cached = Some(ShelfHeight {
+        size,
+        height,
+        widths,
+    });
+    height
 }
 
 fn measure_shelf_height(
@@ -418,33 +518,13 @@ impl Music {
         let arrow_scroll = overflows.then(|| {
             window
                 .use_keyed_state(("shelf-arrow-scroll", index), cx, |_, _| {
-                    Rc::<Cell<Option<ArrowScroll>>>::default()
+                    CarouselMotion::default()
                 })
                 .read(cx)
                 .clone()
         });
-        if let Some(motion) = &arrow_scroll
-            && let Some(mut active) = motion.take()
-        {
-            let offset = scroll.offset();
-            if active.visit == self.list_id
-                && active.viewport == viewport
-                && active.offset == offset.x
-            {
-                let distance = active.target - active.from;
-                let duration = f32::from(distance).abs().sqrt() / 60.;
-                let progress = active.started.elapsed().as_secs_f32() / duration;
-                active.offset = if progress >= 1. {
-                    active.target
-                } else {
-                    active.from + distance * cubic_bezier(0.4, 0., 0., 1., progress)
-                };
-                scroll.set_offset(point(active.offset, offset.y));
-                if progress < 1. {
-                    motion.set(Some(active));
-                    window.request_animation_frame();
-                }
-            }
+        if let Some(motion) = &arrow_scroll {
+            motion.advance(self.list_id, viewport, &scroll, window);
         }
         let end = px((row_width - viewport).max(0.));
         let column_focus = |column: usize, window: &mut Window, cx: &mut Context<Self>| {
@@ -629,33 +709,8 @@ impl Music {
             } else {
                 0.
             });
-        let header_avatar = header_thumbnail.map(|thumb| {
-            let radius = if thumb.circle {
-                header_avatar_size / 2.
-            } else {
-                4.
-            };
-            let image = self.artwork.get(
-                &thumb.url,
-                size(px(header_avatar_size), px(header_avatar_size)),
-            );
-            let mut container = div()
-                .id(("shelf-header-avatar", index))
-                .size(px(header_avatar_size))
-                .flex_shrink_0()
-                .rounded(px(radius))
-                .overflow_hidden()
-                .bg(self.theme.raised);
-            if let Some(image) = image {
-                container = container.child(
-                    img(image)
-                        .size_full()
-                        .rounded(px(radius))
-                        .object_fit(ObjectFit::Cover),
-                );
-            }
-            container
-        });
+        let header_avatar = header_thumbnail
+            .map(|thumbnail| self.shelf_avatar(&thumbnail, index, header_avatar_size));
         let arrow = |name, glyph, label, disabled: bool, step: Pixels| {
             let scroll = scroll.clone();
             let motion = arrow_scroll.clone();
@@ -683,31 +738,16 @@ impl Music {
                     let offset = scroll.offset();
                     let previous = step > px(0.);
                     let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
-                    let ongoing = motion.as_ref().and_then(|motion| motion.take());
-                    let base = ongoing
-                        .filter(|active| animate && active.offset == offset.x)
-                        .map_or(offset.x, |active| active.target);
-                    let x = px(carousel_arrow_target(
-                        base.into(),
-                        step.into(),
-                        first_page_step,
-                        card_lead,
-                        end.into(),
-                    ));
-                    if let Some(motion) = &motion
-                        && animate
-                        && x != offset.x
-                    {
-                        motion.set(Some(ArrowScroll {
-                            visit: view.list_id,
-                            started: Instant::now(),
-                            from: offset.x,
-                            target: x,
-                            offset: offset.x,
-                            viewport,
-                        }));
-                    } else {
-                        scroll.set_offset(point(x, offset.y));
+                    if let Some(motion) = &motion {
+                        motion.start(view.list_id, viewport, &scroll, animate, |base| {
+                            carousel_arrow_target(
+                                base,
+                                step.into(),
+                                first_page_step,
+                                card_lead,
+                                end.into(),
+                            )
+                        });
                     }
                     // From the keyboard the web focuses the card the arrow brought in: the
                     // first one cut off at the right, or the last one cut off at the left.
@@ -903,30 +943,38 @@ impl Music {
 }
 
 impl Music {
+    pub(in crate::app) fn shelf_avatar(
+        &mut self,
+        thumbnail: &ShelfThumbnail,
+        index: usize,
+        edge: f32,
+    ) -> Stateful<Div> {
+        let radius = if thumbnail.circle { edge / 2. } else { 4. };
+        let image = self.artwork.get(&thumbnail.url, size(px(edge), px(edge)));
+        div()
+            .id(("shelf-header-avatar", index))
+            .size(px(edge))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(self.theme.raised)
+            .children(image.map(|image| {
+                img(image)
+                    .size_full()
+                    .rounded(px(radius))
+                    .object_fit(ObjectFit::Cover)
+            }))
+    }
+
     fn shelf_card_height(&mut self, index: usize, size: ShelfSize, window: &Window) -> f32 {
-        if let Some(cached) = self.shelf_heights.get(index).and_then(Option::as_ref)
-            && cached.size == size
-        {
-            return cached.height;
-        }
-        let mut widths = self
-            .shelf_heights
-            .get_mut(index)
-            .and_then(Option::as_mut)
-            .map(|cached| std::mem::take(&mut cached.widths))
-            .unwrap_or_default();
-        let height = self
-            .display_shelf(index)
-            .map(|shelf| measure_shelf_height(shelf, size, &mut widths, window))
-            .unwrap_or(0.);
         if self.shelf_heights.len() <= index {
             self.shelf_heights.resize_with(index + 1, || None);
         }
-        self.shelf_heights[index] = Some(ShelfHeight {
-            size,
-            height,
-            widths,
-        });
+        let mut cached = self.shelf_heights[index].take();
+        let height = self
+            .display_shelf(index)
+            .map_or(0., |shelf| cards_height(shelf, size, &mut cached, window));
+        self.shelf_heights[index] = cached;
         height
     }
 

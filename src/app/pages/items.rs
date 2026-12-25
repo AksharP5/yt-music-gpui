@@ -15,7 +15,7 @@ impl Item {
         }
     }
 
-    pub(super) fn explicit(&self) -> bool {
+    pub(in crate::app) fn explicit(&self) -> bool {
         match self {
             Self::Track(track) => track.details.explicit,
             Self::Collection(collection) => collection.details.explicit,
@@ -364,6 +364,21 @@ fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Th
         .flex_col()
         .gap(px(gap))
         .child(full_text(line, text.to_owned(), theme))
+}
+
+/// A card's title, wrapped onto at most two lines.
+pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> Div {
+    div()
+        .w_full()
+        .text_size(px(text_size))
+        .line_height(relative(1.2))
+        .font_weight(FontWeight::MEDIUM)
+        // The web wraps a long title and hides what falls past two lines,
+        // without an ellipsis.
+        .max_h(px(text_size * 1.2 * 2.))
+        .overflow_hidden()
+        .when(artist, |title| title.text_center())
+        .child(left_to_right(title.to_owned()))
 }
 
 impl Music {
@@ -759,16 +774,30 @@ impl Music {
         content: impl IntoElement,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let track = self.row_item(index).and_then(Item::track);
+        self.play_target(id, content, track, cx, move |view, cx| {
+            view.play_item(index, cx)
+        })
+        .page_link(self.row_route(index), cx)
+    }
+
+    pub(in crate::app) fn play_target(
+        &self,
+        id: &'static str,
+        content: impl IntoElement,
+        track: Option<&Track>,
+        cx: &Context<Self>,
+        play: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .cursor_pointer()
             .child(content)
-            .page_link(self.row_route(index), cx)
-            .play_press(self.row_item(index).and_then(Item::track), cx)
+            .play_press(track, cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 window.focus(&view.focus, cx);
-                view.play_item(index, cx);
+                play(view, cx);
             }))
     }
 
@@ -909,7 +938,7 @@ impl Music {
         row_title(heading, item.title(), text_size, 4., self.theme)
     }
 
-    fn shelf_song_byline(
+    pub(in crate::app) fn shelf_song_byline(
         &self,
         columns: &[Vec<CreditRun>],
         explicit: bool,
@@ -937,7 +966,6 @@ impl Music {
             .min_w_0()
             .flex()
             .items_center()
-            .pr(px(8.))
             .text_size(px(size))
             .line_height(relative(1.2))
             .text_color(self.theme.muted)
@@ -1063,26 +1091,24 @@ impl Music {
 
     /// A shelf song row's Like, Dislike and More, which the web shows on hover or while
     /// the row holds keyboard focus, taking the title's room only then.
-    fn song_row_controls(
+    pub(in crate::app) fn song_row_controls(
         &self,
         track: &Track,
         id: usize,
+        group: &'static str,
+        menu: Stateful<Div>,
         keyboard_controls: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
         let (like, dislike) = self.rating_buttons(track, id, cx);
-        let menu = self
-            .item_row_menu("quick-menu", id, "music-row", cx)
-            .size(px(36.))
-            .opacity(1.);
         div()
             .id(("quick-controls", id))
             .flex_shrink_0()
             .h(px(36.))
             .overflow_hidden()
-            .w(px(if keyboard_controls { WIDTH } else { 0. }))
-            .group_hover("music-row", |style| style.w(px(WIDTH)))
+            .w(px(if keyboard_controls { WIDTH } else { 8. }))
+            .group_hover(group, |style| style.w(px(WIDTH)))
             .child(
                 div()
                     .w(px(WIDTH))
@@ -1091,7 +1117,7 @@ impl Music {
                     .items_center()
                     .child(like)
                     .child(dislike.ml(px(2.5)))
-                    .child(menu.ml(px(16.))),
+                    .child(menu.size(px(36.)).opacity(1.).ml(px(16.))),
             )
             .into_any_element()
     }
@@ -1233,7 +1259,10 @@ impl Music {
                     .as_ref()
                     .is_some_and(|focus| focus.contains_focused(window, cx));
             let controls = match rated {
-                Some(track) => self.song_row_controls(track, id, keyboard_controls, cx),
+                Some(track) => {
+                    let menu = self.item_row_menu("quick-menu", id, "music-row", cx);
+                    self.song_row_controls(track, id, "music-row", menu, keyboard_controls, cx)
+                }
                 None if unavailable => div().into_any_element(),
                 // The web gives titles the menu's room until the row is hovered.
                 None => self
@@ -1281,22 +1310,8 @@ impl Music {
         let spoken_name = item.spoken_name();
         let role = item.role();
         let card_size = ShelfSize::new(width, text_size, layout, &self.route);
-        let indent = item.badge_indent(text_size);
-        let subtitle = match &item {
-            Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
-                CardSubtitle {
-                    runs: collection.details.subtitle_runs.clone(),
-                    indent,
-                    width: px(width),
-                    view: cx.weak_entity(),
-                }
-                .into_any_element()
-            }
-            _ => left_to_right(format!("{indent}{}", item.card_subtitle())).into_any_element(),
-        };
+        let subtitle = self.card_subtitle(&item, width, text_size, card_size.subtitle_lines, cx);
         let track = matches!(item, Item::Track(_));
-        let explicit = item.explicit();
-        let pinned = item.pinned();
         let height = card_size.art_height;
         let image = item
             .thumbnail()
@@ -1473,39 +1488,13 @@ impl Music {
         } else if controls.is_some() || !artist {
             art = art.child(hover);
         }
-        if let Some((url, owner)) = collection
-            .as_ref()
-            .and_then(|collection| collection.details.thumbnail_corner.as_deref())
-            && let Some(image) = self.artwork.get(url, size(px(24.), px(24.)))
-        {
-            let owner = owner.clone();
-            art = art.child(
-                div()
-                    .id(("card-creator", id))
-                    .role(Role::Link)
-                    .aria_label(owner.title.clone())
-                    .track_focus(&creator_focus)
-                    .keyboard_focus_style(self.theme, |style| style)
-                    .absolute()
-                    .left(px(8.))
-                    .bottom(px(8.))
-                    .size(px(24.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(gpui::white().opacity(0.5))
-                    .cursor_pointer()
-                    .child(
-                        img(image)
-                            .size_full()
-                            .rounded_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .page_link(Route::Browse(owner.clone()), cx)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.stop_propagation();
-                        view.navigate(Route::Browse(owner.clone()), cx);
-                    })),
-            );
+        if let Some(collection) = &collection {
+            art = art.children(self.card_creator(
+                collection,
+                ("card-creator", id),
+                &creator_focus,
+                cx,
+            ));
         }
         let open =
             move |view: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
@@ -1522,18 +1511,7 @@ impl Music {
                     view.play_item(id, cx);
                 }
             };
-        let heading = div()
-            .mt(px(16.))
-            .w_full()
-            .text_size(px(text_size))
-            .line_height(relative(1.2))
-            .font_weight(FontWeight::MEDIUM)
-            // The web wraps a long title and hides what falls past two lines,
-            // without an ellipsis.
-            .max_h(px(text_size * 1.2 * 2.))
-            .overflow_hidden()
-            .when(artist, |title| title.text_center())
-            .child(left_to_right(title.clone()));
+        let heading = card_title(&title, text_size, artist).mt(px(16.));
         let heading = if controls.is_some() {
             let open = open.clone();
             heading
@@ -1596,42 +1574,7 @@ impl Music {
                 )
             }))
             .child(heading)
-            .child({
-                let line = div()
-                    .mt(px(3.))
-                    .w_full()
-                    .text_size(px(text_size))
-                    .line_height(relative(1.2))
-                    .text_color(self.theme.muted)
-                    .when(artist, |line| line.text_center());
-                let badge = |name, size| {
-                    div()
-                        .h(px(text_size * 1.2))
-                        .flex()
-                        .items_center()
-                        .child(icon(name, size, self.theme.muted))
-                };
-                line.relative()
-                    .when(pinned || explicit, |line| {
-                        line.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .flex()
-                                .gap(px(4.))
-                                .when(pinned, |line| line.child(badge("playlist-pin", 14.)))
-                                .when(explicit, |line| line.child(badge("explicit", 16.))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w_full()
-                            .line_clamp(card_size.subtitle_lines)
-                            .text_ellipsis()
-                            .child(subtitle),
-                    )
-            })
+            .child(subtitle)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, _, window, cx| {
@@ -1642,6 +1585,108 @@ impl Music {
             .page_link(link_route, cx)
             .on_click(cx.listener(open))
             .into_any_element()
+    }
+
+    /// A card's muted second text: its marks, then the credits, whose names open their pages.
+    pub(in crate::app) fn card_subtitle(
+        &self,
+        item: &Item,
+        width: f32,
+        text_size: f32,
+        lines: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let indent = item.badge_indent(text_size);
+        let subtitle = match item {
+            Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
+                CardSubtitle {
+                    runs: collection.details.subtitle_runs.clone(),
+                    indent,
+                    width: px(width),
+                    view: cx.weak_entity(),
+                }
+                .into_any_element()
+            }
+            _ => left_to_right(format!("{indent}{}", item.card_subtitle())).into_any_element(),
+        };
+        let (pinned, explicit) = (item.pinned(), item.explicit());
+        let badge = |name, size| {
+            div()
+                .h(px(text_size * 1.2))
+                .flex()
+                .items_center()
+                .child(icon(name, size, self.theme.muted))
+        };
+        div()
+            .relative()
+            .mt(px(3.))
+            .w_full()
+            .text_size(px(text_size))
+            .line_height(relative(1.2))
+            .text_color(self.theme.muted)
+            .when(
+                matches!(item.artwork_shape(), ArtworkShape::Circle),
+                |line| line.text_center(),
+            )
+            .when(pinned || explicit, |line| {
+                line.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .flex()
+                        .gap(px(4.))
+                        .when(pinned, |line| line.child(badge("playlist-pin", 14.)))
+                        .when(explicit, |line| line.child(badge("explicit", 16.))),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .line_clamp(lines)
+                    .text_ellipsis()
+                    .child(subtitle),
+            )
+    }
+
+    /// The round picture of a playlist's owner in its artwork's corner, which opens their page.
+    pub(in crate::app) fn card_creator(
+        &mut self,
+        collection: &Collection,
+        id: impl Into<ElementId>,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (url, owner) = collection.details.thumbnail_corner.as_deref()?;
+        let image = self.artwork.get(url, size(px(24.), px(24.)))?;
+        let owner = owner.clone();
+        Some(
+            div()
+                .id(id)
+                .role(Role::Link)
+                .aria_label(owner.title.clone())
+                .track_focus(focus)
+                .keyboard_focus_style(self.theme, |style| style)
+                .absolute()
+                .left(px(8.))
+                .bottom(px(8.))
+                .size(px(24.))
+                .rounded_full()
+                .border_1()
+                .border_color(gpui::white().opacity(0.5))
+                .cursor_pointer()
+                .child(
+                    img(image)
+                        .size_full()
+                        .rounded_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .page_link(Route::Browse(owner.clone()), cx)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.navigate(Route::Browse(owner.clone()), cx);
+                })),
+        )
     }
 
     pub(in crate::app) fn row(
@@ -1969,8 +2014,7 @@ impl Music {
                         }
                         if let Some(columns) = columns {
                             return d.child(
-                                self.shelf_song_byline(columns, explicit, text_size, window, cx)
-                                    .pr(px(0.)),
+                                self.shelf_song_byline(columns, explicit, text_size, window, cx),
                             );
                         }
                         // Album bylines stay 14px when the web enlarges titles.

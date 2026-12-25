@@ -776,7 +776,16 @@ fn related_page_keeps_about_the_artist_description_section() {
                         "musicDescriptionShelfRenderer": {
                             "header": {"runs": [{"text": "About the artist"}]},
                             "subheader": {"runs": [{"text": "80M monthly audience"}]},
-                            "description": {"runs": [{"text": "Biography text."}]},
+                            "description": {"runs": [
+                                {"text": "Biography text ("},
+                                {
+                                    "text": "https://example.com/bio",
+                                    "navigationEndpoint": {
+                                        "urlEndpoint": {"url": "https://example.com/bio"}
+                                    }
+                                },
+                                {"text": ")"},
+                            ]},
                             "footer": {"runs": [{"text": "Source: Wikipedia"}]}
                         }
                     }
@@ -790,7 +799,8 @@ fn related_page_keeps_about_the_artist_description_section() {
         Some(DescriptionSection {
             title: "About the artist".into(),
             subheader: Some("80M monthly audience".into()),
-            description: "Biography text.".into(),
+            description: "Biography text (https://example.com/bio)".into(),
+            links: vec![(16..39, "https://example.com/bio".parse().unwrap())],
             footer: Some("Source: Wikipedia".into()),
         })
     );

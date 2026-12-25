@@ -1038,6 +1038,9 @@ pub struct DescriptionSection {
     pub title: String,
     pub subheader: Option<String>,
     pub description: String,
+    /// The cache keeps no web links, as for a page's own description.
+    #[serde(skip)]
+    pub(crate) links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
     pub footer: Option<String>,
 }
 

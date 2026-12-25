@@ -1,9 +1,11 @@
 //! The player page: artwork or video beside the Up next, Lyrics, Comments and Related tabs.
 
 use super::*;
-use crate::catalog::CreditRun;
+use crate::catalog::{CreditRun, DescriptionSection};
 use crate::song_text::{LyricsText, current_line};
-use pages::shelves::visible_cards;
+use pages::shelves::{
+    CarouselMotion, ShelfHeight, ShelfSize, cards_height, carousel_page, visible_cards,
+};
 use queue_panel::Reorder;
 
 mod comments;
@@ -112,6 +114,10 @@ pub(in crate::app) struct PlayerPage {
     tab_stop: Option<PlayerTab>,
     /// Focus handles for each shelf's items, so keyboard focus can scroll its carousel.
     related_controls: Vec<(ScrollHandle, Vec<FocusHandle>)>,
+    /// The height of each Related shelf's cards, once measured.
+    related_heights: Vec<Option<ShelfHeight>>,
+    /// Whether "About the artist" shows in full.
+    related_about_open: bool,
     pub(in crate::app) queue_scroll: UniformListScrollHandle,
     /// The queue position and song Up next last followed, so it scrolls only on a change.
     pub(in crate::app) followed: Option<(usize, String)>,
@@ -206,6 +212,8 @@ impl PlayerPage {
             tab_focus: None,
             tab_stop: None,
             related_controls: Vec::new(),
+            related_heights: Vec::new(),
+            related_about_open: false,
             queue_scroll: UniformListScrollHandle::new(),
             followed: None,
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -254,6 +262,13 @@ impl PlayerPage {
         let comments = self.comments.renewed(session, cx);
         self.reset_account();
         self.comments = comments;
+    }
+
+    fn related_page(&self) -> Option<&Page> {
+        match self.related.as_ref()?.result.as_ref()? {
+            Ok(SongText::Related(page)) => Some(page),
+            _ => None,
+        }
     }
 
     /// Drop Lyrics, Comments and Related loaded or loading for an account that is no longer current.
@@ -367,6 +382,11 @@ impl Music {
         shelf: usize,
     ) -> &(ScrollHandle, Vec<FocusHandle>) {
         &self.player_page.related_controls[shelf]
+    }
+
+    #[cfg(all(test, unix))]
+    pub(in crate::app) fn related_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        self.player_page.related_list.bounds_for_item(index)
     }
 
     pub(in crate::app) fn select_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
@@ -526,7 +546,12 @@ impl Music {
                 .collect();
             let count = controls.len() + usize::from(page.about.is_some());
             self.player_page.related_list.reset(count);
+            self.player_page.related_heights.clear();
+            self.player_page
+                .related_heights
+                .resize_with(controls.len(), || None);
             self.player_page.related_controls = controls;
+            self.player_page.related_about_open = false;
         }
         if rejected {
             self.refresh_session(false, cx);
@@ -1578,9 +1603,18 @@ impl Music {
         list(
             self.player_page.related_list.clone(),
             cx.processor(move |view, index: usize, window, cx| {
+                let side = side - gutter;
+                let about = view
+                    .player_page
+                    .related_page()
+                    .filter(|page| index == page.shelves.len())
+                    .and_then(|page| page.about.as_ref());
                 div()
                     .pr(px(gutter))
-                    .child(view.related_shelf(index, width, side - gutter, window, cx))
+                    .child(match about {
+                        Some(about) => view.related_about(about, width, side, window, cx),
+                        None => view.related_shelf(index, width, side, window, cx),
+                    })
                     .into_any_element()
             }),
         )
@@ -1597,37 +1631,49 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(Ok(SongText::Related(page))) = self
-            .player_page
-            .related
-            .as_ref()
-            .and_then(|loaded| loaded.result.as_ref())
+        let PlayerPage {
+            related: Some(related),
+            related_controls,
+            related_heights,
+            ..
+        } = &mut self.player_page
         else {
             return div().into_any_element();
         };
-        if index == page.shelves.len() {
-            return page
-                .about
-                .as_ref()
-                .map(|about| Self::related_about(about, width))
-                .unwrap_or_else(|| div().into_any_element());
-        }
-        let Some(shelf) = page
-            .shelves
-            .get(index)
-            .filter(|shelf| !shelf.items.is_empty())
-        else {
+        let Some(Ok(SongText::Related(page))) = &related.result else {
             return div().into_any_element();
         };
-        let Some((scroll, focus)) = self.player_page.related_controls.get(index) else {
+        let (Some(shelf), Some((scroll, focus)), Some(height)) = (
+            page.shelves
+                .get(index)
+                .filter(|shelf| !shelf.items.is_empty()),
+            related_controls.get(index),
+            related_heights.get_mut(index),
+        ) else {
             return div().into_any_element();
         };
         let scroll = scroll.clone();
         let songs = shelf.layout == ShelfLayout::Songs;
+        let large = width >= 1364.;
+        let text_size = if large { 16. } else { 14. };
         let (column, gap) = related_columns(songs, width, side);
         let stride = column + gap;
         let rows = if songs { 4 } else { 1 };
         let count = shelf.items.len().div_ceil(rows);
+        let row_width = (count as f32 * stride - gap).max(0.);
+        let end = (row_width - side).max(0.);
+        let height = if songs {
+            4. * 48. + 3. * 16.
+        } else {
+            cards_height(shelf, ShelfSize::square(column, text_size), height, window)
+        };
+        let motion = window
+            .use_keyed_state(("related-arrow-scroll", index), cx, |_, _| {
+                CarouselMotion::default()
+            })
+            .read(cx)
+            .clone();
+        motion.advance(0, side, &scroll, window);
         // Tabbing onto a clipped column scrolls it into view, as a browser does.
         if let Some(focused) = keyboard_focus_moved(("related-followed-focus", index), window, cx)
             && let Some(item) = focus.iter().position(|item| *item == focused)
@@ -1648,8 +1694,7 @@ impl Music {
         let range = visible_cards(count, (-scroll.offset().x).into(), side, stride);
         let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
-        let large = width >= 1364.;
-        let text_size = if large { 16. } else { 14. };
+        let thumbnail = shelf.thumbnail.clone();
         let heading_size = related_heading_size(width);
         let visible = shelf
             .items
@@ -1673,20 +1718,25 @@ impl Music {
                     .children(items.iter().enumerate().map(|(row, (item, focus))| {
                         let id = (index, column_index * rows + row);
                         if songs {
-                            self.related_song(item, id, focus, column, text_size, window, cx)
+                            self.related_song(item, id, focus, text_size, window, cx)
+                                .pl(px(if width < 936. { 0. } else { 8. }))
+                                .into_any_element()
                         } else {
-                            self.related_card(item, id, focus, text_size, cx)
+                            self.related_card(item, id, focus, column, text_size, window, cx)
                         }
                     }))
                     .into_any_element()
             })
             .collect::<Vec<_>>();
+        let page_step = carousel_page(side, column, gap);
+        let small_arrows = width <= 480.;
         let arrow = |id: &'static str,
                      name: &'static str,
                      label: &'static str,
                      enabled: bool,
                      step: f32| {
             let scroll = scroll.clone();
+            let motion = motion.clone();
             let hover = if enabled {
                 gpui::white().opacity(0.1)
             } else {
@@ -1694,26 +1744,51 @@ impl Music {
             };
             tinted_button_with_hover((id, index), name, label, self.theme.text, hover, self.theme)
                 .tab_stop(enabled)
-                .size(px(36.))
+                .size(px(if small_arrows { 24. } else { 36. }))
                 .border_1()
                 .border_color(gpui::white().opacity(0.2))
                 .opacity(if enabled { 1. } else { 0.4 })
                 .when(!enabled, |button| button.cursor_default())
                 .when(enabled, |button| {
-                    button.on_click(cx.listener(move |view, _, _, cx| {
-                        let offset = scroll.offset();
-                        scroll.set_offset(point(
-                            (offset.x + px(step)).clamp(-scroll.max_offset().x, px(0.)),
-                            offset.y,
-                        ));
+                    button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
+                        let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
+                        motion.start(0, side, &scroll, animate, |base| {
+                            (base + step).clamp(-end, 0.)
+                        });
                         view.content_view.update(cx, |_, cx| cx.notify());
                     }))
                 })
         };
+        let shown = -f32::from(scroll.offset().x);
+        let arrows = (row_width > side + 1.).then(|| {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .gap(px(if small_arrows { 8. } else { 16. }))
+                .child(arrow(
+                    "related-previous",
+                    "back",
+                    "Previous",
+                    shown > 1.,
+                    page_step,
+                ))
+                .child(arrow(
+                    "related-next",
+                    "forward",
+                    "Next",
+                    shown + 1. < end,
+                    -page_step,
+                ))
+        });
+        let avatar_size = match width {
+            ..=480. => 40.,
+            ..1150. => 48.,
+            _ => 56.,
+        };
         div()
             .w_full()
-            .pt(px(32.))
-            .pb(px(48.))
+            .pt(px(if width >= 1150. { 32. } else { 16. }))
+            .pb(px(if width < 616. { 40. } else { 48. }))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -1728,47 +1803,40 @@ impl Music {
                             .min_w_0()
                             // Like the web, a one-line title sits centered beside the arrows.
                             .self_center()
-                            .when(!strapline.is_empty(), |heading| {
-                                heading.child(
-                                    div()
-                                        .mb(px(2.))
-                                        .truncate()
-                                        .text_size(px(text_size))
-                                        .line_height(px(if large { 19. } else { 16. }))
-                                        .text_color(rgb(0xaaaaaa))
-                                        .child(strapline),
-                                )
-                            })
+                            .flex()
+                            .items_center()
+                            .gap(px(if small_arrows { 8. } else { 16. }))
+                            .children(
+                                thumbnail.map(|thumbnail| {
+                                    self.shelf_avatar(&thumbnail, index, avatar_size)
+                                }),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(heading_size))
-                                    .line_height(px(heading_size * 1.2))
-                                    .font_weight(FontWeight::BOLD)
-                                    .line_clamp(2)
-                                    .child(left_to_right(title)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(!strapline.is_empty(), |heading| {
+                                        heading.child(
+                                            div()
+                                                .mb(px(2.))
+                                                .truncate()
+                                                .text_size(px(text_size))
+                                                .line_height(px(if large { 19. } else { 16. }))
+                                                .text_color(rgb(0xaaaaaa))
+                                                .child(strapline),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(heading_size))
+                                            .line_height(px(heading_size * 1.2))
+                                            .font_weight(FontWeight::BOLD)
+                                            .line_clamp(2)
+                                            .child(left_to_right(title)),
+                                    ),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .gap(px(16.))
-                            .child(arrow(
-                                "related-previous",
-                                "back",
-                                "Previous",
-                                scroll.offset().x < px(-1.),
-                                stride,
-                            ))
-                            .child(arrow(
-                                "related-next",
-                                "forward",
-                                "Next",
-                                -f32::from(scroll.offset().x) + side + 1.
-                                    < count as f32 * stride - gap,
-                                -stride,
-                            )),
-                    ),
+                    .children(arrows),
             )
             .child(
                 div()
@@ -1778,41 +1846,28 @@ impl Music {
                     .restrict_scroll_to_axis()
                     .track_scroll(&scroll)
                     .child(
-                        div()
-                            .relative()
-                            .w(px((count as f32 * stride - gap).max(0.)))
-                            .h(px(if songs {
-                                4. * 48. + 3. * 16.
-                            } else {
-                                RELATED_CARD + 16. + 4. * (text_size * 1.2) + 3.
-                            }))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(range.start as f32 * stride))
-                                    .flex()
-                                    .gap(px(gap))
-                                    .children(columns),
-                            ),
+                        div().relative().w(px(row_width)).h(px(height)).child(
+                            div()
+                                .absolute()
+                                .left(px(range.start as f32 * stride))
+                                .flex()
+                                .gap(px(gap))
+                                .children(columns),
+                        ),
                     ),
             )
             .into_any_element()
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each row takes its shelf index, focus handle, column width and text scale"
-    )]
     fn related_song(
         &mut self,
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
-        column: f32,
         text_size: f32,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
         let active = self.active_id.is_some()
             && matches!(item, Item::Track(track) if self
@@ -1828,25 +1883,38 @@ impl Music {
             (!active).then_some("related-row"),
             false,
         );
+        let play = |id, content| {
+            let target = item.clone();
+            self.play_target(id, content, item.track(), cx, move |view, cx| {
+                view.open_related(&target, cx)
+            })
+            .page_link(Route::of_item(item), cx)
+        };
         let art = if active {
             self.current_song_button(art, true, cx)
         } else {
-            art
+            play("related-song-art", art)
+                .role(Role::Button)
+                .aria_label(format!("Play {}", item.title()))
+                .into_any_element()
         };
+        let title = play(
+            "related-song-title",
+            left_to_right(item.title().to_owned()).into_any_element(),
+        );
         let target = item.clone();
         let menu_target = item.clone();
         let byline = match item {
-            Item::Track(track) => {
-                let album = track.album.as_deref().map(|album| track.album_run(album));
-                self.related_byline(
-                    track,
-                    album,
-                    column - RELATED_ROW_CHROME,
-                    text_size,
-                    window,
-                    cx,
-                )
-            }
+            Item::Track(track) => match track.details.byline_columns.as_deref() {
+                Some(columns) => {
+                    self.shelf_song_byline(columns, item.explicit(), text_size, window, cx)
+                }
+                None => {
+                    let album = track.album.as_deref().map(|album| track.album_run(album));
+                    let runs = CreditRun::join(track.artist_runs(), [album]);
+                    self.byline(item.explicit(), runs, text_size, cx)
+                }
+            },
             _ => self.byline(
                 false,
                 vec![CreditRun::Plain(item.subtitle().to_owned())],
@@ -1855,22 +1923,40 @@ impl Music {
             ),
         };
         let row_id = id.0 * 1000 + id.1;
+        let menu_item = item.clone();
+        let menu = self.menu_button(
+            ("related-song-menu", row_id),
+            cx,
+            move |view, window, cx| view.open_related_menu(&menu_item, window, cx),
+        );
+        let controls = match item {
+            Item::Track(track) => {
+                let keyboard =
+                    window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+                self.song_row_controls(track, row_id, "related-row", menu, keyboard, cx)
+            }
+            _ => menu
+                .opacity(0.)
+                .w(px(8.))
+                .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
+                .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                    style.opacity(1.).w(px(40.))
+                })
+                .into_any_element(),
+        };
         div()
             .id(("related-song", row_id))
-            .role(item.role())
+            .role(Role::ListItem)
             .aria_label(item.spoken_name())
             .group("related-row")
             .track_focus(focus)
             .keyboard_control(self.theme)
             .h(px(48.))
-            .pl(px(8.))
-            .pr(px(8.))
             .flex()
             .items_center()
             .gap(px(16.))
             .rounded(px(4.))
             .when(active, |row| row.bg(gpui::white().opacity(0.1)))
-            .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, _, window, cx| {
@@ -1885,127 +1971,47 @@ impl Music {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap(px(if text_size >= 16. { 4. } else { 3. }))
                     .text_size(px(text_size))
                     .line_height(px(text_size * 1.2))
                     .child(full_text(
                         div()
-                            .truncate()
+                            .flex()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(left_to_right(item.title().to_owned())),
+                            .child(title.min_w_0().truncate()),
                         item.title().to_owned(),
                         self.theme,
                     ))
                     .child(byline),
             )
-            .child({
-                let menu_target = item.clone();
-                self.menu_button(
-                    ("related-song-menu", row_id),
-                    cx,
-                    move |view, window, cx| {
-                        view.open_related_menu(&menu_target, window, cx);
-                    },
-                )
-                .opacity(0.)
-                .w_0()
-                .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
-                .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
-                    style.opacity(1.).w(px(40.))
-                })
-            })
-            .page_link(Route::of_item(&target), cx)
-            .on_click(cx.listener(move |view, _, window, cx| {
+            .child(controls)
+            .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
+                if !click.is_keyboard() {
+                    return;
+                }
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
             }))
-            .into_any_element()
     }
 
-    /// The web gives the artist and the album their own ellipsis: each takes half the
-    /// line, and one that needs less hands its spare room to the other.
-    fn related_byline(
-        &self,
-        track: &Track,
-        album: Option<CreditRun>,
-        width: f32,
-        text_size: f32,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let explicit = track.details.explicit;
-        let artist = track.artist_runs();
-        let album = match album {
-            Some(album) if artist.iter().any(|run| !run.label().is_empty()) => album,
-            album => {
-                return self.byline(explicit, CreditRun::join(artist, [album]), text_size, cx);
-            }
-        };
-        let album = vec![CreditRun::Plain(" • ".into()), album];
-        let label = |runs: &[CreditRun]| runs.iter().map(CreditRun::label).collect::<String>();
-        // Each run is its own text element, rounded up to whole pixels.
-        let measure = |runs: &[CreditRun]| -> f32 {
-            runs.iter()
-                .map(|run| {
-                    let text = left_to_right(run.label().to_owned());
-                    let run = TextRun {
-                        len: text.len(),
-                        font: roboto(),
-                        ..Default::default()
-                    };
-                    let line = window
-                        .text_system()
-                        .shape_line(text, px(text_size), &[run], None);
-                    f32::from(line.width.ceil())
-                })
-                .sum()
-        };
-        // The explicit badge takes 16 px plus a 4 px right margin.
-        let width = width - if explicit { 20. } else { 0. };
-        let first = artist_column(width, measure(&artist), measure(&album));
-        let full = label(&artist) + &label(&album);
-        let line = div()
-            .flex()
-            .items_center()
-            .text_size(px(text_size))
-            .line_height(relative(1.2))
-            .text_color(self.theme.muted)
-            .when(explicit, |line| {
-                line.child(
-                    icon("explicit", 16., self.theme.muted)
-                        .mr(px(4.))
-                        .flex_shrink_0(),
-                )
-            })
-            .child(
-                div()
-                    .max_w(px(first))
-                    .min_w_0()
-                    .truncate()
-                    .child(self.linked_text(artist, cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.linked_text(album, cx)),
-            );
-        full_text(line, full, self.theme)
-    }
-
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each card takes its shelf index, focus handle, width and text scale"
+    )]
     fn related_card(
         &mut self,
         item: &Item,
         id: (usize, usize),
         focus: &FocusHandle,
+        width: f32,
         text_size: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let artist =
             matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
         let card_id = id.0 * 1000 + id.1;
-        let radius = if artist { RELATED_CARD / 2. } else { 8. };
+        let radius = if artist { width / 2. } else { 8. };
         let play = match item {
             Item::Collection(collection) => {
                 PlaybackQuery::collection(collection, PlaybackOrder::Original)
@@ -2013,12 +2019,11 @@ impl Music {
             _ => None,
         };
         let playable = play.is_some() || matches!(item, Item::Track(_));
-        let image = item.thumbnail().and_then(|url| {
-            self.artwork
-                .get(url, size(px(RELATED_CARD), px(RELATED_CARD)))
-        });
+        let image = item
+            .thumbnail()
+            .and_then(|url| self.artwork.get(url, size(px(width), px(width))));
         let frame = div()
-            .size(px(RELATED_CARD))
+            .size(px(width))
             .flex_shrink_0()
             .rounded(px(radius))
             .overflow_hidden()
@@ -2035,7 +2040,7 @@ impl Music {
                 ),
                 None => frame.child(icon("music", 32., self.theme.muted)),
             });
-        let mut art = div().relative().size(px(RELATED_CARD)).child(frame);
+        let mut art = div().relative().size(px(width)).child(frame);
         let mut hover = div()
             .invisible()
             .group_hover("related-card", |style| style.visible())
@@ -2098,6 +2103,20 @@ impl Music {
         if playable || !artist {
             art = art.child(hover);
         }
+        if let Item::Collection(collection) = item {
+            let creator_focus = window
+                .use_keyed_state(("related-card-creator-focus", card_id), cx, |_, cx| {
+                    cx.focus_handle().tab_index(0).tab_stop(true)
+                })
+                .read(cx)
+                .clone();
+            art = art.children(self.card_creator(
+                collection,
+                ("related-card-creator", card_id),
+                &creator_focus,
+                cx,
+            ));
+        }
         if !artist {
             let menu_target = item.clone();
             art = art.child(
@@ -2126,34 +2145,14 @@ impl Music {
             .group("related-card")
             .track_focus(focus)
             .keyboard_control(self.theme)
-            .w(px(RELATED_CARD))
+            .w(px(width))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(16.))
             .cursor_pointer()
-            .text_size(px(text_size))
-            .line_height(px(text_size * 1.2))
             .child(art)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .when(artist, |text| text.items_center().text_center())
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_clamp(2)
-                            .child(left_to_right(item.title().to_owned())),
-                    )
-                    .child(
-                        div()
-                            .text_color(gpui::white().opacity(0.7))
-                            .line_clamp(2)
-                            .child(left_to_right(item.subtitle().to_owned())),
-                    ),
-            )
+            .child(pages::items::card_title(item.title(), text_size, artist).mt(px(16.)))
+            .child(self.card_subtitle(item, width, text_size, 2, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, _, window, cx| {
@@ -2177,12 +2176,57 @@ impl Music {
         }
     }
 
-    fn related_about(about: &crate::catalog::DescriptionSection, width: f32) -> AnyElement {
+    /// As on the web, a long biography shows four lines, and all of it after a click.
+    fn related_about(
+        &self,
+        about: &DescriptionSection,
+        width: f32,
+        side: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let heading_size = related_heading_size(width);
+        let open = self.player_page.related_about_open;
+        let clamped = clamp_biography(&about.description, side, window);
+        let expandable = clamped.is_some();
+        let (text, end) = match clamped {
+            Some((text, end)) if !open => (text, end),
+            _ => (about.description.clone().into(), about.description.len()),
+        };
+        let links: Vec<_> = about
+            .links
+            .iter()
+            .filter(|(range, _)| range.start < end)
+            .map(|(range, url)| (range.start..range.end.min(end), url.clone()))
+            .collect();
+        let text = StyledText::new(text).with_highlights(links.iter().map(|(range, _)| {
+            let color = Some(rgb(0x3ea6ff).into());
+            (
+                range.clone(),
+                HighlightStyle {
+                    color,
+                    ..Default::default()
+                },
+            )
+        }));
+        let layout = text.layout().clone();
+        let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
+        let on_link = move |position| {
+            layout
+                .index_for_position(position)
+                .is_ok_and(|index| ranges.iter().any(|range| range.contains(&index)))
+        };
+        let description = primary_text_links(
+            "related-about-text",
+            text,
+            links,
+            |url, cx| cx.open_url(url.as_str()),
+            window,
+            cx,
+        );
         div()
             .w_full()
-            .pt(px(32.))
-            .pb(px(48.))
+            .pb(px(36.))
             .flex()
             .flex_col()
             .gap(px(16.))
@@ -2206,10 +2250,29 @@ impl Music {
             })
             .child(
                 div()
-                    .whitespace_normal()
+                    .id("related-about")
                     .text_size(px(14.))
                     .line_height(px(19.6))
-                    .child(about.description.clone()),
+                    .child(description)
+                    .when(expandable, |description| {
+                        description
+                            .role(Role::Button)
+                            .aria_label("Description")
+                            .aria_expanded(open)
+                            .keyboard_control(self.theme)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
+                                if let ClickEvent::Mouse(mouse) = click
+                                    && (!click.standard_click()
+                                        || on_link(mouse.down.position)
+                                        || on_link(mouse.up.position))
+                                {
+                                    return;
+                                }
+                                view.player_page.related_about_open = !open;
+                                view.content_view.update(cx, |_, cx| cx.notify());
+                            }))
+                    }),
             )
             .when_some(about.footer.clone(), |section, footer| {
                 section.child(
@@ -2232,12 +2295,42 @@ impl Music {
     }
 }
 
-/// A Related song row's width beside its text: padding, artwork, gap, and the 24 px the
-/// web keeps clear after the text for its hover buttons.
-const RELATED_ROW_CHROME: f32 = 8. + 48. + 16. + 24.;
-
-/// Player-page card artwork edge, as on music.youtube.com.
-const RELATED_CARD: f32 = 160.;
+/// The start of a biography that wraps to more than four lines at `width`, cut to end the
+/// fourth with an ellipsis, and how many bytes of the biography it keeps.
+fn clamp_biography(text: &str, width: f32, window: &Window) -> Option<(SharedString, usize)> {
+    const LINES: usize = 4;
+    let shape = |text: SharedString, width| {
+        let run = window.text_style().to_run(text.len());
+        window
+            .text_system()
+            .shape_text(text, px(14.), &[run], width, None)
+            .unwrap_or_default()
+    };
+    let mut rows = Vec::new();
+    let mut line_start = 0;
+    for line in shape(SharedString::from(text.to_owned()), Some(px(width))) {
+        rows.push(line_start);
+        rows.extend(line.wrap_boundaries.iter().map(|wrap| {
+            line_start + line.unwrapped_layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index
+        }));
+        line_start += line.len() + 1;
+    }
+    let start = *rows.get(LINES - 1)?;
+    let last = text.get(start..*rows.get(LINES)?)?.trim_end();
+    let kept = last
+        .char_indices()
+        .map(|(index, ch)| index + ch.len_utf8())
+        .rev()
+        .find(|end| {
+            let row = format!("{}…", last.get(..*end).unwrap_or_default());
+            shape(row.into(), None)
+                .iter()
+                .all(|line| line.width() <= px(width))
+        })
+        .unwrap_or(0);
+    let end = start + kept;
+    Some((format!("{}…", text.get(..end)?).into(), end))
+}
 
 /// The web grows the Related tab's shelf titles to 24px from 1150px, well before
 /// its 16px item text at 1364px.
@@ -2245,29 +2338,25 @@ fn related_heading_size(width: f32) -> f32 {
     if width >= 1150. { 24. } else { 20. }
 }
 
-/// Column width and gap for a Related carousel. Song lists follow the web's responsive
-/// list item width, capped at 200 px below its large breakpoint, plus 8 px row padding.
+/// Column width and gap for a Related carousel. From 936px songs follow the web's
+/// responsive list item width, capped at 200 px below its large breakpoint, plus 8 px row
+/// padding. Below it whole cards fill the panel, a little past its edge from 616px.
 fn related_columns(songs: bool, width: f32, side: f32) -> (f32, f32) {
     let large = width >= 1364.;
     let gap = if large { 24. } else { 16. };
+    let cards = |count: f32, room: f32| (room - (count - 1.) * gap) / count;
     let column = match (songs, width) {
-        (false, _) => RELATED_CARD,
-        (true, ..936.) => side.min(436.),
+        (true, ..616.) => 320.,
+        (true, ..936.) => 428.,
         (true, ..1364.) => 216.,
         (true, _) => ((width - 452.).min(1478.) - 96.) / 3. + 16.,
+        (false, ..435.) => cards(2., side - 12.),
+        (false, ..616.) => cards(3., side - 12.),
+        (false, ..756.) => cards(4., side + 44.),
+        (false, ..936.) => cards(5., side + 44.),
+        (false, _) => 160.,
     };
     (column, gap)
-}
-
-/// The artist column's width when it shares `width` with the album column, as two
-/// CSS flex items sized `flex: 1 1 0; max-width: max-content` split it.
-fn artist_column(width: f32, artist: f32, album: f32) -> f32 {
-    let half = width / 2.;
-    if artist <= half || album > half {
-        artist.min(half)
-    } else {
-        width - album
-    }
 }
 
 fn same_session(a: Option<&Arc<Session>>, b: Option<&Arc<Session>>) -> bool {
@@ -2317,7 +2406,7 @@ fn paint_around(
 
 #[cfg(test)]
 mod tests {
-    use super::{Details, PlayerPage, artist_column};
+    use super::{Details, PlayerPage};
     use crate::{
         auth::Session,
         song_text::{self, Content, Lyrics},
@@ -2386,15 +2475,5 @@ mod tests {
         assert!(!follow.request_layout_retry());
         follow.layout_retry = false;
         assert!(follow.request_layout_retry());
-    }
-
-    #[test]
-    fn related_bylines_give_the_artist_and_album_their_own_room() {
-        // A short album leaves the artist the rest of the line, as "The We… • Starboy".
-        assert_eq!(artist_column(116., 70., 56.), 60.);
-        // A short artist keeps its width and the album gets the remainder.
-        assert_eq!(artist_column(116., 40., 90.), 40.);
-        // Two long names split the line evenly, as "The We… • Dawn …".
-        assert_eq!(artist_column(116., 70., 90.), 58.);
     }
 }
