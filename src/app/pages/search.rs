@@ -380,11 +380,20 @@ impl Music {
                     }),
                 ),
             )
-            .child(self.byline(item.explicit(), subtitle, layout.text_size(), cx));
+            .child(
+                self.byline(item.explicit(), subtitle, layout.text_size(), cx)
+                    .when(stacked && !phone, |line| line.relative().top(px(0.75))),
+            );
         // Cards with a page end in a chevron to it; songs, videos and radios
         // end in their menu.
         let chevron =
             matches!(&item, Item::Collection(collection) if collection.details.card.chevron);
+        // On phones the web centers only an album or playlist's arrow on the picture.
+        let end_drop = if chevron && !matches!(item.artwork_shape(), ArtworkShape::Circle) {
+            0.
+        } else {
+            4.
+        };
         // The menu's 40px button centers its dots where the web's 36px one does.
         let menu_inset = if chevron { 0. } else { 2. };
         let end = if chevron {
@@ -435,8 +444,8 @@ impl Music {
                         .flex()
                         .items_center()
                         .child(art)
-                        .child(text.ml(px(16.)).relative().top(px(1.)))
-                        .child(end.mt(px(4.)).mr(px(-8. - menu_inset))),
+                        .child(text.ml(px(16.)).relative().top(px(0.75)))
+                        .child(end.mt(px(end_drop)).mr(px(-8. - menu_inset))),
                 )
                 .child(actions)
         } else if compact && !stacked {
