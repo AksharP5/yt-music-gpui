@@ -314,7 +314,7 @@ fn header_search_field_starts_where_the_web_puts_it() {
     use super::header::search_left;
 
     // The field's left edge on music.youtube.com in Chrome, signed out, as measured on
-    // 2026-12-07: (window width, guide collapsed, search results, x).
+    // 2026-12-25: (window width, guide collapsed, search results, x).
     let measured = [
         (1000., false, false, 296.),
         (1150., false, false, 340.),
@@ -327,16 +327,14 @@ fn header_search_field_starts_where_the_web_puts_it() {
         (1180., false, true, 296.),
         (1250., false, true, 309.),
         (2200., false, true, 784.),
-        (936., true, true, 257.),
-        (1149., true, true, 363.5),
+        (936., true, true, 258.),
+        (1149., true, true, 364.5),
         (1150., true, true, 175.),
     ];
     for (width, compact, search, web) in measured {
-        // On search results the web's field has a 1px border outside its 480px.
-        let border = if search { 1. } else { 0. };
         assert_eq!(
             search_left(width, compact, search),
-            web + border,
+            web,
             "{width}px, guide collapsed: {compact}, search: {search}"
         );
     }
