@@ -125,7 +125,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
         .and_then(|sections| sections.iter().find_map(|section| {
             section.pointer("/musicDescriptionShelfRenderer/description")
         }));
-    episode.description = description.map(text).unwrap_or_default();
+    episode.description = description.map(preformatted_text).unwrap_or_default();
     if let Some(description) = description {
         episode.description_links = description_links(description);
         episode.chapters = episode_chapters(description, video_id);

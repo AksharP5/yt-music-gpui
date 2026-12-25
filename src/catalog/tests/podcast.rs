@@ -54,6 +54,24 @@ fn episode_notes_bind_the_same_episode_timestamp_to_its_text_range() -> Result<(
 }
 
 #[test]
+fn episode_notes_keep_timestamps_on_their_text_after_repeated_spaces() -> Result<()> {
+    let mut response: Value =
+        serde_json::from_str(include_str!("../../fixtures/podcasts/timestamp-notes.json"))?;
+    let runs = response
+        .pointer_mut("/contents/twoColumnBrowseResultsRenderer/secondaryContents/sectionListRenderer/contents/0/musicDescriptionShelfRenderer/description/runs")
+        .and_then(Value::as_array_mut)
+        .context("missing notes")?;
+    runs.insert(0, json!({"text": "Chapters     below\n"}));
+    let notes = episode_header(&response, "9c1NuAj_vxg")?
+        .details
+        .episode
+        .context("missing episode notes")?;
+    let (range, _) = &notes.description_timestamps[0];
+    assert_eq!(notes.description.get(range.clone()), Some("00:00"));
+    Ok(())
+}
+
+#[test]
 fn episodes_keep_public_metadata_and_known_show_association() {
     let row = episode_row();
     let mut page = parse_page(
