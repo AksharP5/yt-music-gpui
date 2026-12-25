@@ -1958,6 +1958,7 @@ mod tests {
         Shelf {
             rows_per_column: None,
             strapline: String::new(),
+            link: None,
             title: String::new(),
             thumbnail: None,
             layout: ShelfLayout::Cards,

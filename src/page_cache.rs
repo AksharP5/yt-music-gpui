@@ -476,6 +476,7 @@ struct CachedShelf(
     ShelfLayout,
     Option<usize>,
     Option<CachedShelfMore>,
+    #[serde(default)] Option<BrowseLink>,
 );
 
 impl CachedShelf {
@@ -488,12 +489,14 @@ impl CachedShelf {
             shelf.layout,
             shelf.rows_per_column.map(NonZeroUsize::get),
             shelf.more.as_ref().map(CachedShelfMore::from_more),
+            shelf.link.clone(),
         )
     }
 
     fn into_shelf(self) -> Shelf {
         Shelf {
             strapline: self.0,
+            link: self.7,
             title: self.1,
             thumbnail: self.2,
             items: self.3.into_iter().map(CachedItem::into_item).collect(),
@@ -1964,6 +1967,7 @@ mod tests {
             }],
             shelves: vec![Shelf {
                 strapline: "START RADIO FROM A SONG".into(),
+                link: Some(BrowseLink::new("UCartist", "Daft Punk")),
                 title: "Quick picks".into(),
                 thumbnail: Some(ShelfThumbnail {
                     url: "https://lh3.googleusercontent.com/avatar=w64-h64".into(),
@@ -2084,6 +2088,7 @@ mod tests {
         assert_eq!(loaded_home.chips[0].label, "Relax");
         assert_eq!(loaded_home.shelves.len(), 1);
         assert_eq!(loaded_home.shelves[0].title, "Quick picks");
+        assert_eq!(loaded_home.shelves[0].link, home.shelves[0].link);
         assert_eq!(loaded_home.shelves[0].rows_per_column, NonZeroUsize::new(4));
         let Item::Track(track) = &loaded_home.shelves[0].items[0] else {
             panic!("expected track");

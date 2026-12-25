@@ -2393,6 +2393,7 @@ fn listen_again_shelf_header_avatar_pins_and_sidebar_active_highlight() -> anyho
             shelves: vec![crate::catalog::Shelf {
                 rows_per_column: None,
                 strapline: String::new(),
+                link: None,
                 title: String::new(),
                 thumbnail: None,
                 items: vec![

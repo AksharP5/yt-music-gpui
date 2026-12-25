@@ -398,6 +398,7 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                 suggestions.related = Some(vec![Shelf {
                     rows_per_column: None,
                     strapline: String::new(),
+                    link: None,
                     title: "Related playlists".into(),
                     thumbnail: None,
                     layout: ShelfLayout::Cards,

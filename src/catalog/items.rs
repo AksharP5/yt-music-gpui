@@ -568,8 +568,12 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
                 || url.contains("googleusercontent.com/a/");
             Some(ShelfThumbnail { url, circle })
         });
+    let link = carousel
+        .pointer("/title/runs/0/navigationEndpoint/browseEndpoint")
+        .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, title.clone()));
     Some(Shelf {
         title,
+        link,
         thumbnail: header_thumbnail,
         items,
         layout,

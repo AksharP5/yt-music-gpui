@@ -956,6 +956,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             music.page.shelves.push(Shelf {
                 rows_per_column: None,
                 strapline: String::new(),
+                link: None,
                 title: title.into(),
                 thumbnail: None,
                 layout: ShelfLayout::Cards,
@@ -2197,6 +2198,7 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
         Shelf {
             rows_per_column: None,
             strapline: String::new(),
+            link: None,
             title: String::new(),
             thumbnail: None,
             items: [
@@ -6474,6 +6476,7 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
                     Shelf {
                         rows_per_column: None,
                         strapline: String::new(),
+                        link: None,
                         title: "Carousel".into(),
                         thumbnail: None,
                         layout: ShelfLayout::Cards,
@@ -6483,6 +6486,7 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
                     Shelf {
                         rows_per_column: None,
                         strapline: String::new(),
+                        link: None,
                         title: "Moods".into(),
                         thumbnail: None,
                         layout: ShelfLayout::Grid,

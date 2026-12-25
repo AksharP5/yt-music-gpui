@@ -1168,6 +1168,7 @@ pub(crate) mod tests {
         page.shelves = vec![Shelf {
             rows_per_column: None,
             strapline: String::new(),
+            link: None,
             layout: crate::catalog::ShelfLayout::Songs,
             more: None,
             title: String::new(),

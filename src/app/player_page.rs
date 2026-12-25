@@ -1694,6 +1694,7 @@ impl Music {
         let range = visible_cards(count, (-scroll.offset().x).into(), side, stride);
         let strapline = shelf.strapline.clone();
         let title = shelf.title.clone();
+        let link = shelf.link.clone();
         let thumbnail = shelf.thumbnail.clone();
         let heading_size = related_heading_size(width);
         let visible = shelf
@@ -1806,11 +1807,9 @@ impl Music {
                             .flex()
                             .items_center()
                             .gap(px(if small_arrows { 8. } else { 16. }))
-                            .children(
-                                thumbnail.map(|thumbnail| {
-                                    self.shelf_avatar(&thumbnail, index, avatar_size)
-                                }),
-                            )
+                            .children(thumbnail.map(|thumbnail| {
+                                self.shelf_avatar(&thumbnail, index, link.clone(), avatar_size, cx)
+                            }))
                             .child(
                                 div()
                                     .flex_1()
@@ -1826,14 +1825,7 @@ impl Music {
                                                 .child(strapline),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .text_size(px(heading_size))
-                                            .line_height(px(heading_size * 1.2))
-                                            .font_weight(FontWeight::BOLD)
-                                            .line_clamp(2)
-                                            .child(left_to_right(title)),
-                                    ),
+                                    .child(self.shelf_title(index, title, link, heading_size, cx)),
                             ),
                     )
                     .children(arrows),
