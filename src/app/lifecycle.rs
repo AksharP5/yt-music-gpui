@@ -5,6 +5,7 @@
 //! macOS menu bar icon and the Linux tray icon show from launch until the app quits.
 
 use super::*;
+use crate::player::release_freed_memory;
 use crate::shutdown;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
@@ -531,6 +532,15 @@ impl Music {
         }
         #[cfg(target_os = "macos")]
         self.show_icon(cx);
+        self.artwork.clear();
+        // By then the window's own memory is free too.
+        let closed = cx.background_executor().timer(Duration::from_secs(1));
+        cx.background_executor()
+            .spawn(async {
+                closed.await;
+                release_freed_memory();
+            })
+            .detach();
         self.update_background_lifetime(cx);
     }
 
