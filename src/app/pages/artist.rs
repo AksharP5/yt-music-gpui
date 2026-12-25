@@ -399,7 +399,17 @@ impl Music {
         // Shuffle and Mix are 136px with 8px after each, and the narrow
         // Subscribe spans both.
         let described = !narrow && !self.page.description.is_empty();
-        let gap = px(if described { 26. } else { 16. });
+        let open = biography.read(cx).open;
+        let toggle = biography.read(cx).toggle.clone();
+        let (preview, preview_links) =
+            collapse_spaces(&self.page.description, header.description_links.clone());
+        let preview_width = px(layout.column.min(640.) + hanging_space(14.));
+        let expandable = described && (open || about_rows(&preview, preview_width, window) > 2);
+        let gap = px(match (described, expandable) {
+            (_, true) => 26.,
+            (true, false) => 18.,
+            (false, false) => 16.,
+        });
         let actions = match subscription {
             Some(subscribe) if narrow => div()
                 .mt(gap)
@@ -410,8 +420,6 @@ impl Music {
             Some(subscribe) => div().mt(gap).child(actions.child(subscribe).child(menu)),
             None => div().mt(gap).child(actions.child(menu)),
         };
-        let open = biography.read(cx).open;
-        let toggle = biography.read(cx).toggle.clone();
         let mut scroll = None;
         // The photo behind this heading is sized from the height the list
         // measured for it last frame. When a resize or a loaded description
@@ -436,16 +444,13 @@ impl Music {
             // The web shows and opens links in the clamped two lines too.
             #[cfg(all(test, unix))]
             crate::app::native_tests::render::observe_biography(Some(&toggle), &[], None, cx);
-            let (preview, links) =
-                collapse_spaces(&self.page.description, header.description_links);
-            if links.is_empty() {
+            if preview_links.is_empty() {
                 ClampedText::hanging(&preview, 2).into_any_element()
             } else {
                 let style = sized_style(14., window);
                 let space = px(hanging_space(14.));
-                let width = px(layout.column.min(640.)) + space;
-                let preview = clamp_lines(preview, &style, width, space, 2, window);
-                let links = preview.links(links);
+                let preview = clamp_lines(preview, &style, preview_width, space, 2, window);
+                let links = preview.links(preview_links);
                 let text = StyledText::new(preview.text).with_highlights(links.iter().map(
                     |(range, _)| {
                         (
@@ -683,7 +688,9 @@ impl Music {
                             None => text.line_clamp(lines).text_ellipsis().child(description),
                         }),
                 )
-                .child(
+            })
+            .when(expandable, |d| {
+                d.child(
                     div()
                         .id("artist-description-more")
                         .role(Role::Button)
