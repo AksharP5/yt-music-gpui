@@ -327,6 +327,12 @@ fn double_click_interval() -> Duration {
             return interval;
         }
     }
+    // SAFETY: the call takes no arguments and only reads the user's setting.
+    #[cfg(windows)]
+    let milliseconds =
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
     // GPUI's Linux backends recognize double-clicks within 400 ms.
-    Duration::from_millis(400)
+    #[cfg(not(windows))]
+    let milliseconds = 400_u32;
+    Duration::from_millis(milliseconds.into())
 }
