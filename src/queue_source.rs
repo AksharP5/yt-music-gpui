@@ -482,6 +482,8 @@ struct Source {
     seen: HashSet<String>,
     state: State,
     retried: bool,
+    /// Loading started over from the first page, so songs already in the queue come again.
+    reacquired: bool,
 }
 
 impl Source {
@@ -652,6 +654,7 @@ impl Worker {
         self.source = Some(Source {
             id,
             seen: HashSet::from([continuation.token().to_owned()]),
+            reacquired: matches!(continuation, SourceContinuation::Restore(_)),
             continuation,
             session,
             state: State::Ready,
@@ -737,7 +740,8 @@ impl Worker {
         }
         let unordered = queue.source.as_ref().is_some_and(SavedSource::is_unordered);
         if let Some(saved) = &mut queue.source {
-            if unordered {
+            // Until a source starts over, a repeated song is one the playlist lists twice.
+            if saved.target.is_generated() || source.reacquired && unordered {
                 let mut seen: HashSet<_> = saved
                     .loaded
                     .iter()
@@ -2551,6 +2555,41 @@ pub(crate) mod tests {
             assert_eq!(&queue.tracks[..before.len()], before.as_slice());
             assert_eq!(&ids(&queue)[before.len()..], ["fresh000001", "fresh000002"]);
         }
+    }
+
+    #[test]
+    fn shuffled_playlist_keeps_songs_it_lists_twice() {
+        let mut initial = watch(&["track000001", "track000002"], Some("page-2"), None);
+        initial.source_target = Some(
+            WatchTarget::try_from(json!({
+                "playlistId": "PLshuffled", "params": "wAEB8gECKAE%3D"
+            }))
+            .unwrap(),
+        );
+        let mut queue = Queue::default();
+        queue.replace(initial.queue.clone(), 0);
+        let (mut worker, events) = Worker::spawn(|request| {
+            request.read(|_| {
+                Ok(watch_page(
+                    &["track000001", "track000003", "track000003"],
+                    None,
+                    None,
+                ))
+            })
+        });
+        worker.attach_watch(&mut queue, &initial, None);
+        worker.load(None, false).unwrap();
+        assert!(worker.deliver(&events, &mut queue, None).unwrap());
+        assert_eq!(
+            ids(&queue),
+            [
+                "track000001",
+                "track000002",
+                "track000001",
+                "track000003",
+                "track000003"
+            ]
+        );
     }
 
     #[test]
