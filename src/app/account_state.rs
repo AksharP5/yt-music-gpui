@@ -171,12 +171,19 @@ impl Music {
                     .current()
                     .is_some_and(|track| track.id == resume.video_id) =>
             {
-                if same_account && let Some(index) = self.library.queue.index {
+                // A mix belongs to its song, so another account starts the same one.
+                let same_queue = same_account
+                    || self
+                        .library
+                        .queue
+                        .current()
+                        .is_some_and(|track| resume.watch == track.mix().details.watch);
+                if same_queue && let Some(index) = self.library.queue.index {
                     self.library.queue.tracks_mut()[index].details.watch = resume.watch;
                 }
                 if let Some(mut intent) = resume.advance {
                     intent.playback = intent.playback.with_pause(resume.paused);
-                    if same_account && resume.mode == WatchMode::Issued {
+                    if same_queue && resume.mode == WatchMode::Issued {
                         self.pending_advance = Some(PendingAdvance::Queue {
                             intent,
                             failed: false,
@@ -202,7 +209,7 @@ impl Music {
                     self.play_current_at(
                         resume.position,
                         resume.paused,
-                        if same_account {
+                        if same_queue {
                             resume.mode
                         } else {
                             WatchMode::Details

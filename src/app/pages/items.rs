@@ -1558,21 +1558,24 @@ impl Music {
             .when(artist, |card| card.items_center())
             .child(art.when(!artist, |art| {
                 art.child(
-                    self.menu_button(("card-menu", id), cx, open_menu.clone())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .when_some(controls.as_ref(), |button, (_, menu)| {
-                            button.track_focus(menu)
-                        })
+                    div()
                         .absolute()
                         .right(px(4.))
                         .top(px(8.))
-                        .size(px(36.))
-                        .opacity(0.)
-                        .group_hover("music-card", |style| style.opacity(1.))
-                        .when(keyboard_focus && !play_focused, |menu| menu.opacity(1.))
-                        .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
-                            style.opacity(1.)
-                        }),
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            self.menu_button(("card-menu", id), cx, open_menu.clone())
+                                .when_some(controls.as_ref(), |button, (_, menu)| {
+                                    button.track_focus(menu)
+                                })
+                                .size(px(36.))
+                                .opacity(0.)
+                                .group_hover("music-card", |style| style.opacity(1.))
+                                .when(keyboard_focus && !play_focused, |menu| menu.opacity(1.))
+                                .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
+                                    style.opacity(1.)
+                                }),
+                        ),
                 )
             }))
             .child(heading)

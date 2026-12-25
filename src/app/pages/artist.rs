@@ -375,7 +375,8 @@ impl Music {
                         .child(label)
                         .child(PressFeedback::OnLight)
                         .queue_press(query.clone(), cx)
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            window.focus(&view.focus, cx);
                             view.start_queue(query.clone(), cx);
                         })),
                 );

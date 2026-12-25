@@ -1467,6 +1467,7 @@ struct QueuePresses {
 struct PressedQueue {
     query: PlaybackQuery,
     account_revision: u64,
+    session: Option<Arc<Session>>,
     at: Instant,
     fetched: thread::JoinHandle<PlaybackResult>,
 }
@@ -1474,6 +1475,7 @@ struct PressedQueue {
 impl PressedQueue {
     fn answers(&self, job: &PlaybackJob) -> bool {
         self.account_revision == job.account_revision
+            && self.session.as_ref().map(Arc::as_ptr) == job.session.as_ref().map(Arc::as_ptr)
             && self.at.elapsed() < QUEUE_PRESS_LIFETIME
             && self.query.starts_same_queue(&job.query)
     }
@@ -1483,6 +1485,7 @@ impl QueuePresses {
     fn press(self: &Arc<Self>, job: PlaybackJob) {
         let query = job.query.clone();
         let account_revision = job.account_revision;
+        let session = job.session.clone();
         let presses = self.clone();
         let fetched = thread::Builder::new()
             .name("queue-press".into())
@@ -1491,6 +1494,7 @@ impl QueuePresses {
         *self.latest() = fetched.ok().map(|fetched| PressedQueue {
             query,
             account_revision,
+            session,
             at: Instant::now(),
             fetched,
         });
@@ -2369,5 +2373,57 @@ mod queue_prefetch {
         assert!(queue.advance_with_autoplay(Repeat::Off, true, false, &mut VecDeque::new(), skip,));
         assert_eq!(queue.current().unwrap().id, "00000000005");
         assert!(!queue.incomplete);
+    }
+}
+
+#[cfg(test)]
+mod queue_presses {
+    use super::{PlaybackJob, PlaybackQuery, QueuePresses};
+    use crate::{auth::Session, catalog::PlaylistTarget};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    fn session() -> Arc<Session> {
+        serde_json::from_value(serde_json::json!({
+            "cookie": "SAPISID=synthetic",
+            "playback_cookie": "# Netscape HTTP Cookie File\n",
+            "authuser": "0",
+            "data_sync_id": "synthetic-user||",
+            "client_version": "test"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_click_reuses_its_press_only_under_the_same_session() {
+        let playlist = PlaylistTarget::from_navigation(&serde_json::json!({
+            "watchPlaylistEndpoint": {"playlistId": "PLsynthetic"}
+        }))
+        .unwrap();
+        let playlist = Arc::new(playlist);
+        let job = |session: &Arc<Session>| PlaybackJob {
+            id: 1,
+            account_revision: 0,
+            query: PlaybackQuery::Playlist(playlist.clone()),
+            session: Some(session.clone()),
+        };
+        let (fetched, fetches) = mpsc::channel();
+        let presses = Arc::new(QueuePresses {
+            fetch: Box::new(move |job| {
+                fetched.send(job.session.clone().unwrap()).unwrap();
+                job.watch_result(Err(anyhow::anyhow!("synthetic")))
+            }),
+            latest: Mutex::default(),
+        });
+        let (expired, renewed) = (session(), session());
+
+        presses.press(job(&expired));
+        presses.fetch(job(&expired));
+        assert_eq!(fetches.try_iter().count(), 1);
+
+        presses.press(job(&expired));
+        fetches.recv().unwrap();
+        presses.fetch(job(&renewed));
+        let refetched: Vec<_> = fetches.try_iter().collect();
+        assert!(matches!(refetched.as_slice(), [session] if Arc::ptr_eq(session, &renewed)));
     }
 }
