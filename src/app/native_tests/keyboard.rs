@@ -2803,7 +2803,15 @@ fn tab_reaches_each_link_in_the_description_dialog() -> anyhow::Result<()> {
                 })
                 .collect();
             let handles: Vec<_> = links.iter().map(|(_, _, focus)| focus.clone()).collect();
-            music.open_overlay(Overlay::Description { text, links }, window, cx);
+            music.open_overlay(
+                Overlay::Description {
+                    title: None,
+                    text,
+                    links,
+                },
+                window,
+                cx,
+            );
             handles
         });
         ui.frame().await;

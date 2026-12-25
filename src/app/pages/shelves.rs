@@ -1268,6 +1268,9 @@ impl Music {
             .flex()
             .min_w_0()
             .text_size(px(14.))
+            // Its 19.6px lines round up to 20.
+            .mt(px(-1.))
+            .mb(px(1.))
             .line_height(px(19.6))
             .text_color(self.theme.muted)
             .child(
@@ -1338,6 +1341,7 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .line_clamp(2)
             .text_ellipsis()
+            .hanging_space(page.text_size())
             .child(left_to_right(track.title.clone()));
         let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
             title
@@ -1356,13 +1360,12 @@ impl Music {
             title.into_any_element()
         };
         // A channel's own episodes leave their show out, as the web does.
-        let show =
-            episode
-                .filter(|episode| episode.show_id.is_some())
-                .map(|episode| match &episode.show_link {
-                    Some(link) => crate::catalog::CreditRun::Link(link.clone()),
-                    None => crate::catalog::CreditRun::Plain(track.artist.clone()),
-                });
+        let show: Option<crate::catalog::CreditRun> = episode
+            .filter(|episode| episode.show_id.is_some())
+            .map(|episode| match &episode.show_link {
+                Some(link) => crate::catalog::CreditRun::Link(link.clone()),
+                None => crate::catalog::CreditRun::Plain(track.artist.clone()),
+            });
         div()
             .id(("episode-row", id))
             .relative()
@@ -1389,6 +1392,8 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
+                    // The web keeps its title's 2px margin when no show follows.
+                    .when(show.is_none(), |text| text.pb(px(2.)))
                     .text_size(px(page.text_size()))
                     .line_height(relative(1.2))
                     .child(stats)

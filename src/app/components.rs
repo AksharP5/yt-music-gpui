@@ -1413,6 +1413,21 @@ pub(in crate::app) fn text_width(text: &str, font: Font, size: Pixels, window: &
         .width
 }
 
+/// Room for the space after a line's last word. GPUI takes that word to the next line when only
+/// the space doesn't fit, while a browser lets the space hang past the edge.
+pub(in crate::app) trait HangingSpace: Styled + Sized {
+    fn hanging_space(self, text_size: f32) -> Self {
+        self.mr(px(-hanging_space(text_size)))
+    }
+}
+
+impl<E: Styled> HangingSpace for E {}
+
+pub(in crate::app) fn hanging_space(text_size: f32) -> f32 {
+    const ROBOTO_SPACE: f32 = 507. / 2048.;
+    text_size * ROBOTO_SPACE
+}
+
 /// Places a line of text boxes. GPUI rounds each box up to whole pixels, which would push the
 /// last ones several pixels right of the web's, so each starts at the pixel nearest its place.
 #[derive(Default)]

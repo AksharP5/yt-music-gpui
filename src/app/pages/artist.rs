@@ -659,7 +659,8 @@ impl Music {
                 d.child(
                     div()
                         .mt(px(16.))
-                        .max_w(px(640.))
+                        .max_w(px(640. + hanging_space(14.)))
+                        .hanging_space(14.)
                         .max_h(px(BIOGRAPHY_LINE_CAP * lines as f32))
                         .overflow_hidden()
                         .text_size(px(14.))

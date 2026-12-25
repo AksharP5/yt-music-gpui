@@ -489,6 +489,7 @@ fn dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet() -
             (
                 "Description",
                 Overlay::Description {
+                    title: None,
                     text: long.clone(),
                     links: Vec::new(),
                 },
