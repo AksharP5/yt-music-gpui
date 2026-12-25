@@ -267,6 +267,7 @@ struct CachedPageData(
     Option<CachedLibraryFilters>,
     #[serde(default)] CachedChoices,
     #[serde(default)] Option<(CachedChoices, Option<String>)>,
+    #[serde(default)] bool,
 );
 
 impl CachedPageData {
@@ -297,6 +298,7 @@ impl CachedPageData {
                     podcast.empty.clone(),
                 )
             }),
+            first_page_shelves.is_some() || page.continuation.is_some() || page.saved_without_rest,
         )
     }
 
@@ -308,6 +310,7 @@ impl CachedPageData {
             shelves: self.3.into_iter().map(CachedShelf::into_shelf).collect(),
             about: self.4,
             continuation: None,
+            saved_without_rest: self.14,
             retained_previous_tail: false,
             custom_reload: false,
             playlist_edits: Default::default(),
@@ -2076,7 +2079,7 @@ mod tests {
             scope.clone(),
             CacheKey::Library(Section::Liked),
             &liked,
-            None,
+            Some(liked.shelves.len()),
         );
         cache.save_sidebar(scope.clone(), &playlists, true);
         cache.flush();
@@ -2130,6 +2133,8 @@ mod tests {
             .unwrap();
         assert_eq!(loaded_liked.title, "Liked Music");
         assert_eq!(loaded_liked.header.as_ref().unwrap().stats, "123 songs");
+        assert!(loaded_liked.saved_without_rest, "More songs were loaded");
+        assert!(!loaded_home.saved_without_rest);
 
         let loaded_sidebar = reloaded.load_sidebar(&scope).unwrap();
         assert!(loaded_sidebar.has_saved_episodes);
