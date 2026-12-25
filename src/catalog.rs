@@ -24,7 +24,8 @@ pub(crate) use credits::{CreditRun, Credits};
 pub(crate) use home::parse_home;
 pub(crate) use items::{explicit, live, parse_item, track_details, wide_thumbnail};
 pub(crate) use json::{
-    duration, entries, external_url, thumbnail, valid_service_params, valid_video_id,
+    duration, entries, external_url, preformatted_text, thumbnail, valid_service_params,
+    valid_video_id,
 };
 pub use json::{find, text};
 pub use links::PastedLink;

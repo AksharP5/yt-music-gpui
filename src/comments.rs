@@ -3,7 +3,9 @@
 
 use crate::{
     auth::Session,
-    catalog::{Catalog, Continuation, entries, external_url, find, text, thumbnail},
+    catalog::{
+        Catalog, Continuation, entries, external_url, find, preformatted_text, text, thumbnail,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -343,7 +345,7 @@ fn parse_comment(value: &Value, entities: &HashMap<&str, &Value>) -> Result<Comm
             author: text(&old["authorText"]),
             avatar: thumbnail(&old["authorThumbnail"]),
             published: text(&old["publishedTimeText"]),
-            text: text(&old["contentText"]),
+            text: preformatted_text(&old["contentText"]),
             image: None,
             links: run_links(&old["contentText"]),
             likes: text(&old["voteCount"]),

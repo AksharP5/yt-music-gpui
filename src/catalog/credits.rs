@@ -1,6 +1,6 @@
 use super::{
     BrowseLink, Track, TrackDetails, entries,
-    json::{valid_artist_id, valid_show_id},
+    json::{single_spaced, valid_artist_id, valid_show_id},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -55,7 +55,7 @@ pub(crate) struct Credits {
 pub(super) fn run_link(run: &Value) -> Option<BrowseLink> {
     let link = BrowseLink::from_endpoint(
         run.pointer("/navigationEndpoint/browseEndpoint")?,
-        run["text"].as_str()?.into(),
+        single_spaced(run["text"].as_str()?),
     )?;
     (valid_artist_id(&link.id) || valid_show_id(&link.id) || link.id.starts_with("MPRE"))
         .then_some(link)
@@ -64,7 +64,7 @@ pub(super) fn run_link(run: &Value) -> Option<BrowseLink> {
 pub(super) fn column_runs(column: &Value) -> Vec<CreditRun> {
     if let Some(label) = column["simpleText"].as_str() {
         return (!label.is_empty())
-            .then(|| CreditRun::Plain(label.into()))
+            .then(|| CreditRun::Plain(single_spaced(label)))
             .into_iter()
             .collect();
     }
@@ -74,7 +74,7 @@ pub(super) fn column_runs(column: &Value) -> Vec<CreditRun> {
             Some(
                 run_link(run)
                     .map(CreditRun::Link)
-                    .unwrap_or_else(|| CreditRun::Plain(label.into())),
+                    .unwrap_or_else(|| CreditRun::Plain(single_spaced(label))),
             )
         })
         .collect()
@@ -111,11 +111,11 @@ impl Credits {
                 }
             };
             if let Some(text) = column["simpleText"].as_str() {
-                append(text, None);
+                append(&single_spaced(text), None);
             } else {
                 for run in entries(&column["runs"]) {
                     if let Some(text) = run["text"].as_str() {
-                        append(text, run_link(run));
+                        append(&single_spaced(text), run_link(run));
                     }
                 }
             }

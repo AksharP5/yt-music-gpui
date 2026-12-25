@@ -1,7 +1,7 @@
 use super::{
     credits::Credits,
     items::{collection_details, owned_continuation, parse_shelves, wide_thumbnail},
-    json::{description_links, entries, find, find_each, text, thumbnail},
+    json::{description_links, entries, find, find_each, preformatted_text, text, thumbnail},
     playlist::{playlist_header_playback, playlist_sort},
     podcast::podcast_controls,
     types::{
@@ -89,7 +89,7 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 .pointer("/musicDescriptionShelfRenderer/description")
                 .or(Some(description))
         });
-    let description = description_value.map(text).unwrap_or_default();
+    let description = description_value.map(preformatted_text).unwrap_or_default();
     let playlist_shelf = playlist_shelf.or(playlist_continuation);
     let continuation = match playlist_shelf
         .or_else(|| data.pointer("/continuationContents/sectionListContinuation"))
@@ -116,7 +116,7 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
     let about = entries(&data["contents"]["sectionListRenderer"]["contents"])
         .find_map(|section| section.get("musicDescriptionShelfRenderer"))
         .and_then(|shelf| {
-            let description = text(&shelf["description"]);
+            let description = preformatted_text(&shelf["description"]);
             if description.trim().is_empty() {
                 return None;
             }
