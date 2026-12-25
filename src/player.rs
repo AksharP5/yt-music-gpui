@@ -22,6 +22,7 @@ mod equalizer;
 mod mpv;
 #[cfg(windows)]
 pub(crate) use mpv::check_libmpv;
+pub(crate) use mpv::release_freed_memory;
 pub(crate) const NO_AUDIO_OUTPUT: &str =
     "No audio output is available. Check your sound settings, then press Play.";
 mod native;

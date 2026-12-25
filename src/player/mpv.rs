@@ -752,7 +752,7 @@ pub(super) struct PlaybackState {
 /// renderer buffers that leaving video frees would stay in the process.
 /// Trimming waits for the next file load (or macOS video detach off the UI
 /// thread) so it never slows a UI switch frame.
-pub(super) fn release_freed_memory() {
+pub(crate) fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);

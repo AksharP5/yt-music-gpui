@@ -436,6 +436,14 @@ impl Artwork {
         }
     }
 
+    /// Drops the decoded images. The downloads stay on disk, so they show again quickly.
+    pub fn clear(&mut self) {
+        self.cancel_pending();
+        self.cache.clear();
+        self.cache_entries = 0;
+        self.cache_bytes = 0;
+    }
+
     pub fn insert(&mut self, loaded: LoadedArtwork) -> Vec<Arc<RenderImage>> {
         let mut evicted = Vec::new();
         self.pending.remove(&loaded.request);
