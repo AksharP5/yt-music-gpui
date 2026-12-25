@@ -570,6 +570,8 @@ impl Music {
             video_click: None,
             active_id: None,
             interruption_retry: None,
+            outage: None,
+            stall_check: None,
             audio_output_reopen: None,
             audio_devices: Vec::new(),
             active_audio_device,

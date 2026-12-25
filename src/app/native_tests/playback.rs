@@ -1244,7 +1244,7 @@ fn losing_the_audio_output_reopens_once_then_names_the_output() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn a_failed_lookup_after_losing_the_audio_output_still_names_the_output() -> Result<()> {
-    use crate::player::{CONNECTION_FAILED, NO_AUDIO_OUTPUT, PlayerEvent, record_play_requests};
+    use crate::player::{NO_AUDIO_OUTPUT, PlayerEvent, record_play_requests};
     const STREAM_UNAVAILABLE: &str =
         "YouTube could not provide this stream. Try another track or update yt-dlp.";
 
@@ -1268,11 +1268,10 @@ fn a_failed_lookup_after_losing_the_audio_output_still_names_the_output() -> Res
                         cx,
                     );
                 };
-            // The reopen's lookup fails, it can't reach YouTube, or mpv rejects the
-            // stream it found with the same words as a failed lookup.
+            // The reopen's lookup fails, or mpv rejects the stream it found with the same
+            // words as a failed lookup.
             for (message, lookup_failed, shown) in [
                 (STREAM_UNAVAILABLE, true, NO_AUDIO_OUTPUT),
-                (CONNECTION_FAILED, false, CONNECTION_FAILED),
                 (STREAM_UNAVAILABLE, false, STREAM_UNAVAILABLE),
             ] {
                 view.toggle_play(cx);
@@ -1309,6 +1308,115 @@ fn a_failed_lookup_after_losing_the_audio_output_still_names_the_output() -> Res
                 fail(view, cx, STREAM_UNAVAILABLE, true);
             }
             assert_eq!(view.error.as_deref(), Some(STREAM_UNAVAILABLE));
+        });
+    })
+}
+
+/// mpv alone takes up to a minute to notice that the connection is back, and gives up on a
+/// longer outage, so the app reopens the song where it stopped.
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
+    use crate::app::{Playback, window::Network};
+    use crate::player::{CONNECTION_FAILED, PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            let play_to = |view: &mut Music, cx: &mut gpui::Context<Music>, seconds| {
+                let track_id = view.active_id.unwrap();
+                for event in [
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                    },
+                    PlayerEvent::Position { track_id, seconds },
+                    PlayerEvent::Buffering {
+                        track_id,
+                        buffering: true,
+                    },
+                ] {
+                    view.player_event(event, cx);
+                }
+                track_id
+            };
+            let fail = |view: &mut Music, cx: &mut gpui::Context<Music>| {
+                view.player_event(
+                    PlayerEvent::Error {
+                        track_id: view.active_id,
+                        message: CONNECTION_FAILED.into(),
+                        lookup_failed: false,
+                    },
+                    cx,
+                );
+            };
+            view.toggle_play(cx);
+            requests();
+
+            let track_id = play_to(view, cx, 40.);
+            view.stalled(track_id, false, cx);
+            assert!(matches!(view.network, Network::Offline(_)));
+            assert_eq!(requests(), [], "Nothing to reopen while offline");
+            view.back_online(cx);
+            assert_eq!(requests(), [(40., false)]);
+
+            // mpv gave up on the stream during the outage.
+            let track_id = play_to(view, cx, 80.);
+            view.stalled(track_id, false, cx);
+            view.player_event(
+                PlayerEvent::StreamInterrupted {
+                    track_id,
+                    seconds: 81.,
+                    no_audio_output: false,
+                },
+                cx,
+            );
+            assert_eq!(requests(), []);
+            view.back_online(cx);
+            assert_eq!(requests(), [(81., false)]);
+
+            // The connection dropped again before the song could reopen.
+            fail(view, cx);
+            assert_eq!(requests(), [(81., false)], "A failed lookup runs once more");
+            fail(view, cx);
+            assert_eq!(view.playback, Playback::Stopped);
+            assert_eq!(view.error.as_deref(), Some(CONNECTION_FAILED));
+
+            // A song started offline waits too, and pausing it meanwhile holds.
+            view.toggle_play(cx);
+            fail(view, cx);
+            requests();
+            fail(view, cx);
+            assert_eq!(view.error, None, "The banner already says so");
+            view.toggle_play(cx);
+            view.back_online(cx);
+            assert_eq!(requests(), [(81., true)]);
+
+            // The connection works, but this stream's own is dead. It reopens once per spot.
+            view.toggle_play(cx);
+            let track_id = play_to(view, cx, 120.);
+            view.stalled(track_id, true, cx);
+            assert_eq!(requests(), [(120., false)]);
+            let track_id = play_to(view, cx, 121.);
+            view.stalled(track_id, true, cx);
+            assert_eq!(requests(), []);
+
+            // Music never starts unexpectedly long after an outage began.
+            view.stalled(track_id, false, cx);
+            view.network = Network::Offline(
+                std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(3600))
+                    .unwrap(),
+            );
+            view.back_online(cx);
+            assert_eq!(requests(), [(121., true)]);
         });
     })
 }

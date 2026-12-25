@@ -97,12 +97,26 @@ pub(crate) fn shared_client() -> Result<&'static Client> {
     CLIENT.as_ref().map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-/// Whether YouTube Music answers at all. Its empty 204 page checks the connection
-/// without loading anything.
+/// YouTube Music's empty 204 page, which checks the connection without loading anything.
+fn answers(client: &Client) -> bool {
+    client.get(format!("{ORIGIN}/generate_204")).send().is_ok()
+}
+
+/// Opens the shared connection again if it closed, so the next read doesn't wait for it.
+pub(crate) fn warm_up() {
+    if let Ok(client) = CLIENT.as_ref() {
+        answers(client);
+    }
+}
+
+/// Whether YouTube Music can be reached now. Each check opens its own connection, as the
+/// shared one can be silently dead.
 pub(crate) fn reachable() -> bool {
-    CLIENT
-        .as_ref()
-        .is_ok_and(|client| client.get(format!("{ORIGIN}/generate_204")).send().is_ok())
+    Client::builder()
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(4))
+        .build()
+        .is_ok_and(|client| answers(&client))
 }
 
 #[derive(Clone)]

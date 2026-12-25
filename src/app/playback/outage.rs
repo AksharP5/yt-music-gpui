@@ -1,0 +1,118 @@
+//! Carries the current song through a lost connection.
+//!
+//! mpv waits twice as long after each failed reconnect, up to a minute, then gives up on the
+//! stream. The app checks the connection itself, so the song goes on within seconds of its
+//! return.
+
+use super::*;
+
+/// How long a song buffers without receiving anything before the connection is checked.
+const STALL: Duration = Duration::from_secs(3);
+/// After a longer outage the song comes back paused, so music never starts unexpectedly.
+const RESUME_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Outage {
+    /// This playback goes on once YouTube can be reached.
+    Waiting(u64),
+    /// This playback started again after an outage. Another failed connection ends it.
+    Resumed(u64),
+}
+
+impl Music {
+    /// Checks the connection while a song loads or buffers without receiving anything.
+    pub(super) fn watch_for_stall(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.waiting_stream();
+        if waiting == self.stall_check.as_ref().map(|(id, _)| *id) {
+            return;
+        }
+        self.stall_check = waiting.map(|track_id| {
+            let mut buffered = self.buffered;
+            let check = cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(STALL).await;
+                    let Ok(latest) = view.read_with(cx, |view, _| view.buffered) else {
+                        return;
+                    };
+                    if latest != buffered {
+                        buffered = latest;
+                        continue;
+                    }
+                    let reachable = cx
+                        .background_executor()
+                        .spawn(async { cfg!(test) || crate::catalog::reachable() })
+                        .await;
+                    let _ = view.update(cx, |view, cx| view.stalled(track_id, reachable, cx));
+                }
+            });
+            (track_id, check)
+        });
+    }
+
+    /// The song that should play but waits for its stream.
+    fn waiting_stream(&self) -> Option<u64> {
+        self.active_id.filter(|_| {
+            matches!(
+                self.playback,
+                Playback::Loading { .. }
+                    | Playback::Loaded {
+                        paused: false,
+                        buffering: true,
+                    }
+            )
+        })
+    }
+
+    /// Nothing has arrived for the waiting song in a while.
+    pub(in crate::app) fn stalled(
+        &mut self,
+        track_id: u64,
+        reachable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.waiting_stream() != Some(track_id) || self.outage == Some(Outage::Waiting(track_id))
+        {
+            return;
+        }
+        if !reachable {
+            self.wait_for_connection(track_id, cx);
+        } else if matches!(self.playback, Playback::Loaded { .. })
+            && self.progressed_since_retry(self.position)
+        {
+            self.error = self.reload_stream().err().map(|error| error.to_string());
+            self.interruption_retry = self.active_id.map(|id| (id, self.position));
+            self.notify_playback(cx);
+        }
+    }
+
+    /// Whether the song played on since it was last reopened, so reopening it again is not
+    /// just failing at the same spot.
+    pub(super) fn progressed_since_retry(&self, seconds: f64) -> bool {
+        self.interruption_retry.is_none_or(|(id, at)| {
+            Some(id) != self.active_id || seconds >= at + RETRY_PROGRESS_SECONDS
+        })
+    }
+
+    pub(super) fn wait_for_connection(&mut self, track_id: u64, cx: &mut Context<Self>) {
+        self.outage = Some(Outage::Waiting(track_id));
+        self.connection_lost(cx);
+        self.notify_playback(cx);
+    }
+
+    /// YouTube can be reached again after `outage`.
+    pub(in crate::app) fn resume_after_outage(&mut self, outage: Duration, cx: &mut Context<Self>) {
+        let waiting =
+            matches!(self.outage, Some(Outage::Waiting(id)) if Some(id) == self.active_id);
+        if !waiting {
+            return;
+        }
+        if outage > RESUME_LIMIT {
+            self.playback = self.playback.with_pause(true);
+        }
+        match self.reload_stream() {
+            Ok(()) => self.outage = self.active_id.map(Outage::Resumed),
+            Err(error) => self.playback_failed(Some(error.to_string())),
+        }
+        self.notify_playback(cx);
+    }
+}

@@ -1117,9 +1117,14 @@ impl Music {
     /// the user asks for something, so while offline one cheap read checks again, waiting
     /// on a timer in between.
     pub(super) fn recheck_network(&self, cx: &mut Context<Self>) -> Task<()> {
+        // A request in progress is what makes the client notice, and close, a dead connection.
+        cx.background_executor()
+            .spawn(async { crate::catalog::warm_up() })
+            .detach();
         cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(Network::RECHECK).await;
             loop {
-                cx.background_executor().timer(Network::RECHECK).await;
+                let next = cx.background_executor().timer(Network::RECHECK);
                 let reachable = cx
                     .background_executor()
                     .spawn(async { crate::catalog::reachable() })
@@ -1128,6 +1133,7 @@ impl Music {
                     let _ = view.update(cx, |view, cx| view.back_online(cx));
                     return;
                 }
+                next.await;
             }
         })
     }
@@ -1138,7 +1144,7 @@ impl Music {
         if !matches!(self.network, Network::Offline(_)) {
             return;
         }
-        self.reconnected();
+        self.reconnected(cx);
         if self
             .sync
             .page_error
@@ -1150,9 +1156,22 @@ impl Music {
         cx.notify();
     }
 
+    /// Like the web, a banner along the bottom says when YouTube Music can't be reached.
+    pub(super) fn connection_lost(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.network, Network::Offline(_)) {
+            return;
+        }
+        self.network = Network::Offline(Instant::now());
+        self.network_recheck = Some(self.recheck_network(cx));
+        cx.notify();
+    }
+
     /// Messages that only said YouTube could not be reached are out of date once it can
-    /// be. Playback stays as it is, so nothing starts without the user asking.
-    pub(super) fn reconnected(&mut self) {
+    /// be. A song the outage interrupted goes on; a stopped player stays stopped.
+    pub(super) fn reconnected(&mut self, cx: &mut Context<Self>) {
+        if let Network::Offline(since) = self.network {
+            self.resume_after_outage(since.elapsed(), cx);
+        }
         self.network = Network::BackOnline(Instant::now());
         if self.error.as_deref().is_some_and(pages::only_offline) {
             self.error = None;
