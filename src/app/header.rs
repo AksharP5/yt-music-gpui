@@ -40,8 +40,7 @@ pub(in crate::app) fn search_left(width: f32, compact: bool, search: bool) -> f3
         return guide / 2. + (width - pages::SCROLLBAR_WIDTH - crate::search_box::WIDTH) / 2.;
     }
     if search {
-        // The web's open field draws its 1px border outside its 480px.
-        return guide + layout.search_inset() - half_scrollbar + 1.;
+        return guide + layout.search_inset() - half_scrollbar;
     }
     guide + layout.inset - half_scrollbar
 }
