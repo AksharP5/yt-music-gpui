@@ -2311,7 +2311,13 @@ impl Music {
                         continued: false,
                     });
                     self.page = page;
-                    if matches!(self.overlay_kind(), Some(Overlay::Track { .. })) {
+                    if matches!(
+                        self.overlay_kind(),
+                        Some(Overlay::Track {
+                            queue_entry: None,
+                            ..
+                        })
+                    ) {
                         self.drop_overlay(cx);
                     }
                     self.rebuild_rows();
