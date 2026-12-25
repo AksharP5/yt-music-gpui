@@ -15,16 +15,17 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 - Sleep timer, equalizer presets and a choice of audio output in **Settings > Playback**.
 
-Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, Sway on Wayland), with a release build of [commit `9f48559`](https://github.com/AksharP5/yt-music-gpui/commit/9f4855952eba98d0e2a8f19ae4de6066274cafe4) in guest mode with a fresh profile:
+Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, headless Sway on Wayland), with a release build of [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) in guest mode:
 
 | Action | Median | Runs |
 | --- | ---: | ---: |
-| Launch to first frame | 636 ms | 7 |
-| Launch to Home with shelves, live from YouTube Music | 642 ms | 7 |
-| Play the restored queue's song, about 5 s after Home | 118 ms | 7 |
-| Next song, after 15 s of playback | 47 ms | 7 |
+| Launch to first frame | 243 ms | 8 |
+| Launch to Home, with a saved Home from last time | 243 ms | 8 |
+| Launch to Home on a fresh profile, live from YouTube Music | 500 ms | 8 |
+| Play the restored queue's song, about 5 s after Home | 138 ms | 7 |
+| Next song, after 15 s of playback | 14 ms | 7 |
 
-Launch times run from starting the process to the app's frame marks (built with `--cfg ytm_perf`, see [Performance checks](CONTRIBUTING.md#performance-checks)), after one warm-up launch; artwork can still be loading at Home. Play and Next were sent over MPRIS and timed until mpv's playback clock advanced, with muted output (`volume: 0`, `muted: true`), so they measure playback start at mpv's roughly 50 ms reporting granularity. The stripped Linux release binary is 25.4 MB (`25,394,192` bytes).
+Launch times run from starting the process to the app's frame marks (built with `--cfg ytm_perf`, see [Performance checks](CONTRIBUTING.md#performance-checks)), after one warm-up launch; artwork can still be loading at Home. Play and Next were sent over MPRIS with muted output (`volume: 0`, `muted: true`). Play is timed until mpv's playback clock moved on from the saved position, which mpv reports in steps of roughly 50 ms, and Next until mpv first reported the new song playing. The stripped Linux release binary is 25.8 MB (`25,791,376` bytes).
 
 This is an independent client using YouTube Music's unofficial API. YouTube changes can break playback or account features.
 
