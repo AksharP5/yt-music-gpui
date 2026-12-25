@@ -1,6 +1,7 @@
 //! The Share dialog: a link to copy and, for songs and videos, a Start at time.
 
 use super::{super::*, TOAST_DURATION, overlay_surface};
+use crate::app::pages::shelves::CarouselMotion;
 use crate::input::{InputEvent, SearchInput};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +16,8 @@ pub(in crate::app) struct Share {
     /// Whole seconds that Start at adds to a song or video link.
     seconds: u64,
     start_at: bool,
+    /// The row of apps, moved by its arrows.
+    targets_motion: CarouselMotion,
 }
 
 impl Share {
@@ -34,18 +37,53 @@ impl Share {
     }
 }
 
-/// Each app the dialog can hand a link to: its page for new posts and the field for the link.
-const SHARE_TARGETS: [(&str, &str, &str); 5] = [
-    ("WhatsApp", "https://api.whatsapp.com/send/", "text"),
+/// Each app the dialog can hand a link to, in the web's order: its icon, its page for new
+/// posts and the field for the link.
+const SHARE_TARGETS: [(&str, &str, &str, &str); 8] = [
+    (
+        "WhatsApp",
+        "share-whatsapp",
+        "https://api.whatsapp.com/send/",
+        "text",
+    ),
     (
         "Facebook",
+        "share-facebook",
         "https://www.facebook.com/sharer/sharer.php",
         "u",
     ),
-    ("X", "https://x.com/intent/post", "url"),
-    ("Email", "mailto:", "body"),
-    ("Reddit", "https://www.reddit.com/submit", "url"),
+    ("X", "share-x", "https://x.com/intent/post", "url"),
+    (
+        "Messages",
+        "share-messages",
+        "https://messages.google.com/web/share",
+        "text",
+    ),
+    ("Email", "share-email", "mailto:", "body"),
+    (
+        "Reddit",
+        "share-reddit",
+        "https://www.reddit.com/submit",
+        "url",
+    ),
+    (
+        "Pinterest",
+        "share-pinterest",
+        "https://pinterest.com/pin/create/button/",
+        "url",
+    ),
+    (
+        "LinkedIn",
+        "share-linkedin",
+        "https://www.linkedin.com/shareArticle",
+        "url",
+    ),
 ];
+
+/// The width of each app and the empty room after it.
+const TARGET_WIDTH: f32 = 70.;
+const TARGET_GAP: f32 = 8.;
+const TARGETS_WIDTH: f32 = (TARGET_WIDTH + TARGET_GAP) * SHARE_TARGETS.len() as f32;
 
 fn share_target_url(page: &str, field: &str, link: &str) -> Option<reqwest::Url> {
     reqwest::Url::parse_with_params(page, [(field, link)]).ok()
@@ -195,6 +233,7 @@ impl Music {
             start_toggle: cx.focus_handle().tab_stop(true),
             seconds,
             start_at: false,
+            targets_motion: CarouselMotion::default(),
         };
         self.open_overlay(Overlay::Share(share), window, cx);
         if let Some(overlay) = &mut self.overlay {
@@ -209,7 +248,7 @@ impl Music {
         }
     }
 
-    /// music.youtube.com's Share dialog. Its row of other apps shows names, not logos.
+    /// music.youtube.com's Share dialog.
     pub(in crate::app) fn share_dialog(
         &self,
         share: &Share,
@@ -240,22 +279,6 @@ impl Music {
                 .active(|button| button.bg(gpui::white().opacity(0.28)))
                 .child(label)
         };
-        let targets = div()
-            .mt(px(24.))
-            .flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .children(SHARE_TARGETS.map(|(label, page, field)| {
-                pill(label, label, surface).on_click(cx.listener(move |view, _, _, cx| {
-                    let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
-                        return;
-                    };
-                    share.commit_start(cx);
-                    if let Some(url) = share_target_url(page, field, &share.link()) {
-                        cx.open_url(url.as_str());
-                    }
-                }))
-            }));
         let link = div()
             .mt(px(24.))
             .h(px(54.))
@@ -268,7 +291,13 @@ impl Music {
             .border_1()
             .border_color(divider)
             .rounded(px(12.))
-            .child(div().flex_1().min_w_0().child(share.link.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(2.))
+                    .child(share.link.clone()),
+            )
             .child(pill("share-copy", "Copy", field).on_click(cx.listener(
                 |view, _, window, cx| {
                     let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
@@ -409,10 +438,119 @@ impl Music {
                             .size(px(32.)),
                     ),
             )
-            .child(targets)
+            .child(self.share_targets(share, width - 48., window, cx))
             .child(link)
             .children(start_at);
         self.backdrop("Share", body.into_any_element(), cx)
+    }
+
+    /// Scrolls the app at `index` into view.
+    pub(in crate::app) fn reveal_share_target(&self, index: usize) {
+        if index >= SHARE_TARGETS.len() {
+            return;
+        }
+        let scroll = &self.overlay_scroll;
+        let left = index as f32 * (TARGET_WIDTH + TARGET_GAP);
+        let right = left + TARGET_WIDTH + TARGET_GAP;
+        let shown = -f32::from(scroll.offset().x);
+        let shown = shown.max(right - f32::from(scroll.bounds().size.width));
+        scroll.set_offset(point(px(-shown.min(left)), px(0.)));
+    }
+
+    /// The Share dialog's row of apps, with an arrow over each end that hides more of them.
+    fn share_targets(
+        &self,
+        share: &Share,
+        viewport: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let scroll = &self.overlay_scroll;
+        share
+            .targets_motion
+            .advance(self.list_id, viewport, scroll, window);
+        let end = TARGETS_WIDTH - viewport;
+        let shown = -f32::from(scroll.offset().x);
+        let targets = SHARE_TARGETS.map(|(label, glyph, page, field)| {
+            let target = div()
+                .id(label)
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                // The web's keyboard focus: a light square, its outline 1px outside the app.
+                .focus_visible(|style| {
+                    style.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), gpui::white().opacity(0.2))
+                            .spread_radius(px(1.)),
+                    ])
+                })
+                .w(px(TARGET_WIDTH))
+                .h(px(93.))
+                .rounded(px(2.))
+                .pt(px(6.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(picture(glyph, 60., 60.))
+                .child(div().text_size(px(12.)).line_height(px(18.)).child(label))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    let Some(Overlay::Share(share)) = view.overlay_kind_mut() else {
+                        return;
+                    };
+                    share.commit_start(cx);
+                    if let Some(url) = share_target_url(page, field, &share.link()) {
+                        cx.open_url(url.as_str());
+                    }
+                }));
+            div().flex_shrink_0().pr(px(TARGET_GAP)).child(target)
+        });
+        let arrow = |id: &'static str, glyph, label: &'static str, step: f32| {
+            icon_button(id, icon(glyph, 24., self.theme.text), None, self.theme)
+                .aria_label(label)
+                .tab_stop(false)
+                .absolute()
+                .top(px(16.))
+                .bg(rgb(0x212121))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(4.), gpui::black().opacity(0.3)).blur_radius(px(4.)),
+                    BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.2)).blur_radius(px(4.)),
+                ])
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(Overlay::Share(share)) = view.overlay_kind() {
+                        let animate = !cfg!(test) && !cx.reduce_motion();
+                        share.targets_motion.start(
+                            view.list_id,
+                            viewport,
+                            &view.overlay_scroll,
+                            animate,
+                            |base| (base + step).clamp(-end, 0.),
+                        );
+                        cx.notify();
+                    }
+                }))
+        };
+        div()
+            .relative()
+            .mt(px(16.))
+            .h(px(97.))
+            .child(
+                div()
+                    .id("share-targets")
+                    .size_full()
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(scroll)
+                    .children(targets),
+            )
+            .when(shown > 0., |row| {
+                row.child(arrow("share-previous", "back", "Previous", viewport).left(px(-14.)))
+            })
+            .when(shown < end, |row| {
+                row.child(arrow("share-next", "forward", "Next", -viewport).right(px(-14.)))
+            })
     }
 }
 
@@ -489,7 +627,7 @@ mod tests {
     fn share_targets_receive_the_whole_link() {
         let link = start_link("https://music.youtube.com/watch?v=kTJczUoc26U", 90);
         let urls = SHARE_TARGETS
-            .map(|(_, page, field)| String::from(share_target_url(page, field, &link).unwrap()));
+            .map(|(_, _, page, field)| String::from(share_target_url(page, field, &link).unwrap()));
         let encoded = "https%3A%2F%2Fmusic.youtube.com%2Fwatch%3Fv%3DkTJczUoc26U%26t%3D90";
         assert_eq!(
             urls,
@@ -497,8 +635,11 @@ mod tests {
                 format!("https://api.whatsapp.com/send/?text={encoded}"),
                 format!("https://www.facebook.com/sharer/sharer.php?u={encoded}"),
                 format!("https://x.com/intent/post?url={encoded}"),
+                format!("https://messages.google.com/web/share?text={encoded}"),
                 format!("mailto:?body={encoded}"),
                 format!("https://www.reddit.com/submit?url={encoded}"),
+                format!("https://pinterest.com/pin/create/button/?url={encoded}"),
+                format!("https://www.linkedin.com/shareArticle?url={encoded}"),
             ]
         );
     }
