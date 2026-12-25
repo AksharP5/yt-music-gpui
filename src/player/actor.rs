@@ -1,4 +1,4 @@
-use super::mpv::{MpvConnection, MpvCore, PlaybackState, load_command};
+use super::mpv::{MpvConnection, MpvCore, PlaybackState};
 use super::native;
 use super::stats::PlaybackStats;
 use super::stream::{
@@ -661,6 +661,7 @@ impl Actor<'_> {
                     track_id,
                     paused: options.paused,
                     captions: state.captions.contains_key(&track_id),
+                    live: state.live.contains(&track_id),
                 });
             }
             return state.set_paused(options.paused, &mut self.connection);
@@ -671,7 +672,7 @@ impl Actor<'_> {
         if Path::new(&url).is_absolute() {
             self.resolver.cancel();
             return self.connection.command(
-                load_command(&url, &title, 0., options),
+                super::mpv::load_command(&url, &title, 0., options),
                 Some(json!(track_id)),
             );
         }
@@ -976,9 +977,9 @@ impl Actor<'_> {
             paused: self.state.paused,
             ..options
         };
-        self.state.load_captions(target.track_id, &stream);
+        self.state.remember_stream(target.track_id, &stream);
         self.connection.command(
-            load_command(&stream.url, &title, stream.gain_db, options),
+            stream.load_command(&title, options),
             Some(json!(target.track_id)),
         )?;
         self.current_stream = Some(stream);
@@ -1026,10 +1027,8 @@ impl Actor<'_> {
         else {
             return Ok(());
         };
-        let mut command = load_command(
-            &stream.url,
+        let mut command = stream.load_command(
             "",
-            stream.gain_db,
             PlayOptions {
                 quality: target.key.quality,
                 video: target.key.video,
@@ -1049,7 +1048,7 @@ impl Actor<'_> {
         let video_id = stream.key.url.rsplit_once("v=").unwrap().1.to_owned();
         self.state.upcoming = Some(track_id);
         self.state.upcoming_start = target.start;
-        self.state.load_captions(track_id, &stream);
+        self.state.remember_stream(track_id, &stream);
         self.next = NextTrack::Appended { target, stream };
         self.connection
             .command(command, Some(json!(format!("prepare:{track_id}"))))?;
@@ -2051,6 +2050,7 @@ pub(super) mod tests {
             gain_db: 0.,
             expires: SystemTime::now() + Duration::from_secs(600),
             available: None,
+            live_audio: None,
             captions: None,
         };
         actor.next = NextTrack::Resolved {
@@ -2120,6 +2120,7 @@ pub(super) mod tests {
             gain_db: 0.,
             expires: SystemTime::now() + Duration::from_secs(600),
             available: None,
+            live_audio: None,
             captions: Some(captions.into()),
         };
         actor.next = NextTrack::Resolved { target, stream };
@@ -2195,6 +2196,7 @@ pub(super) mod tests {
                 track_id: 2,
                 paused: false,
                 captions: true,
+                live: false,
             })
         ));
     }
@@ -2259,6 +2261,7 @@ pub(super) mod tests {
             gain_db: -1.5,
             expires: SystemTime::now() + Duration::from_secs(600),
             available: None,
+            live_audio: None,
             captions: None,
         };
         actor.next = NextTrack::Resolved { target, stream };
@@ -2371,6 +2374,7 @@ pub(super) mod tests {
                 gain_db: 0.,
                 expires: SystemTime::now() + Duration::from_secs(600),
                 available: None,
+                live_audio: None,
                 captions: None,
             },
         };
@@ -2438,6 +2442,7 @@ pub(super) mod tests {
                 gain_db: 0.,
                 expires: SystemTime::now() + Duration::from_secs(600),
                 available: Some(SystemTime::now() + Duration::from_secs(5)),
+                live_audio: None,
                 captions: None,
             }),
         });
@@ -2505,6 +2510,7 @@ pub(super) mod tests {
             gain_db: 0.,
             expires: expire - Duration::from_secs(60),
             available: None,
+            live_audio: None,
             captions: None,
         });
         actor
@@ -2559,6 +2565,7 @@ pub(super) mod tests {
             gain_db: 0.,
             expires: SystemTime::now() + Duration::from_secs(hours * 60 * 60),
             available: None,
+            live_audio: None,
             captions: None,
         };
         let target = |id: &str, track_id| PreparedTarget {
@@ -2670,6 +2677,7 @@ pub(super) mod tests {
                     gain_db: 0.,
                     expires: SystemTime::now() + Duration::from_secs(6 * 60 * 60),
                     available: Some(SystemTime::now() + hold),
+                    live_audio: None,
                     captions: None,
                 },
             };
@@ -2755,6 +2763,7 @@ pub(super) mod tests {
                     gain_db: 0.,
                     expires: SystemTime::now() + Duration::from_secs(6 * 60 * 60),
                     available: None,
+                    live_audio: None,
                     captions: None,
                 },
             };

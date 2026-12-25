@@ -2,7 +2,7 @@ use crate::{
     auth::Session,
     catalog::{
         Catalog, PODCAST_EPISODE, PlaybackActions, PlaylistTarget, Track, WatchTarget, duration,
-        entries, episode_context, episode_header, explicit, text, thumbnail, track_details,
+        entries, episode_context, episode_header, explicit, live, text, thumbnail, track_details,
         valid_service_params, valid_video_id, wide_thumbnail,
     },
 };
@@ -572,6 +572,7 @@ fn parse_track(row: &Value, current_id: &str) -> Option<Track> {
     let mut details = track_details(row, &runs, id, Some(credits));
     details.episode = episode_context(row, id, &runs).ok()?;
     details.explicit = explicit(row);
+    details.live = live(row);
     details.wide_thumbnail = wide_thumbnail(row);
     if id != current_id {
         details.clear_account_state();

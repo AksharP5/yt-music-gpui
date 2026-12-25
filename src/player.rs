@@ -260,6 +260,8 @@ pub enum PlayerEvent {
         paused: bool,
         /// Whether the loaded video has captions to show.
         captions: bool,
+        /// Whether it streams live, so it has no length and always plays from now.
+        live: bool,
     },
     Position {
         track_id: u64,

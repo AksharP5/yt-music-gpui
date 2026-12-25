@@ -483,11 +483,11 @@ impl Music {
             .aria_max_numeric_value(duration)
             .aria_numeric_value(position)
             .when(window.is_a11y_active(), |slider| {
-                slider.aria_value(format!(
-                    "{} of {}",
-                    clock(position.floor()),
-                    clock(duration)
-                ))
+                slider.aria_value(if self.plays_live() {
+                    "Live".to_owned()
+                } else {
+                    format!("{} of {}", clock(position.floor()), clock(duration))
+                })
             })
             .on_a11y_action(
                 AccessibleAction::Increment,
@@ -566,15 +566,8 @@ impl Music {
         // controls keeps showing where playback is, as on the web.
         let position = self.playback_position();
         let transport = self.transport();
-        let fraction = |seconds: f64| {
-            if transport.duration > 0. {
-                (seconds / transport.duration).clamp(0., 1.) as f32
-            } else {
-                0.
-            }
-        };
-        let progress = fraction(seek_position.unwrap_or(position));
-        let buffered = fraction(
+        let progress = transport.fraction(seek_position.unwrap_or(position));
+        let buffered = transport.fraction(
             self.buffered
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),
@@ -900,13 +893,17 @@ impl Music {
                             )
                             .child(next)
                             .when(width >= 936., |d| {
-                                d.child(div().text_size(px(12.)).text_color(rgb(0xaaaaaa)).child(
-                                    format!(
-                                        "{} / {}",
-                                        clock(position.floor()),
-                                        clock(transport.duration)
-                                    ),
-                                ))
+                                d.child(if transport.live {
+                                    div().ml(px(8.)).text_size(px(14.)).child("Live")
+                                } else {
+                                    div().text_size(px(12.)).text_color(rgb(0xaaaaaa)).child(
+                                        format!(
+                                            "{} / {}",
+                                            clock(position.floor()),
+                                            clock(transport.duration)
+                                        ),
+                                    )
+                                })
                             })
                     })
                     .child(div().flex_1().min_w_0().flex().justify_center().child({
@@ -1097,15 +1094,8 @@ impl Music {
         let theme = self.theme;
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
-        let fraction = |seconds: f64| {
-            if transport.duration > 0. {
-                (seconds / transport.duration).clamp(0., 1.) as f32
-            } else {
-                0.
-            }
-        };
-        let progress = fraction(self.playback_position());
-        let buffered = fraction(
+        let progress = transport.fraction(self.playback_position());
+        let buffered = transport.fraction(
             self.buffered
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),

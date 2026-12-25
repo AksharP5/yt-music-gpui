@@ -129,6 +129,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         }
         details.episode = episode;
         details.explicit = explicit(row);
+        details.live = live(row);
         let (thumb, wide) = thumbnail_info(row);
         details.wide_thumbnail = wide;
         details.rank = ChartRank::from_row(row);
@@ -187,6 +188,12 @@ pub(crate) fn explicit(row: &Value) -> bool {
                 .and_then(Value::as_str)
                 == Some("MUSIC_EXPLICIT_BADGE")
         })
+}
+
+/// Rows in Up next name the badge differently from rows on a page.
+pub(crate) fn live(row: &Value) -> bool {
+    entries(&row["badges"])
+        .any(|badge| badge.get("liveBadgeRenderer").is_some() || badge.get("liveBadge").is_some())
 }
 
 fn pinned(row: &Value) -> bool {

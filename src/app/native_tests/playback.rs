@@ -33,6 +33,7 @@ fn guest_history_follows_started_songs_without_reloading() -> Result<()> {
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );
@@ -69,6 +70,7 @@ fn paused_watch_history_records_and_reports_no_play() -> Result<()> {
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );
@@ -852,6 +854,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                     track_id: view.active_id.unwrap(),
                     paused: false,
                     captions: false,
+                    live: false,
                 },
                 cx,
             );
@@ -1034,6 +1037,7 @@ fn account_listening_stops_after_a_failed_start_and_survives_renewal() -> Result
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );
@@ -1147,6 +1151,7 @@ fn interrupted_streams_reopen_after_progress_but_not_in_place() -> Result<()> {
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );
@@ -1210,6 +1215,7 @@ fn losing_the_audio_output_reopens_once_then_names_the_output() -> Result<()> {
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );
@@ -1282,6 +1288,7 @@ fn a_failed_lookup_after_losing_the_audio_output_still_names_the_output() -> Res
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );
@@ -1336,6 +1343,7 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     PlayerEvent::Position { track_id, seconds },
                     PlayerEvent::Buffering {
@@ -1444,6 +1452,7 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                         track_id,
                         paused: false,
                         captions: false,
+                        live: false,
                     },
                     cx,
                 );

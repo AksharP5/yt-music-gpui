@@ -1097,7 +1097,7 @@ impl Music {
             .pending_advance
             .take()
             .map_or(self.playback, |pending| pending.intent().playback);
-        let restart = self.playback_position() > PREVIOUS_RESTART_SECONDS;
+        let restart = !self.plays_live() && self.playback_position() > PREVIOUS_RESTART_SECONDS;
         if self.active_id.is_none() {
             let playback = if !restart && self.library.queue.previous() {
                 skip_playback(playback)

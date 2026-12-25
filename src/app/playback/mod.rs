@@ -575,7 +575,14 @@ impl Music {
             .map_or(self.position, |seek| seek.seconds)
     }
 
+    pub(in crate::app) fn plays_live(&self) -> bool {
+        self.live_track.is_some() && self.live_track == self.active_id
+    }
+
     pub(in crate::app) fn seek_current(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        if self.plays_live() {
+            return;
+        }
         self.report_listening(false);
         self.listening_discontinuity();
         if let Some(Some(PlaybackIntent::Track(resume))) = self
@@ -1133,6 +1140,7 @@ impl Music {
         self.seekable = false;
         self.pending_seek = None;
         self.captions_track = None;
+        self.live_track = self.live_track.map(|_| id);
         self.buffered = None;
         self.buffered_redraw = None;
         self.audio_output_reopen = None;
@@ -1348,8 +1356,15 @@ impl Music {
                 track_id,
                 paused,
                 captions,
+                live,
             } if Some(track_id) == self.active_id => {
+                if self.plays_live() && !live {
+                    // The broadcast ended, and YouTube already serves its recording.
+                    self.player_event(PlayerEvent::Ended { track_id }, cx);
+                    return;
+                }
                 self.captions_track = captions.then_some(track_id);
+                self.live_track = live.then_some(track_id);
                 self.age_restricted = None;
                 self.outage = None;
                 self.playback = Playback::Loaded {

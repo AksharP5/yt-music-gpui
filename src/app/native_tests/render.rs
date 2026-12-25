@@ -2860,6 +2860,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                                     track_id: 42,
                                     paused: false,
                                     captions: false,
+                                    live: false,
                                 },
                                 cx,
                             );

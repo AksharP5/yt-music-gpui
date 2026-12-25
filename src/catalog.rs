@@ -22,7 +22,7 @@ pub(crate) use client::{
 pub(crate) use credits::{CreditRun, Credits};
 #[cfg(test)]
 pub(crate) use home::parse_home;
-pub(crate) use items::{explicit, parse_item, track_details, wide_thumbnail};
+pub(crate) use items::{explicit, live, parse_item, track_details, wide_thumbnail};
 pub(crate) use json::{
     duration, entries, external_url, thumbnail, valid_service_params, valid_video_id,
 };

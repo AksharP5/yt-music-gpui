@@ -1822,8 +1822,15 @@ impl Music {
         let art = self.ranked(art, item.rank(), text_size);
         let title = item.title().to_owned();
         let shown = left_to_right(title.clone());
-        let new_release = style == RowStyle::Search
-            && matches!(&item, Item::Collection(collection) if collection.details.new_release);
+        let badge = match &item {
+            Item::Track(track) if track.details.live => Some(live_badge()),
+            Item::Collection(collection)
+                if style == RowStyle::Search && collection.details.new_release =>
+            {
+                Some(badge("NEW", gpui::white().opacity(0.667), gpui::black()))
+            }
+            _ => None,
+        };
         let plays = track.and_then(|track| track.details.plays.clone());
         let (subtitle, album_column) = match (style, track) {
             (RowStyle::Search | RowStyle::Album, Some(t)) if t.details.byline.is_some() => {
@@ -2006,7 +2013,7 @@ impl Music {
                     self.theme,
                 )
                 .when(
-                    subtitle.iter().any(|r| !r.label().is_empty()) || explicit || new_release,
+                    subtitle.iter().any(|r| !r.label().is_empty()) || explicit || badge.is_some(),
                     |d| {
                         if let Some(album) = album_column {
                             return d.child(
@@ -2025,26 +2032,14 @@ impl Music {
                             text_size
                         };
                         let byline = self.column_byline(explicit, subtitle, size, cx);
-                        if new_release {
+                        if let Some(badge) = badge {
                             d.child(
                                 div()
                                     .flex()
                                     .min_w_0()
                                     .items_center()
                                     .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .ml(px(4.))
-                                            .px(px(6.))
-                                            .rounded(px(2.))
-                                            .flex_shrink_0()
-                                            .bg(gpui::white().opacity(0.667))
-                                            .text_color(gpui::black())
-                                            .text_size(px(12.))
-                                            .line_height(px(14.4))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child("NEW"),
-                                    )
+                                    .child(badge.ml(px(4.)))
                                     .child(byline.flex_1()),
                             )
                         } else {
@@ -2388,6 +2383,24 @@ fn track_controls(
 }
 
 /// A song as assistive technology names it: its title, and its artist when it has one.
+fn badge(label: &'static str, fill: Hsla, color: Hsla) -> Div {
+    div()
+        .px(px(6.))
+        .rounded(px(2.))
+        .flex_shrink_0()
+        .bg(fill)
+        .text_color(color)
+        .text_size(px(12.))
+        .line_height(px(14.4))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label)
+}
+
+/// Marks a video that is streaming live, before its byline.
+pub(in crate::app) fn live_badge() -> Div {
+    badge("LIVE", rgb(0xe1002d).into(), gpui::white())
+}
+
 pub(in crate::app) fn spoken_track_name(track: &Track) -> SharedString {
     if track.artist.is_empty() {
         return track.title.clone().into();

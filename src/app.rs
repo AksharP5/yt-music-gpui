@@ -250,6 +250,7 @@ pub struct Music {
     seekable: bool,
     /// The playing track, when its video has captions.
     captions_track: Option<u64>,
+    live_track: Option<u64>,
     video: Option<VideoAttachment>,
     /// The full-window player page, showing artwork or video beside its tabs.
     player_open: bool,

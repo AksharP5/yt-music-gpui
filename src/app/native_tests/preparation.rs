@@ -471,6 +471,7 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
                     track_id,
                     paused: false,
                     captions: false,
+                    live: false,
                 },
                 cx,
             );

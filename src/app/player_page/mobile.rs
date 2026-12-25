@@ -355,15 +355,8 @@ impl Music {
         let position = self
             .seek_drag_position()
             .unwrap_or_else(|| self.playback_position());
-        let fraction = |seconds: f64| {
-            if transport.duration > 0. {
-                (seconds / transport.duration).clamp(0., 1.) as f32
-            } else {
-                0.
-            }
-        };
-        let progress = fraction(position);
-        let buffered = fraction(
+        let progress = transport.fraction(position);
+        let buffered = transport.fraction(
             self.buffered
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),
@@ -569,8 +562,15 @@ impl Music {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(gpui::white().opacity(0.7))
-                    .child(clock(position.floor()))
-                    .child(clock(transport.duration)),
+                    .map(|times| {
+                        if transport.live {
+                            times.child("Live")
+                        } else {
+                            times
+                                .child(clock(position.floor()))
+                                .child(clock(transport.duration))
+                        }
+                    }),
             )
             .child(buttons)
     }
