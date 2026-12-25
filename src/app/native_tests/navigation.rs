@@ -1194,6 +1194,62 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn open_history_recovers_from_an_outdated_prefetch_and_a_failed_read() -> Result<()> {
+    check_cache(|view, window, cx| {
+        let start_prefetch = |view: &mut Music| {
+            view.page_cache.clear();
+            view.prefetch_history();
+            let (_, pending) = view.catalog_requests.prefetch_queue.as_ref().unwrap();
+            pending.try_recv().expect("prefetch queued")
+        };
+        view.catalog_requests.prefetch_queue = Some(async_channel::bounded(1));
+        view.navigate(Route::Recent, cx);
+        reply(view, page("Saved History", "history-1"), cx);
+        visit_explore(view, cx);
+
+        // An account edit outdates the prefetch that History on screen is waiting for.
+        let prefetch = start_prefetch(view);
+        view.navigate(Route::Recent, cx);
+        assert!(view.sync.page_from_disk);
+        let collection = serde_json::from_value(serde_json::json!({
+            "id": "MPREother", "title": "Other album", "subtitle": "Album"
+        }))
+        .unwrap();
+        let mutation = Mutation::CollectionLibrary {
+            collection,
+            save: true,
+        };
+        confirm(view, window, mutation, cx);
+        assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+        view.catalog_result(
+            CatalogResult::fixture(prefetch, Ok(page("Outdated History", "history-2"))),
+            cx,
+        );
+        assert_eq!(view.page.title, "Saved History");
+        reply(view, page("Fresh History", "history-3"), cx);
+        assert_eq!(view.page.title, "Fresh History");
+
+        // A prefetch that lands after the page's own read failed clears that failure.
+        visit_explore(view, cx);
+        view.disk_page_cache
+            .invalidate(CacheKey::Library(Section::History));
+        let prefetch = start_prefetch(view);
+        view.navigate(Route::Recent, cx);
+        let foreground = take_page_request(view);
+        deliver_page(view, foreground, Err("Synthetic failure".into()), cx);
+        assert_eq!(view.error.as_deref(), Some("Synthetic failure"));
+        view.catalog_result(
+            CatalogResult::fixture(prefetch, Ok(page("Prefetched History", "history-4"))),
+            cx,
+        );
+        assert!(!view.rows.is_empty());
+        assert_eq!(view.error, None, "The loaded page must not show the error");
+        assert_eq!(view.sync.page_error, None);
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn visited_browse_pages_and_explore_reopen_from_disk_and_refresh_in_place() -> Result<()> {
     check_cache(|view, _, cx| {
         let playlist = Route::Browse(BrowseLink::new("VLPLdisk", "Disk playlist"));

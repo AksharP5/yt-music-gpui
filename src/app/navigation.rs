@@ -1934,10 +1934,8 @@ impl Music {
             self.refresh_session(false, cx);
         }
         if target == CatalogTarget::HistoryPrefetch {
-            if result.job.account_generation != self.account_generation {
-                return;
-            }
-            let Ok(mut page) = result.result else {
+            let current = result.job.account_generation == self.account_generation;
+            let Some(mut page) = result.result.ok().filter(|_| current) else {
                 // Cached History that waited on this prefetch reads for itself instead.
                 if self.route.is_history()
                     && self.sync.page_from_disk
@@ -2012,6 +2010,10 @@ impl Music {
                         sync::merge_page(&mut self.page, page, &mut self.sync.page_coverage);
                     }
                     self.sync.page_from_disk = false;
+                    if self.error == self.sync.page_error {
+                        self.error = None;
+                    }
+                    self.sync.page_error = None;
                     self.sync.page_custom_reload = false;
                     self.page.custom_reload = false;
                     if cancel_page_request {
