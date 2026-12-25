@@ -284,8 +284,9 @@ impl Music {
         match layout.row(row) {
             UpNextRow::Queued(row) => self.queue_row(row, text, cx),
             // The web spaces the label and filters further apart than a row; these two
-            // rows place them as it does, with the filters 71 px below the label row's
-            // top. That leaves them 22 px shorter overall, or 7 px taller below 616 px.
+            // rows place them as it does, with the filters 54 px and the label's line below
+            // the label row's top. That leaves them 9 px shorter overall, or 7 px taller
+            // below 616 px.
             UpNextRow::AutoplayLabel => div()
                 .w_full()
                 .h(px(height))
@@ -308,7 +309,7 @@ impl Music {
                 div()
                     .w_full()
                     .h(px(height))
-                    .pt(px(71. - height))
+                    .pt(px((54. + text * 1.2).round() - height))
                     .child(
                         self.queue_chips(ChipSection::Autoplay, cx)
                             .focus_handles(stops),
@@ -412,13 +413,9 @@ impl Music {
                 if self.library.queue.chips.is_empty() {
                     header.child(self.autoplay_switch(cx))
                 } else {
-                    // The web's 83 px chip cloud: 18 px above the chips and 33 px
-                    // below, which include its horizontal scrollbar. The chip
-                    // row's own focus-ring room adds 8 px below.
                     header.child(
                         div()
-                            .pt(px(18.))
-                            .pb(px(25.))
+                            .py(px(18.))
                             .child(self.queue_chips(ChipSection::Queue, cx)),
                     )
                 }
@@ -749,7 +746,7 @@ impl Music {
         if let Some(overlay) = &mut self.overlay
             && let Overlay::Track { queue_entry, .. } = &mut overlay.kind
         {
-            *queue_entry = Some(dialogs::QueueMenuEntry {
+            *queue_entry = Some(dialogs::QueueMenuEntry::Queued {
                 index,
                 arrangement: self.library.queue.arrangement,
                 player: false,
@@ -765,11 +762,20 @@ impl Music {
         self.open_queue_menu(playing, window, cx);
         if let Some(overlay) = &mut self.overlay
             && let Overlay::Track {
-                queue_entry: Some(entry),
+                queue_entry: Some(dialogs::QueueMenuEntry::Queued { player, .. }),
                 ..
             } = &mut overlay.kind
         {
-            entry.player = true;
+            *player = true;
+        }
+    }
+
+    fn open_autoplay_menu(&mut self, track: Track, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_track_menu(track, None, window, cx);
+        if let Some(overlay) = &mut self.overlay
+            && let Overlay::Track { queue_entry, .. } = &mut overlay.kind
+        {
+            *queue_entry = Some(dialogs::QueueMenuEntry::Autoplay);
         }
     }
 
@@ -804,7 +810,7 @@ impl Music {
             MouseButton::Right,
             cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
-                view.open_track_menu(context_track.clone(), None, window, cx);
+                view.open_autoplay_menu(context_track.clone(), window, cx);
             }),
         )
         .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
@@ -818,7 +824,7 @@ impl Music {
                 return;
             }
             cx.stop_propagation();
-            view.open_track_menu(track.clone(), None, window, cx);
+            view.open_autoplay_menu(track.clone(), window, cx);
             if let Some(overlay) = &mut view.overlay {
                 // Under the row, as a menu button's menu opens under the button.
                 overlay.placement = Some(OverlayPlacement::Button(bounds.get()));
