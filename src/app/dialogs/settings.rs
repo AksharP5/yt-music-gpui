@@ -35,6 +35,9 @@ enum SettingChoice {
 }
 
 const DIALOG_SURFACE: u32 = 0x333333;
+const CHOICE_HEIGHT: Pixels = px(48.);
+/// The long list of countries scrolls in a short menu, its choice in the middle, as on the web.
+const LOCATIONS_HEIGHT: Pixels = px(320.);
 /// A release is remembered only when its copy couldn't replace the app.
 const INSTALLER_REQUIRED_REASON: &str =
     "The new version couldn't replace this app, which is unchanged. Update from the release page.";
@@ -73,7 +76,8 @@ fn described_toggle(label: &'static str, description: &'static str, toggle: Stat
         .flex()
         .flex_col()
         .gap(px(7.))
-        .child(labeled_toggle(label, toggle.aria_description(description)))
+        .pb(px(2.))
+        .child(labeled_toggle(label, toggle.aria_description(description)).h(px(22.)))
         .child(summary(description))
 }
 
@@ -565,7 +569,14 @@ impl Music {
                     view.player_command(Player::watch_audio_devices);
                 }
                 if let Some(index) = view.setting_index(kind) {
-                    view.menu_scroll.scroll_to_item(index);
+                    if kind == SettingMenu::Location {
+                        let above = (LOCATIONS_HEIGHT - CHOICE_HEIGHT) / 2.;
+                        let top = CHOICE_HEIGHT * index as f32;
+                        view.menu_scroll
+                            .set_offset(point(px(0.), (above - top).min(px(0.))));
+                    } else {
+                        view.menu_scroll.scroll_to_item(index);
+                    }
                     window.focus(&view.settings_selection_focus, cx);
                 } else {
                     window.focus(&view.settings_focus, cx);
@@ -600,10 +611,11 @@ impl Music {
                     })
                     .relative()
                     .flex_1()
-                    .h(px(42.))
+                    .h(px(27.))
+                    .mt(px(7.))
+                    .mb(px(8.))
                     .min_w(px(100.))
                     .max_w(px(207.))
-                    .py(px(8.))
                     .border_b_1()
                     .border_color(gpui::white().opacity(0.2))
                     .flex()
@@ -624,7 +636,7 @@ impl Music {
                         .inset_0(),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(value))
-                    .child(icon("back", 18., self.theme.muted).with_transformation(
+                    .child(icon("back", 24., self.theme.muted).with_transformation(
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
                     .on_click(cx.listener({
@@ -831,17 +843,6 @@ impl Music {
             }
             SettingsSection::Privacy => {
                 content = content
-                    .child(
-                        settings_row().child(labeled_toggle(
-                            "Pause watch history",
-                            toggle_switch("pause-history", self.library.pause_history, self.theme)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.library.pause_history = !view.library.pause_history;
-                                    view.save_preferences();
-                                    cx.notify();
-                                })),
-                        )),
-                    )
                     .when(self.account.is_none(), |content| {
                         content.child(
                             about_row(
@@ -863,7 +864,18 @@ impl Music {
                                 },
                             )),
                         )
-                    });
+                    })
+                    .child(
+                        settings_row().child(labeled_toggle(
+                            "Pause watch history",
+                            toggle_switch("pause-history", self.library.pause_history, self.theme)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.library.pause_history = !view.library.pause_history;
+                                    view.save_preferences();
+                                    cx.notify();
+                                })),
+                        )),
+                    );
             }
             SettingsSection::About => {
                 enum AboutUpdateAction {
@@ -1144,6 +1156,7 @@ impl Music {
             let selected = self.setting_index(kind);
             let choices = self.setting_choices(kind);
             let margin = px(24.);
+            let available = window.viewport_size().height - margin * 2.;
             let menu = div()
                 .id("settings-options")
                 .role(Role::ListBox)
@@ -1152,7 +1165,10 @@ impl Music {
                 .tab_stop(false)
                 .w(field.size.width)
                 // Every choice shows when the window has room; a short window scrolls them.
-                .max_h(window.viewport_size().height - margin * 2.)
+                .max_h(match kind {
+                    SettingMenu::Location => LOCATIONS_HEIGHT.min(available),
+                    _ => available,
+                })
                 .overflow_y_scroll()
                 .track_scroll(&self.menu_scroll)
                 .bg(rgb(0x4e4e4e))
@@ -1179,7 +1195,7 @@ impl Music {
                         .focus(|row| row.bg(rgb(0x636363)))
                         .px(px(16.))
                         // An output's long name takes the lines it needs.
-                        .min_h(px(48.))
+                        .min_h(CHOICE_HEIGHT)
                         .py(px(8.))
                         .flex()
                         .items_center()
@@ -1196,7 +1212,7 @@ impl Music {
                         }))
                 }));
             overlay = overlay.child(self.anchored_menu(
-                point(field.left(), field.top() - px(4.)),
+                point(field.left(), field.top() - px(11.)),
                 margin,
                 menu,
                 Self::close_settings_menu,
