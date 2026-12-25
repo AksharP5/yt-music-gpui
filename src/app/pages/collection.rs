@@ -20,6 +20,10 @@ struct PlaylistFindFilter {
     source_len: Option<usize>,
 }
 
+/// Lines are whole pixels tall and the web's are not. Its next block of text
+/// starts this much lower, which only denser screens can show.
+const LOST_LINE_FRACTIONS: f32 = 0.4;
+
 impl PlaylistFindFilter {
     fn filtered_rows<'a>(&self, items: impl Iterator<Item = &'a Item>) -> Vec<ListRow> {
         let mut rows: Vec<_> = items
@@ -735,6 +739,9 @@ impl Music {
                         .flex_col()
                         .w_full()
                         .items_center()
+                        .when(!small && creator.is_some(), |lines| {
+                            lines.mt(px(LOST_LINE_FRACTIONS))
+                        })
                         .text_size(px(text_size))
                         .line_height(relative(1.2))
                         .text_color(self.theme.muted)
@@ -814,7 +821,8 @@ impl Music {
                         text.w(px(layout.window * 0.85))
                     })
                     .flex()
-                    .when(small && podcast, |text| text.mt(px(-1.)))
+                    .when(small && podcast, |text| text.mt(px(-0.6)))
+                    .when(!small && !podcast, |text| text.mt(px(LOST_LINE_FRACTIONS)))
                     .child(description),
             );
         }
@@ -1218,7 +1226,7 @@ impl Music {
                         let description = episode_description_preview(&episode.description);
                         row.child(
                             div()
-                                .mb(px(if text_size < 16. { 15. } else { 16. }))
+                                .mb(px(if text_size < 16. { 15.4 } else { 16. }))
                                 .text_size(px(text_size))
                                 .line_height(relative(1.2))
                                 .hanging_space(text_size)

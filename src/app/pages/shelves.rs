@@ -1269,8 +1269,8 @@ impl Music {
             .min_w_0()
             .text_size(px(14.))
             // Its 19.6px lines round up to 20.
-            .mt(px(-1.))
-            .mb(px(1.))
+            .mt(px(-0.6))
+            .mb(px(0.6))
             .line_height(px(19.6))
             .text_color(self.theme.muted)
             .child(
