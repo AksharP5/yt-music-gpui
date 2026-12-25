@@ -2,8 +2,8 @@ use super::{
     credits::{self, Credits},
     items::track_details,
     json::{
-        description_links, duration, entries, find, run_browse_id, secondary_sections, text,
-        thumbnail, valid_service_params, valid_show_id, valid_video_id,
+        description_links, duration, entries, find, preformatted_text, run_browse_id,
+        secondary_sections, text, thumbnail, valid_service_params, valid_show_id, valid_video_id,
     },
     types::{
         Chapter, Continuation, EpisodeContext, Item, Page, PodcastFilters, Shelf, ShelfLayout,
@@ -73,7 +73,7 @@ pub(crate) fn episode_context(
     Ok(Some(Box::new(EpisodeContext {
         show_id: show_id.map(str::to_owned),
         show_link,
-        description: text(&row["description"]),
+        description: preformatted_text(&row["description"]),
         subtitle: text(&row["subtitle"]),
         duration_text,
         chapters: Vec::new(),

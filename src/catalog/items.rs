@@ -1,7 +1,8 @@
 use super::{
     credits::{self, CreditRun, Credits},
     json::{
-        duration, entries, find, run_browse_id, text, thumbnail, valid_artist_id, valid_video_id,
+        duration, entries, find, run_browse_id, single_spaced, text, thumbnail, valid_artist_id,
+        valid_video_id,
     },
     podcast::episode_context,
     types::{
@@ -157,7 +158,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     {
         details.subtitle_runs = entries(&value["runs"])
             .filter_map(|run| {
-                let label = run["text"].as_str()?.to_owned();
+                let label = single_spaced(run["text"].as_str()?);
                 let link = run
                     .pointer("/navigationEndpoint/browseEndpoint")
                     .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, label.clone()));

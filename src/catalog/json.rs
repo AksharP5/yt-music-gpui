@@ -9,7 +9,23 @@ pub(crate) fn entries(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
+/// A name or label. Like the web page, it shows several spaces in a row as one.
 pub fn text(value: &Value) -> String {
+    single_spaced(&preformatted_text(value))
+}
+
+pub(super) fn single_spaced(text: &str) -> String {
+    let mut spaced = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch != ' ' || !spaced.ends_with(' ') {
+            spaced.push(ch);
+        }
+    }
+    spaced
+}
+
+/// Text whose spacing the web keeps, such as a description or lyrics.
+pub(crate) fn preformatted_text(value: &Value) -> String {
     if let Some(s) = value["simpleText"].as_str() {
         return s.to_owned();
     }

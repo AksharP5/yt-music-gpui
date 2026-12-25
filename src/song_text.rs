@@ -2,7 +2,10 @@
 
 use crate::{
     auth::Session,
-    catalog::{BrowseLink, Catalog, ORIGIN, Page, entries, read_response, text, thumbnail},
+    catalog::{
+        BrowseLink, Catalog, ORIGIN, Page, entries, preformatted_text, read_response, text,
+        thumbnail,
+    },
     latest_worker::{self, LatestWorker},
 };
 use anyhow::{Context, Result, ensure};
@@ -175,7 +178,7 @@ fn parse_lyrics(response: &Value) -> Result<Lyrics> {
     let shelf = entries(&response["contents"]["sectionListRenderer"]["contents"])
         .find_map(|section| section.get("musicDescriptionShelfRenderer"))
         .context(NO_LYRICS)?;
-    let lyrics = text(&shelf["description"]);
+    let lyrics = preformatted_text(&shelf["description"]);
     ensure!(!lyrics.trim().is_empty(), NO_LYRICS);
     let source = Some(text(&shelf["footer"])).filter(|line| !line.trim().is_empty());
     Ok(Lyrics {

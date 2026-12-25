@@ -635,6 +635,21 @@ fn parses_durations_without_accepting_metadata() {
 }
 
 #[test]
+fn names_show_several_spaces_in_a_row_as_one() {
+    let row = json!({"musicResponsiveListItemRenderer": {
+        "playlistItemData":{"videoId":"abcdefghijk"},
+        "flexColumns":[
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"A song   (Live)"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"An  artist","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist"}}}]}}}
+        ]
+    }});
+    let track = parsed_track(&row);
+    assert_eq!(track.title, "A song (Live)");
+    assert_eq!(track.artist, "An artist");
+    assert_eq!(track.artist_runs()[0].label(), "An artist");
+}
+
+#[test]
 fn song_requires_a_real_video_id_and_title() {
     let row = json!({"musicResponsiveListItemRenderer": {
         "playlistItemData":{"videoId":"abcdefghijk"},
