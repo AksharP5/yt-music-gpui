@@ -260,7 +260,26 @@ const ROBOTO_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/RobotoMono-Bold.
 
 pub fn load_fonts(cx: &App) -> anyhow::Result<()> {
     cx.text_system()
-        .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())
+        .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(*font)).collect())?;
+    #[cfg(target_os = "linux")]
+    warm_fonts(cx);
+    Ok(())
+}
+
+/// Text in a weight not used before opens every installed font to find its match. Doing that
+/// here keeps it off the main thread, one weight at a time so drawn text never waits for all.
+#[cfg(target_os = "linux")]
+fn warm_fonts(cx: &App) {
+    use gpui::FontWeight;
+
+    let text = cx.text_system().clone();
+    cx.background_executor()
+        .spawn(async move {
+            for weight in [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::BOLD] {
+                text.prewarm_fonts(&[Font { weight, ..roboto() }]);
+            }
+        })
+        .detach();
 }
 
 pub fn ensure_mono_font(cx: &App) {
