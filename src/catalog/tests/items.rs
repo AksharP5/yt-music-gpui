@@ -1114,6 +1114,20 @@ fn search_collection_rows_keep_the_services_new_release_badge() {
 }
 
 #[test]
+fn a_live_video_row_keeps_its_badge() {
+    let row = |badges: Value| {
+        parse_item(&json!({"musicResponsiveListItemRenderer":{
+            "title":{"runs":[{"text":"lofi hip hop radio"}]},
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "badges":badges
+        }}))
+    };
+    let badge = json!([{"liveBadgeRenderer":{"label":{"runs":[{"text":"Live"}]}}}]);
+    assert!(matches!(row(badge), Some(Item::Track(track)) if track.details.live));
+    assert!(matches!(row(json!([])), Some(Item::Track(track)) if !track.details.live));
+}
+
+#[test]
 fn music_videos_offer_no_song_credits() {
     let row = |kind: &str| {
         json!({"contents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{

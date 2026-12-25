@@ -109,6 +109,9 @@ pub(super) const AVAILABLE_AT_PRINT: &str =
 /// this, opening anyway shows a failure instead of an endless loading track.
 const LONGEST_AD: Duration = Duration::from_secs(60);
 
+/// Part of the path of every live stream's playlist.
+const LIVE_SOURCE: &str = "/source/yt_live_broadcast/";
+
 pub(super) struct ResolvedStream {
     pub(super) key: StreamKey,
     pub(super) url: String,
@@ -116,6 +119,8 @@ pub(super) struct ResolvedStream {
     pub(super) expires: SystemTime,
     /// When YouTube serves the stream, if that is still ahead. See AVAILABLE_AT_PRINT.
     pub(super) available: Option<SystemTime>,
+    /// A live video's sound. mpv can't join two streams it can't seek in one EDL.
+    pub(super) live_audio: Option<String>,
     /// A validated timedtext URL. Only video streams keep one: captions draw over the video.
     pub(super) captions: Option<String>,
 }
@@ -176,16 +181,18 @@ impl ResolvedStream {
         // A link without an expiry is only trusted briefly.
         let expires = expires.unwrap_or(now + Duration::from_secs(5 * 60));
         ensure!(expires > now, "Prepared stream expired");
-        let url = if urls.len() == 1 {
-            urls[0].to_owned()
-        } else {
-            format!(
-                "edl://%{}%{};!new_stream;%{}%{}",
-                urls[0].len(),
-                urls[0],
-                urls[1].len(),
-                urls[1]
-            )
+        let mut live_audio = None;
+        let url = match urls[..] {
+            [video, audio] if video.contains(LIVE_SOURCE) => {
+                live_audio = Some(audio.to_owned());
+                video.to_owned()
+            }
+            [video, audio] => format!(
+                "edl://%{}%{video};!new_stream;%{}%{audio}",
+                video.len(),
+                audio.len(),
+            ),
+            _ => urls[0].to_owned(),
         };
         Ok(Self {
             key,
@@ -193,8 +200,14 @@ impl ResolvedStream {
             gain_db,
             expires,
             available,
+            live_audio,
             captions: None,
         })
+    }
+
+    /// Whether the video is streaming live now, rather than a recording.
+    pub(super) fn is_live(&self) -> bool {
+        self.url.contains(LIVE_SOURCE)
     }
 
     pub(super) fn select(key: StreamKey, selection: native::Selection) -> Result<Self> {
@@ -849,6 +862,7 @@ pub(super) mod tests {
     use crate::auth::PlaybackCredentials;
     #[cfg(unix)]
     use crate::os::IpcStream;
+    use crate::player::PlayOptions;
     use crate::player::command_channel;
     #[cfg(unix)]
     use crate::player::{
@@ -1596,6 +1610,39 @@ YtMusicAccountIE._real_extract = extract
         ] {
             assert_eq!(stream_refresh_time(path), None);
         }
+    }
+
+    #[test]
+    fn a_live_video_plays_from_now_with_its_sound() {
+        let playlist = |itag: u16| {
+            format!(
+                "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1/ei/x\
+                 /itag/{itag}/source/yt_live_broadcast/live/1/playlist/index.m3u8"
+            )
+        };
+        let key = StreamKey {
+            url: "https://music.youtube.com/watch?v=abcdefghijk".into(),
+            quality: AudioQuality::Normal,
+            video: Some(VideoQuality::P720),
+        };
+        let (video, audio) = (playlist(232), playlist(234));
+        let stream = ResolvedStream::parse(
+            key,
+            format!("{video}\n{audio}\n").as_bytes(),
+            0.,
+            SystemTime::now(),
+        )
+        .unwrap();
+        let command = stream.load_command(
+            "Radio",
+            PlayOptions {
+                start: 42.5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(command["url"], video);
+        assert_eq!(command["options"]["audio-file"], audio);
+        assert!(command["options"]["start"].is_null());
     }
 
     #[test]

@@ -439,6 +439,9 @@ pub struct TrackDetails {
     /// blocked video. The row stays visible but never joins a queue.
     #[serde(skip)]
     pub unavailable: bool,
+    /// A video that is streaming live now.
+    #[serde(skip)]
+    pub live: bool,
 }
 
 impl TrackDetails {

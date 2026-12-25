@@ -4,7 +4,7 @@ use crate::os::{AsWaitable, IpcStream, Waitable, Waker};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString, c_char, c_int, c_void},
     io::{ErrorKind, Read, Write},
     path::Path,
@@ -461,6 +461,28 @@ pub(super) fn load_command(url: &str, title: &str, gain_db: f64, options: PlayOp
     }})
 }
 
+impl ResolvedStream {
+    pub(super) fn load_command(&self, title: &str, options: PlayOptions) -> Value {
+        let mut command = load_command(&self.url, title, self.gain_db, options);
+        if self.is_live()
+            && let Some(options) = command["options"].as_object_mut()
+        {
+            options.remove("start");
+            // With its HLS workarounds, mpv first seeks a live stream to the start of its
+            // rewind window, often an hour back. FFmpeg 9.1 made these streams seekable.
+            options.insert("demuxer-lavf-hacks".into(), json!("no"));
+            // One of the workarounds passed this on to the segments' connections.
+            options.insert("demuxer-lavf-o".into(), json!("tls_verify=1"));
+            if let Some(audio) = &self.live_audio {
+                options.insert("audio-file".into(), json!(audio));
+                // The two playlists can start a segment apart, so keep YouTube's timestamps.
+                options.insert("rebase-start-time".into(), json!("no"));
+            }
+        }
+        command
+    }
+}
+
 /// Owns the socket and its unread messages across both request and event reads.
 pub(super) struct MpvConnection {
     socket: IpcStream,
@@ -693,6 +715,10 @@ pub(super) struct PlaybackState {
     pub(super) position_observer: u64,
     /// Caption URLs of the loaded and upcoming tracks, by track ID.
     pub(super) captions: HashMap<u64, String>,
+    /// Which of the loaded and upcoming tracks stream live.
+    pub(super) live: HashSet<u64>,
+    /// Where in its rewind window the loaded live stream started playing.
+    pub(super) live_origin: Option<f64>,
     pub(super) captions_enabled: bool,
     /// Whether the loaded file has its caption track. mpv drops it with the file.
     pub(super) captions_added: bool,
@@ -840,14 +866,22 @@ impl PlaybackState {
         Ok(stopped_on_failure)
     }
 
-    /// Remember the captions of a stream mpv is about to load as `track_id`.
-    pub(super) fn load_captions(&mut self, track_id: u64, stream: &ResolvedStream) {
+    /// Remember what mpv can't tell about a stream it is about to load as `track_id`.
+    pub(super) fn remember_stream(&mut self, track_id: u64, stream: &ResolvedStream) {
         let keep = [self.current, self.desired, self.upcoming];
-        self.captions
-            .retain(|id, _| *id != track_id && keep.contains(&Some(*id)));
+        let kept = |id: &u64| *id != track_id && keep.contains(&Some(*id));
+        self.captions.retain(|id, _| kept(id));
+        self.live.retain(kept);
         if let Some(url) = &stream.captions {
             self.captions.insert(track_id, url.clone());
         }
+        if stream.is_live() {
+            self.live.insert(track_id);
+        }
+    }
+
+    fn plays_live(&self) -> bool {
+        self.current.is_some_and(|id| self.live.contains(&id))
     }
 
     /// Show or hide captions on the loaded file. mpv fetches the track the
@@ -1049,6 +1083,7 @@ impl PlaybackState {
                 self.seekable = false;
                 self.position = None;
                 self.duration = None;
+                self.live_origin = None;
                 self.accepted_seek_target = None;
                 #[cfg(target_os = "macos")]
                 {
@@ -1081,6 +1116,7 @@ impl PlaybackState {
                     track_id,
                     paused: self.paused,
                     captions: self.captions.contains_key(&track_id),
+                    live: self.live.contains(&track_id),
                 });
                 if self.seekable {
                     let _ = events.send_blocking(PlayerEvent::Seekable {
@@ -1174,6 +1210,9 @@ impl PlaybackState {
         let end_position = seek_target.map_or(position, |target| position.max(target));
         match reason {
             Some("error") => Some(position),
+            // A live stream's link expires after about six hours, and mpv calls that and a
+            // lost connection EOF. Only another lookup tells whether the stream is over.
+            Some("eof") if self.plays_live() => Some(position),
             // libmpv also calls a truncated download EOF. Leave room for
             // duration rounding and a user's seek to the end of the track.
             Some("eof") if end_position + 5. < self.duration? => Some(position),
@@ -1202,8 +1241,9 @@ impl PlaybackState {
             }
             ("loaded-seekable", track_id) => {
                 if self.loaded && self.current == Some(track_id) && self.desired == Some(track_id) {
-                    self.seekable =
-                        value["error"] == "success" && value["data"].as_bool().unwrap_or(false);
+                    self.seekable = value["error"] == "success"
+                        && value["data"].as_bool().unwrap_or(false)
+                        && !self.plays_live();
                     let _ = events.send_blocking(PlayerEvent::Seekable {
                         track_id,
                         seekable: self.seekable,
@@ -1215,6 +1255,7 @@ impl PlaybackState {
                     && self.current == Some(track_id)
                     && self.desired == Some(track_id)
                     && value["error"] == "success"
+                    && !self.plays_live()
                     && let Some(seconds) =
                         value["data"].as_f64().filter(|seconds| seconds.is_finite())
                 {
@@ -1375,7 +1416,7 @@ impl PlaybackState {
             return;
         }
         if value["name"] == "seekable" && self.current.is_some() && self.current == self.desired {
-            self.seekable = value["data"].as_bool().unwrap_or(false);
+            self.seekable = value["data"].as_bool().unwrap_or(false) && !self.plays_live();
         }
         if value["name"] == "pause"
             && self.current.is_some()
@@ -1397,7 +1438,11 @@ impl PlaybackState {
         else {
             return;
         };
+        let live = self.plays_live();
         match value["name"].as_str() {
+            // mpv measures a live stream only as far as it has downloaded.
+            Some("duration" | "demuxer-cache-time") if live => {}
+            Some("time-pos") if live && !self.restarted => {}
             Some("time-pos")
                 if self.seek.is_none()
                     && self.next_seek.is_none()
@@ -1408,6 +1453,12 @@ impl PlaybackState {
                     .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
                 else {
                     return;
+                };
+                let seconds = if live {
+                    let origin = *self.live_origin.get_or_insert(seconds);
+                    self.start + (seconds - origin).max(0.)
+                } else {
+                    seconds
                 };
                 let prev_position = self.position.replace(seconds);
                 let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
@@ -2572,6 +2623,7 @@ pub(super) mod tests {
             gain_db: 0.,
             expires: SystemTime::now() + Duration::from_secs(60),
             available: None,
+            live_audio: None,
             captions: Some(captions.into()),
         };
         let mut playback = Playback::new(PlaybackState {
@@ -2579,7 +2631,7 @@ pub(super) mod tests {
             entries: HashMap::from([(5, 2)]),
             ..Default::default()
         });
-        playback.state.load_captions(2, &stream);
+        playback.state.remember_stream(2, &stream);
         socket.pending =
             b"{\"event\":\"start-file\",\"playlist_entry_id\":5}\n{\"event\":\"file-loaded\"}\n"
                 .to_vec();
@@ -2633,6 +2685,42 @@ pub(super) mod tests {
                 json!(["set_property", "sub-visibility", true]),
             ]
         );
+    }
+
+    #[test]
+    fn a_live_stream_counts_from_where_it_joined_and_reconnects_when_it_stops() {
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(2),
+            entries: HashMap::from([(5, 2)]),
+            // It played for 40 seconds before this link.
+            start: 40.,
+            live: HashSet::from([2]),
+            ..Default::default()
+        });
+        let property = |name: &str, data: Value| json!({"event":"property-change","id":1,"name":name,"data":data});
+        playback.message(json!({"event":"start-file","playlist_entry_id":5}));
+        playback.message(property("seekable", json!(true)));
+        playback.message(json!({"event":"file-loaded"}));
+        playback.message(property("time-pos", json!(0.)));
+        playback.message(json!({"event":"playback-restart"}));
+        playback.message(property("duration", json!(3599.9)));
+        playback.message(property("time-pos", json!(3585.)));
+        playback.message(property("time-pos", json!(3587.5)));
+        playback.message(json!({"event":"end-file","playlist_entry_id":5,"reason":"eof"}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Started { live: true, .. })
+        ));
+        for expected in [40., 42.5] {
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::Position { seconds, .. }) if seconds == expected
+            ));
+        }
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::StreamInterrupted { seconds: 42.5, .. })
+        ));
     }
 
     #[test]
@@ -3041,6 +3129,7 @@ pub(super) mod tests {
                 track_id: 1,
                 paused: true,
                 captions: true,
+                live: false,
             })
         ));
 

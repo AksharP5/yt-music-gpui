@@ -14,6 +14,8 @@ pub(in crate::app) struct Transport {
     pub(in crate::app) can_go_next: bool,
     /// Seconds of the selected song, or 0 when unknown.
     pub(in crate::app) duration: f64,
+    /// A live stream has no length and nothing to restart.
+    pub(in crate::app) live: bool,
 }
 
 impl Transport {
@@ -45,6 +47,18 @@ impl Transport {
             duration: queue
                 .current()
                 .map_or(0., |track| track_duration(track, measured)),
+            live: false,
+        }
+    }
+
+    /// How far along the seek bar `seconds` is.
+    pub(in crate::app) fn fraction(&self, seconds: f64) -> f32 {
+        if self.live {
+            1.
+        } else if self.duration > 0. {
+            (seconds / self.duration).clamp(0., 1.) as f32
+        } else {
+            0.
         }
     }
 }
@@ -116,17 +130,19 @@ impl Music {
             || self.radio_request.is_some()
             || seed_available
             || (self.active_id.is_some() && self.now_playing.is_none());
+        let live = self.plays_live();
+        let position = if live { 0. } else { self.playback_position() };
         let transport = Transport::new(
             &self.library,
             self.playback,
-            self.playback_position(),
+            position,
             self.measured_duration.as_ref(),
             more_songs,
             recommendations,
             skip,
         );
         if self.player.is_some() {
-            return transport;
+            return Transport { live, ..transport };
         }
         Transport {
             can_go_previous: false,

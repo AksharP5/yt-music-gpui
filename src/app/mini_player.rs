@@ -225,11 +225,7 @@ impl Music {
         let theme = self.theme;
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
-        let progress = if transport.duration > 0. {
-            (self.playback_position() / transport.duration).clamp(0., 1.) as f32
-        } else {
-            0.
-        };
+        let progress = transport.fraction(self.playback_position());
         let title = self
             .library
             .queue

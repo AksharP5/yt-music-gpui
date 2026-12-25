@@ -962,13 +962,23 @@ impl Music {
                         self.theme,
                     ))
                     .child(
-                        self.byline(
-                            track.details.explicit,
-                            vec![CreditRun::Plain(track.artist.clone())],
-                            text,
-                            cx,
-                        )
-                        .text_color(rgb(SECONDARY)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(track.details.live, |line| {
+                                line.child(pages::items::live_badge())
+                            })
+                            .child(
+                                self.byline(
+                                    track.details.explicit,
+                                    vec![CreditRun::Plain(track.artist.clone())],
+                                    text,
+                                    cx,
+                                )
+                                .flex_1()
+                                .text_color(rgb(SECONDARY)),
+                            ),
                     ),
             )
             .child(

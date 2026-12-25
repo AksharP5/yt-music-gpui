@@ -369,6 +369,9 @@ impl Music {
             self.measured_duration.as_ref(),
             completed,
         );
+        if self.plays_live() {
+            self.library.last_position = None;
+        }
         if finished.had_active {
             self.save_positions();
         }

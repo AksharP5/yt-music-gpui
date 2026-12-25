@@ -550,6 +550,7 @@ impl Music {
             discord: None,
             seekable: false,
             captions_track: None,
+            live_track: None,
             video: None,
             player_open: false,
             open_player_on_queue: false,

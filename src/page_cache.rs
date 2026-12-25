@@ -631,7 +631,8 @@ impl CachedTrack {
                 ..Default::default()
             },
         };
-        let flags = u8::from(d.wide_thumbnail) | (u8::from(d.unavailable) << 1);
+        let flags =
+            u8::from(d.wide_thumbnail) | (u8::from(d.unavailable) << 1) | (u8::from(d.live) << 2);
         let (page_link, show_link) = d.episode.as_ref().map_or((None, None), |ep| {
             (ep.page_link.clone(), ep.show_link.clone())
         });
@@ -687,6 +688,7 @@ impl CachedTrack {
         track.details.in_library = self.7;
         track.details.wide_thumbnail = (self.8 & 1) != 0;
         track.details.unavailable = (self.8 & 2) != 0;
+        track.details.live = (self.8 & 4) != 0;
         if let Some(ep) = &mut track.details.episode {
             ep.page_link = self.9;
             ep.show_link = self.10;
