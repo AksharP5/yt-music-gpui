@@ -642,13 +642,19 @@ impl Music {
                     .children(cards.by_ref().take(rows))
             })
             .collect::<Vec<_>>();
+        // The web clips cards at the column's edges; a keyboard focus ring needs room past them.
+        let ringed = window.last_input_was_keyboard()
+            && column_focus
+                .iter()
+                .any(|focus| focus.contains_focused(window, cx));
+        let ring = if ringed { FOCUS_RING } else { px(0.) };
         let contents = div()
             .id(("carousel", index))
-            .w(px(viewport + 8.))
+            .w(px(viewport) + ring * 2.)
             .min_w_0()
-            .p(px(4.))
-            .m(px(-4.))
-            .ml(px(-4. - lead))
+            .p(ring)
+            .m(-ring)
+            .ml(-ring - px(lead))
             .flex()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
@@ -1342,7 +1348,7 @@ impl Music {
             .line_clamp(2)
             .text_ellipsis()
             .hanging_space(page.text_size())
-            .child(left_to_right(track.title.clone()));
+            .child(hanging_text(&track.title));
         let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
             title
                 .id(("episode-row-title", id))

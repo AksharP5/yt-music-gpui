@@ -1423,9 +1423,15 @@ pub(in crate::app) trait HangingSpace: Styled + Sized {
 
 impl<E: Styled> HangingSpace for E {}
 
+/// Text for a [`HangingSpace`] box. Its last word gets a space too, or it would fit a box that is
+/// a space too narrow for it.
+pub(in crate::app) fn hanging_text(text: &str) -> SharedString {
+    format!("{}{text} ", ltr_mark(text)).into()
+}
+
 pub(in crate::app) fn hanging_space(text_size: f32) -> f32 {
     const ROBOTO_SPACE: f32 = 507. / 2048.;
-    text_size * ROBOTO_SPACE
+    (text_size * ROBOTO_SPACE).ceil()
 }
 
 /// Places a line of text boxes. GPUI rounds each box up to whole pixels, which would push the
