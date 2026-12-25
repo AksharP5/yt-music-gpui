@@ -642,12 +642,14 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 assert!(matches!(view.account_operation, Some(AccountOperation::RefreshFailed { .. })));
                 assert!(view.playback_jobs.captured().is_empty());
                 view.toggle_play(cx);
-                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Pause during failed recovery must retry the pending read"); };
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Play after a failed recovery must retry the pending read"); };
+                assert!(matches!(view.playback, Playback::Loading { paused: false, .. }), "The player showed Play");
+                view.toggle_play(cx);
                 view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 assert!(matches!(&job.query, PlaybackQuery::Watch { track, mode: WatchMode::Issued } if track.id == "invalid-first"));
                 assert!(job.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &original)));
-                assert!(view.pending_advance.is_some_and(|pending| pending.is_queue() && pending.intent().playback.is_paused()) && view.playback.is_paused(), "Recovery must keep the pause pressed while it failed");
+                assert!(view.pending_advance.is_some_and(|pending| pending.is_queue() && pending.intent().playback.is_paused()) && view.playback.is_paused(), "Recovery must keep the pause pressed meanwhile");
                 assert!(view.error.is_none() && commands.is_empty());
                 let watch = Watch { current: Some(track("invalid-first")), current_index: Some(0), queue: vec![track("invalid-first"), track("invalid-second")], source: None, lyrics: None, related: None, comments: None, alternatives: None, continuation: None, source_target: None, shuffle: None, chips: Vec::new() };
                 view.playback_result(job.watch_result(Ok(watch)), cx);

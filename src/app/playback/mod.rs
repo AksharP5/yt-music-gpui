@@ -498,11 +498,11 @@ impl PlaybackIntent {
             Self::Queue { paused, .. } => *paused,
         }
     }
-    pub(in crate::app) fn toggle_pause(&mut self) {
+    pub(in crate::app) fn set_paused(&mut self, paused: bool) {
         match self {
-            Self::Advance(intent) => intent.playback = intent.playback.toggled(),
-            Self::Track(track) => track.paused = !track.paused,
-            Self::Queue { paused, .. } => *paused = !*paused,
+            Self::Advance(intent) => intent.playback = intent.playback.with_pause(paused),
+            Self::Track(track) => track.paused = paused,
+            Self::Queue { paused: queue, .. } => *queue = paused,
         }
     }
 }
@@ -1191,7 +1191,9 @@ impl Music {
                 .and_then(AccountOperation::pending_playback)
         {
             if let Some(intent) = resume {
-                intent.toggle_pause();
+                // Reconnecting failed, so the player shows Play.
+                let paused = self.playback != Playback::Stopped && !intent.is_paused();
+                intent.set_paused(paused);
             } else if self.library.queue.current().is_some() {
                 self.play_current(cx);
                 return;
