@@ -141,6 +141,11 @@ impl CollectionPlayback {
         &self.id
     }
 
+    /// The song the chosen action names to start with.
+    pub fn first_song(&self) -> Option<&str> {
+        self.target().ok()?.video_id()
+    }
+
     pub fn watch(&mut self, catalog: &Catalog) -> Result<Watch> {
         if self.actions.is_none() {
             let page = catalog.browse(&BrowseLink::new(&self.id, "Queued collection"))?;

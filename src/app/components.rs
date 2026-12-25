@@ -99,6 +99,18 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
             cx.listener(move |view, _, _, _| view.press_song(&id)),
         )
     }
+
+    /// Starts fetching `query`'s queue when the left button goes down here, so the click that
+    /// plays it starts sooner. The page behind the button isn't fetched for that press.
+    fn queue_press(self, query: PlaybackQuery, cx: &Context<Music>) -> Self {
+        self.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                cx.stop_propagation();
+                view.press_queue(&query);
+            }),
+        )
+    }
 }
 
 impl<T: InteractiveElement> PageLink for T {}

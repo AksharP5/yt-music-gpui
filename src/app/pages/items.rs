@@ -8,7 +8,7 @@ use crate::catalog::{ChartMovement, ChartRank, CreditRun};
 const THUMBNAIL_SCRIM: u32 = 0x000000cc;
 
 impl Item {
-    pub(super) fn track(&self) -> Option<&Track> {
+    pub(in crate::app) fn track(&self) -> Option<&Track> {
         match self {
             Self::Track(track) => Some(track),
             _ => None,
@@ -1161,6 +1161,7 @@ impl Music {
                     .aria_label(format!("Play {}", item.title()))
                     .keyboard_control(self.theme)
                     .cursor_pointer()
+                    .queue_press(play.clone(), cx)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);
@@ -1415,11 +1416,13 @@ impl Music {
                 })
                 .child(icon("play", 24., self.theme.text));
             hover = hover.child(
-                play_button.on_click(cx.listener(move |view, _, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&view.focus, cx);
-                    view.start_queue(query.clone(), cx);
-                })),
+                play_button
+                    .queue_press(query.clone(), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&view.focus, cx);
+                        view.start_queue(query.clone(), cx);
+                    })),
             );
         }
         if track {

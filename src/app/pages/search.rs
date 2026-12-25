@@ -235,6 +235,7 @@ impl Music {
                     actions = actions.child(
                         result_action(id, glyph, label, position == 0, button_width, self.theme)
                             .when(phone || share_action_width, |action| action.flex_1())
+                            .queue_press(query.clone(), cx)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 window.focus(&view.focus, cx);
