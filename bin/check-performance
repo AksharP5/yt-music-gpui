@@ -23,6 +23,7 @@ MEASURES = ("size", "playback", "startup")
 # any increase fails.
 BUDGETS = (
     ("size", "Stripped binary", "binary_bytes", "bytes"),
+    ("startup", "Stripped binary without link-time optimization", "startup_binary_bytes", "bytes"),
     ("playback", "First play", "first_position_ms", "ms"),
     ("playback", "Warm switch", "warm_switch_ms", "ms"),
     ("playback", "Requests for a prepared play", "prepared_play_requests", "requests"),
@@ -396,6 +397,8 @@ def main():
             for name in names:
                 results[name] |= measure_playback(executable(builds / name / "playback"), home)
         if "startup" in measures:
+            for name in names:
+                results[name]["startup_binary_bytes"] = (builds / name / "startup").stat().st_size
             startup = measure_startup({name: executable(builds / name / "startup") for name in reversed(names)}, home, scratch)
             if startup is None:
                 notes.append("Startup was not measured: no X display.")

@@ -32,4 +32,5 @@ if ! fetch_packages; then
   printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee "$mirrors" > /dev/null
   fetch_packages
 fi
-sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
+# The runner is thrown away afterwards, so dpkg doesn't need to flush every file to disk.
+sudo apt-get "${apt_sources[@]}" -o Dpkg::Options::=--force-unsafe-io install -y --no-install-recommends --no-download "${packages[@]}"

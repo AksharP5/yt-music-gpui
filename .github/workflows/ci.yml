@@ -22,15 +22,15 @@ env:
   CARGO_BUILD_JOBS: 4
 
 # GitHub runs 20 jobs at a time across all of the owner's repositories, so Linux jobs can wait there
-# for a long time. Pull requests from this repository use the runner that the LINUX_RUNNER variable
-# names instead. Forks, main and releases stay on GitHub, and so does everything without the variable.
+# for a long time. The LINUX_RUNNER variable names a runner to use instead. Main uses it too, because
+# a build cache only works on the kind of machine that saved it. Forks and releases stay on GitHub.
 jobs:
   # Branches must be up to date to merge, so a squash merge gives main exactly the files its pull
   # request tested. Main then runs again only when the merge could change the build caches. If
   # GitHub can't be asked, everything runs.
   tested:
     if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -60,7 +60,7 @@ jobs:
   check:
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup
@@ -94,10 +94,12 @@ jobs:
         id: python
         with:
           python-version: "3.x"
+          # Its PKG_CONFIG_PATH would make cargo build the app again.
+          update-environment: false
       - name: Install the reviewed yt-dlp
         run: |
           version=$(grep -oP 'REVIEWED_VERSION = "\K[0-9.]+(?=")' src/ytdlp_account.py)
-          python -m pip install --quiet "yt-dlp==$version"
+          "${{ steps.python.outputs.python-path }}" -m pip install --quiet "yt-dlp==$version"
       - name: Test yt-dlp contracts
         env:
           YT_DLP_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
@@ -180,12 +182,13 @@ jobs:
           player::tests::verifies_https_with_the_installed_libmpv
 
   # Each measure needs its own long build, so each gets a machine. The base was built and saved as
-  # the candidate of the pull request that became it, so only the candidate is built here.
+  # the candidate of the pull request that became it, so only the candidate is built here. Building
+  # the app as released takes twice as long as the others, so only main measures its size.
   performance-measures:
     name: performance (${{ matrix.measure }})
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' && github.event_name != 'workflow_dispatch' }}
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -193,7 +196,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        measure: [size, playback, startup]
+        measure: ${{ fromJSON(github.event_name == 'pull_request' && '["playback", "startup"]' || '["size", "playback", "startup"]') }}
     env:
       MEASURE: ${{ matrix.measure }}
       # A PR checks out its merge into main, so the first parent is the main it is
@@ -253,7 +256,7 @@ jobs:
   performance:
     needs: [tested, performance-measures]
     if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' && github.event_name != 'workflow_dispatch' }}
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     steps:
       - env:
           RESULT: ${{ needs.performance-measures.result }}
@@ -264,7 +267,7 @@ jobs:
   native:
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

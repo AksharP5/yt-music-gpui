@@ -13,7 +13,9 @@ runs:
     - name: Install system libraries
       if: runner.os == 'Linux'
       shell: bash
-      run: bash "$GITHUB_ACTION_PATH/install-linux" /etc/apt/apt-mirrors.txt
+      run: |
+        echo "CARGO_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
+        bash "$GITHUB_ACTION_PATH/install-linux" /etc/apt/apt-mirrors.txt
     # mpv's own LGPL build, pinned by checksum. The app loads libmpv-2.dll at run time.
     - name: Install libmpv
       if: runner.os == 'Windows'
