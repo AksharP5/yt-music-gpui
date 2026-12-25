@@ -298,7 +298,7 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
             shelf.layout = ShelfLayout::Cards;
             shelf.items = vec![
                 artist("Al Bo", false),
-                artist("Maestro Blinkers", false),
+                artist("Maestro - Blink", false),
                 artist("The Longest Name Any Band Has Ever Had", false),
                 artist("Mo Blinkersons", true),
             ];
@@ -310,11 +310,15 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
             let layouts = &cx.global::<CardSubtitles>().layouts;
             layouts[layouts.len() - 4..]
                 .iter()
-                .map(|layout| layout.wrapped_text().replace('\u{a0}', " "))
+                .map(|layout| {
+                    let text = layout.wrapped_text();
+                    let text = text.replace('\u{a0}', " ").replace('\u{feff}', "");
+                    text.trim_end().to_owned()
+                })
                 .collect::<Vec<_>>()
         });
         assert_eq!(drawn[0], "Album • Al Bo");
-        assert_eq!(drawn[1], "Album • \nMaestro Blinkers");
+        assert_eq!(drawn[1], "Album • \nMaestro - Blink");
         assert!(
             drawn[2].starts_with("Album • \nThe Longest"),
             "a name wider than the card starts its own line: {:?}",

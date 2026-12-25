@@ -3,6 +3,7 @@
 use super::super::*;
 use super::{PageLayout, Tier, shelves::ShelfSize};
 use crate::catalog::{ChartMovement, ChartRank, CreditRun};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Web row thumbnails dim to this on hover behind the play glyph.
 const THUMBNAIL_SCRIM: u32 = 0x000000cc;
@@ -75,7 +76,26 @@ struct CardSubtitle {
     runs: Vec<CreditRun>,
     indent: String,
     width: Pixels,
+    hanging: bool,
     view: WeakEntity<Music>,
+}
+
+/// The text with a joiner at each place a line could break.
+fn glued(text: &str) -> String {
+    let part_of_word = |part: &str| {
+        part.chars()
+            .all(|ch| ch.is_alphanumeric() && ch < '\u{2e80}')
+    };
+    let mut glued = String::with_capacity(text.len());
+    let mut in_word = true;
+    for part in text.graphemes(true) {
+        let was_in_word = std::mem::replace(&mut in_word, part_of_word(part));
+        if !glued.is_empty() && !(was_in_word && in_word) {
+            glued.push('\u{feff}');
+        }
+        glued.push_str(if part == " " { "\u{a0}" } else { part });
+    }
+    glued
 }
 
 /// The web moves a link to the next line whole, and breaks inside it only when it is wider
@@ -92,7 +112,7 @@ fn unbroken_link(label: &str, starts_text: bool, width: Pixels, window: &Window)
         )
         .width;
     if label_width <= width {
-        label.replace(' ', "\u{a0}")
+        glued(label)
     } else if starts_text {
         label.to_owned()
     } else {
@@ -125,6 +145,9 @@ impl RenderOnce for CardSubtitle {
                     links.push(link);
                 }
             }
+        }
+        if self.hanging {
+            text.push(' ');
         }
         let focus =
             window.use_keyed_state("card-subtitle-links", cx, |_, _| Vec::<FocusHandle>::new());
@@ -392,8 +415,13 @@ pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> D
         // without an ellipsis.
         .max_h(px(text_size * 1.2 * 2.))
         .overflow_hidden()
-        .when(artist, |title| title.text_center())
-        .child(left_to_right(title.to_owned()))
+        .map(|line| {
+            if artist {
+                line.text_center().child(left_to_right(title.to_owned()))
+            } else {
+                line.child(hanging_text(title))
+            }
+        })
 }
 
 /// The line under a card's picture that holds its title link.
@@ -741,7 +769,7 @@ impl Music {
                             .font_weight(FontWeight::MEDIUM)
                             .line_clamp(2)
                             .text_ellipsis()
-                            .child(link.title.clone()),
+                            .child(hanging_text(&link.title)),
                     ),
             )
             .page_link(Route::Browse(link.clone()), cx)
@@ -1660,6 +1688,7 @@ impl Music {
         lines: usize,
         cx: &Context<Self>,
     ) -> Div {
+        let centered = matches!(item.artwork_shape(), ArtworkShape::Circle);
         let indent = item.badge_indent(text_size);
         let subtitle = match item {
             Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
@@ -1667,11 +1696,19 @@ impl Music {
                     runs: collection.details.subtitle_runs.clone(),
                     indent,
                     width: px(width),
+                    hanging: !centered,
                     view: cx.weak_entity(),
                 }
                 .into_any_element()
             }
-            _ => left_to_right(format!("{indent}{}", item.card_subtitle())).into_any_element(),
+            _ => {
+                let text = format!("{indent}{}", item.card_subtitle());
+                if centered {
+                    left_to_right(text).into_any_element()
+                } else {
+                    hanging_text(&text).into_any_element()
+                }
+            }
         };
         let (pinned, explicit) = (item.pinned(), item.explicit());
         let badge = |name, size| {
@@ -1688,10 +1725,7 @@ impl Music {
             .text_size(px(text_size))
             .line_height(relative(1.2))
             .text_color(self.theme.muted)
-            .when(
-                matches!(item.artwork_shape(), ArtworkShape::Circle),
-                |line| line.text_center(),
-            )
+            .when(centered, |line| line.text_center())
             .when(pinned || explicit, |line| {
                 line.child(
                     div()
@@ -1706,9 +1740,9 @@ impl Music {
             })
             .child(
                 div()
-                    .w_full()
                     .line_clamp(lines)
                     .text_ellipsis()
+                    .when(!centered, |line| line.hanging_space(text_size))
                     .child(subtitle),
             )
     }

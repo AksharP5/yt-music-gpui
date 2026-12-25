@@ -1163,7 +1163,7 @@ impl Music {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|title| title.underline())
-            .child(left_to_right(track.title.clone()))
+            .child(hanging_text(&track.title))
             .page_link(Route::Browse(link.clone()), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.navigate(Route::Browse(link.clone()), cx);
@@ -1221,7 +1221,7 @@ impl Music {
                                 .text_ellipsis()
                                 .hanging_space(text_size)
                                 .text_color(self.theme.muted)
-                                .child(left_to_right(description)),
+                                .child(hanging_text(&description)),
                         )
                     })
                     .when(!byline.is_empty(), |row| {
