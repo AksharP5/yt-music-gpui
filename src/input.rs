@@ -541,10 +541,10 @@ impl SearchInput {
         if range.is_empty() {
             let caret = range.start;
             let target = boundary(self, caret);
-            if target == caret
-                && let Some(window) = bell
-            {
-                window.play_system_bell();
+            if target == caret {
+                if let Some(window) = bell {
+                    window.play_system_bell();
+                }
                 return;
             }
             range = caret.min(target)..caret.max(target);
@@ -627,6 +627,8 @@ impl SearchInput {
         self.selection_reversed = false;
         self.marked_range = None;
         self.typing = false;
+        self.goal_x = None;
+        self.follow_caret = true;
         current
     }
 
@@ -852,8 +854,12 @@ impl EntityInputHandler for SearchInput {
             .map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.marked_range = None;
+    /// Accept the composed text as typed, so owners hear about it like any other edit.
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            cx.emit(InputEvent::Changed);
+            cx.notify();
+        }
     }
 
     fn replace_text_in_range(
