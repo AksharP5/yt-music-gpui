@@ -861,11 +861,11 @@ fn apply_staged_files(
         manifest.insert(plan.name.to_owned(), entry.clone());
         let phase1_json = serde_json::to_vec(manifest)?;
         if let Err(error) = write_fn(&paths.manifest, &phase1_json, 0o600) {
-            rollback(paths, &applied, original_manifest_raw);
+            rollback(paths, &applied, manifest, original_manifest_raw);
             return Err(error);
         }
         if let Err(error) = write_fn(&plan.dest, &plan.content, plan.mode) {
-            rollback(paths, &applied, original_manifest_raw);
+            rollback(paths, &applied, manifest, original_manifest_raw);
             return Err(error);
         }
         applied.push(plan);
@@ -873,7 +873,7 @@ fn apply_staged_files(
             manifest.insert(plan.name.to_owned(), entry);
             let phase2_json = serde_json::to_vec(manifest)?;
             if let Err(error) = write_fn(&paths.manifest, &phase2_json, 0o600) {
-                rollback(paths, &applied, original_manifest_raw);
+                rollback(paths, &applied, manifest, original_manifest_raw);
                 return Err(error);
             }
         }
@@ -881,7 +881,12 @@ fn apply_staged_files(
     Ok(())
 }
 
-fn rollback(paths: &InstallPaths, applied: &[&FilePlan], original_manifest_raw: &[u8]) {
+fn rollback(
+    paths: &InstallPaths,
+    applied: &[&FilePlan],
+    manifest: &mut Manifest,
+    original_manifest_raw: &[u8],
+) {
     let mut all_restored = true;
     for plan in applied.iter().rev() {
         if let Some((original_bytes, mode)) = &plan.rollback_original {
@@ -910,10 +915,21 @@ fn rollback(paths: &InstallPaths, applied: &[&FilePlan], original_manifest_raw: 
             }
         }
     }
-    // Only restore the original manifest if every file rollback succeeded; otherwise keep
-    // the Phase 1 manifest on disk so `previous_sha256` allows recovery on the next attempt.
     if all_restored {
         let _ = atomic_write_safe(&paths.manifest, original_manifest_raw, 0o600);
+        return;
+    }
+    // Some files are old again and some are still new. Record both hashes for each, as Phase 1
+    // does, or the next attempt takes the restored ones for files the user changed.
+    for plan in applied {
+        if let Some(entry) = manifest.get_mut(plan.name) {
+            entry
+                .previous_sha256
+                .clone_from(&plan.previous_hash_for_phase);
+        }
+    }
+    if let Ok(mixed) = serde_json::to_vec(manifest) {
+        let _ = atomic_write_safe(&paths.manifest, &mixed, 0o600);
     }
 }
 
@@ -1694,9 +1710,11 @@ mod tests {
         .unwrap();
         assert!(result.is_err());
 
-        // The new binary could not be rolled back, so the Phase 1 manifest must remain on disk
-        // with `previous_sha256` intact instead of being overwritten by the original manifest.
+        // The new binary could not be rolled back, so the manifest on disk must accept the old
+        // and the new version of every file instead of returning to the original.
         assert_eq!(fs::read(&bin).unwrap(), new_bin);
+        let svg = paths.target("yt-music-gpui.svg").unwrap();
+        assert_eq!(fs::read(svg).unwrap(), b"<svg>v1</svg>");
         let (manifest, _) = load_and_validate_manifest(&paths).unwrap();
         assert_eq!(manifest["yt-music-gpui"].sha256, sha256_hex(new_bin));
         assert_eq!(
@@ -1704,7 +1722,7 @@ mod tests {
             Some(sha256_hex(&original_bin).as_str())
         );
 
-        // Subsequent self-update recovers cleanly using the preserved Phase 1 manifest.
+        // The next update recovers, including the files that were rolled back.
         let mut ok_write = atomic_write_safe;
         let mut hooks = InstallHooks {
             client: &client,
@@ -1719,6 +1737,7 @@ mod tests {
             write_file: &mut ok_write,
         };
         install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap();
+        assert_eq!(fs::read(svg).unwrap(), b"<svg>v2</svg>");
     }
 
     #[test]
