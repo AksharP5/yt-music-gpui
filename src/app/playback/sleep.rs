@@ -96,6 +96,10 @@ impl Music {
         if self.transport().status == media_controls::PlaybackStatus::Playing {
             self.toggle_play(cx);
             self.show_toast("Paused by the sleep timer", cx);
+        } else if let Some(pending) = &mut self.pending_advance {
+            // The song waiting for the connection must not start when it returns.
+            let intent = pending.intent_mut();
+            intent.playback = intent.playback.with_pause(true);
         }
     }
 

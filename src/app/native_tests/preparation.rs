@@ -498,6 +498,24 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
             view.sleep_minute(0, cx);
             assert!(view.toast.is_none(), "the listener had already paused");
 
+            let (active, playback) = (view.active_id.take(), view.playback);
+            view.playback = Playback::Stopped;
+            view.pending_advance = Some(crate::app::PendingAdvance::Queue {
+                intent: crate::app::QueueAdvance {
+                    natural: true,
+                    playback: Playback::loading(false),
+                },
+                failed_at: Some(Instant::now()),
+            });
+            view.set_sleep_timer(SleepChoice::Minutes(5), cx);
+            view.sleep_minute(0, cx);
+            let waiting = view.pending_advance.take().unwrap().intent();
+            assert!(
+                waiting.playback.is_paused(),
+                "music must stay off when the connection returns"
+            );
+            (view.active_id, view.playback) = (active, playback);
+
             view.toggle_play(cx);
             view.set_sleep_timer(SleepChoice::EndOfTrack, cx);
             view.player_event(PlayerEvent::Ended { track_id }, cx);
