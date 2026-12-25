@@ -705,6 +705,9 @@ impl Music {
             .map(Player::clear_credentials)
             .transpose()
             .map_err(|error| format!("{error:#}"));
+        if self.active_id.is_some() {
+            self.keep_stopped_position();
+        }
         self.retire_stream();
         self.playback = Playback::Stopped;
         self.open_account_home(cx);
@@ -1041,6 +1044,9 @@ impl Music {
                         self.cancel_playback_lookup();
                         self.reset_radio();
                         self.pending_advance = None;
+                        if self.active_id.is_some() && self.playback == Playback::Stopped {
+                            self.keep_stopped_position();
+                        }
                         self.retire_stream();
                         cx.spawn(async move |view, cx| {
                             let result = response.recv().await.unwrap_or_else(|_| Err("The player stopped before confirming the account. Restart the app.".into()));

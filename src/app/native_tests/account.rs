@@ -2038,6 +2038,29 @@ fn signing_out_discards_a_pending_save_to_playlist_collection() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn signing_out_keeps_the_place_in_the_playing_song() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let (sender, _commands) = async_channel::unbounded();
+            view.account_commands = sender;
+            view.library.queue.replace(vec![track("00000000000")], 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.position = 90.;
+            view.disconnect_account(cx);
+            assert_eq!(view.playback, Playback::Stopped);
+            assert!(view.seek_restored(30.), "the seek bar must still work");
+            let current = view.library.queue.current();
+            assert_eq!(view.listening.take_restored(current), Some(30.));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<()> {
     use crate::playlist_choices::{Choice, Choices, Destination};
 

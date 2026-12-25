@@ -1282,7 +1282,11 @@ impl Music {
         self.error = message;
         self.pending_advance = None;
         self.playback = Playback::Stopped;
-        // Play and the seek bar pick up where the stream stopped, as after a restart.
+        self.keep_stopped_position();
+    }
+
+    /// Play and the seek bar pick up where the stream stopped, as after a restart.
+    pub(in crate::app) fn keep_stopped_position(&mut self) {
         self.listening.restored = self.library.queue.current().and_then(|track| {
             listening::ListeningState::last_position_for(
                 track,
