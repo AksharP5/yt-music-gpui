@@ -605,7 +605,7 @@ impl Music {
             line.flex()
                 .items_center()
                 .gap(px(4.))
-                .child(icon("explicit", 16., gpui::white().opacity(0.7)).flex_shrink_0())
+                .child(explicit_mark())
                 .child(div().flex_1().min_w_0().truncate().child(text))
         } else {
             line.truncate().child(text)
@@ -649,7 +649,7 @@ impl Music {
                 line.flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(icon("explicit", 16., gpui::white().opacity(0.7)).flex_shrink_0())
+                    .child(explicit_mark())
             })
             .child(credits);
         full_text(line, full, self.theme)
@@ -1977,7 +1977,12 @@ impl Music {
             Item::Collection(collection)
                 if style == RowStyle::Search && collection.details.new_release =>
             {
-                Some(badge("NEW", gpui::white().opacity(0.667), gpui::black()))
+                Some(badge(
+                    "NEW",
+                    14.4,
+                    gpui::white().opacity(0.667),
+                    gpui::black(),
+                ))
             }
             _ => None,
         };
@@ -2187,20 +2192,24 @@ impl Music {
                         } else {
                             text_size
                         };
-                        let byline = self.column_byline(explicit, subtitle, size, cx);
-                        if let Some(badge) = badge {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(badge.ml(px(4.)))
-                                    .child(byline.flex_1()),
-                            )
-                        } else {
-                            d.child(byline)
-                        }
+                        let Some(badge) = badge else {
+                            return d.child(self.column_byline(explicit, subtitle, size, cx));
+                        };
+                        d.child(
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(4.))
+                                .map(|line| {
+                                    if explicit {
+                                        line.child(explicit_mark()).child(badge)
+                                    } else {
+                                        line.child(badge.ml(px(4.)))
+                                    }
+                                })
+                                .child(self.column_byline(false, subtitle, size, cx).flex_1()),
+                        )
                     },
                 ),
             )
@@ -2531,8 +2540,11 @@ fn track_controls(
     }
 }
 
-/// A song as assistive technology names it: its title, and its artist when it has one.
-fn badge(label: &'static str, fill: Hsla, color: Hsla) -> Div {
+fn explicit_mark() -> impl IntoElement {
+    icon("explicit", 16., gpui::white().opacity(0.7)).flex_shrink_0()
+}
+
+fn badge(label: &'static str, height: f32, fill: Hsla, color: Hsla) -> Div {
     div()
         .px(px(6.))
         .rounded(px(2.))
@@ -2540,16 +2552,17 @@ fn badge(label: &'static str, fill: Hsla, color: Hsla) -> Div {
         .bg(fill)
         .text_color(color)
         .text_size(px(12.))
-        .line_height(px(14.4))
+        .line_height(px(height))
         .font_weight(FontWeight::MEDIUM)
         .child(label)
 }
 
 /// Marks a video that is streaming live, before its byline.
 pub(in crate::app) fn live_badge() -> Div {
-    badge("LIVE", rgb(0xe1002d).into(), gpui::white())
+    badge("LIVE", 16., rgb(0xe1002d).into(), gpui::white())
 }
 
+/// A song as assistive technology names it: its title, and its artist when it has one.
 pub(in crate::app) fn spoken_track_name(track: &Track) -> SharedString {
     if track.artist.is_empty() {
         return track.title.clone().into();
