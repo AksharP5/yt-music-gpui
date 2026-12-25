@@ -96,6 +96,8 @@ pub(in crate::app) enum Overlay {
     Account,
     CountryPicker(Entity<CountryPicker>),
     Description {
+        /// The web names only a podcast show above its description.
+        title: Option<String>,
         text: String,
         /// Each link with its own Tab stop, as the web's links have.
         links: Vec<(std::ops::Range<usize>, reqwest::Url, FocusHandle)>,
@@ -1257,8 +1259,8 @@ impl Music {
                 }
                 self.backdrop("Playlist details", body.into_any_element(), cx)
             }
-            Overlay::Description { text, links } => {
-                self.description_dialog(text, links, window, cx)
+            Overlay::Description { title, text, links } => {
+                self.description_dialog(title.as_deref(), text, links, window, cx)
             }
             Overlay::Chapters(track) => self.chapters_dialog(track, window, cx),
             Overlay::NoKeyring(session) => self.no_keyring_dialog(session, window, cx),
@@ -1393,11 +1395,16 @@ impl Music {
     /// button over a divider, then the text with its links in white.
     fn description_dialog(
         &self,
+        title: Option<&str>,
         text: &str,
         links: &[(std::ops::Range<usize>, reqwest::Url, FocusHandle)],
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let longest = text
+            .lines()
+            .map(|line| text_width(line, roboto(), px(14.), window))
+            .fold(px(0.), Pixels::max);
         let white = gpui::white();
         let highlight = HighlightStyle {
             color: Some(white),
@@ -1480,6 +1487,11 @@ impl Music {
         // The web keeps 40 px beside the dialog and 24 px above and below it.
         let viewport = window.viewport_size();
         let width = (viewport.width - px(80.)).min(px(648.));
+        let width = match title {
+            Some(_) => width,
+            None => width.min(longest.ceil() + px(48.)),
+        };
+        let close = self.overlay_close_button("close-overlay", cx);
         let body = overlay_surface()
             .id("overlay-body")
             .w(width)
@@ -1493,11 +1505,25 @@ impl Music {
                 div()
                     .h(px(63.))
                     .flex_shrink_0()
-                    .pt(px(10.))
                     .pl(px(8.))
+                    .pr(px(12.))
                     .border_b_1()
                     .border_color(white.opacity(0.1))
-                    .child(self.overlay_close_button("close-overlay", cx)),
+                    .flex()
+                    .items_start()
+                    .children(title.map(|title| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .pt(px(18.))
+                            .pl(px(16.))
+                            .text_size(px(20.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.to_owned())
+                    }))
+                    .child(close.mt(px(10.))),
             )
             .child(
                 div()
@@ -1512,6 +1538,7 @@ impl Music {
                     .child(
                         div()
                             .relative()
+                            .hanging_space(14.)
                             .child(
                                 InteractiveText::new("description-links", styled)
                                     .on_click(ranges, move |index, _, cx| {

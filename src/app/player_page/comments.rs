@@ -2279,6 +2279,7 @@ impl Music {
                     .child(
                         div()
                             .whitespace_normal()
+                            .hanging_space(14.)
                             .when(long && !expanded, |text| {
                                 text.max_h(px(80.)).overflow_hidden()
                             })

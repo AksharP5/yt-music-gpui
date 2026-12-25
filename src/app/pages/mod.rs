@@ -1657,13 +1657,16 @@ impl Music {
                             200.
                         };
                         let heading = view.page_heading(cover, layout, window, cx);
+                        let episode = view.page_episode().is_some();
+                        let phone = layout.window < 616.;
                         let header = div()
                             .w_full()
                             .px(px(inset))
-                            .pb(px(if view.page_episode().is_some() {
-                                24.
-                            } else {
-                                36.
+                            .mt(px(if episode && phone { -8. } else { 0. }))
+                            .pb(px(match (episode, phone) {
+                                (true, true) => 14.,
+                                (true, false) => 22.,
+                                (false, _) => 36.,
                             }))
                             .flex()
                             .justify_center()

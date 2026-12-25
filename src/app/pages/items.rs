@@ -397,12 +397,21 @@ pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> D
 }
 
 /// The line under a card's picture that holds its title link.
-pub(in crate::app) fn card_title_line(title: impl IntoElement, artist: bool) -> Div {
+pub(in crate::app) fn card_title_line(
+    title: impl IntoElement,
+    text_size: f32,
+    artist: bool,
+) -> Div {
     div()
         .mt(px(16.))
-        .w_full()
         .flex()
-        .when(artist, |line| line.justify_center())
+        .map(|line| {
+            if artist {
+                line.w_full().justify_center()
+            } else {
+                line.hanging_space(text_size)
+            }
+        })
         .child(title)
 }
 
@@ -724,7 +733,8 @@ impl Music {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .px(px(12.))
+                            .pl(px(12.))
+                            .pr(px(12. - hanging_space(14.)))
                             .pt(px(1.))
                             .text_size(px(14.))
                             .line_height(relative(1.2))
@@ -1624,7 +1634,7 @@ impl Music {
                     )
                 }),
             )
-            .child(card_title_line(heading, artist))
+            .child(card_title_line(heading, text_size, artist))
             .child(subtitle)
             .on_mouse_down(
                 MouseButton::Right,

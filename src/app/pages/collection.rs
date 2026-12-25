@@ -405,7 +405,8 @@ impl Music {
         let layout = self.page_layout(window);
         let body = div()
             .w_full()
-            .px(px(inset))
+            .pl(px(inset))
+            .pr(px(inset - hanging_space(14.)))
             // The web's notes start 17px into their shelf, which a stacked page
             // lowers by the header's lift.
             .pt(px(if layout.tier >= Tier::Wide {
@@ -762,8 +763,9 @@ impl Music {
                 })
                 .cursor_pointer()
                 .child(self.page.description.clone())
-                .on_click(cx.listener(|view, _, window, cx| {
+                .on_click(cx.listener(move |view, _, window, cx| {
                     let description = Overlay::Description {
+                        title: podcast.then(|| view.page.title.clone()),
                         text: view.page.description.clone(),
                         links: view
                             .page
@@ -790,6 +792,10 @@ impl Music {
             heading = heading.child(
                 div()
                     .w_full()
+                    // The web narrows a show's description on phones.
+                    .when(podcast && layout.window < 616., |text| {
+                        text.w(relative(0.85))
+                    })
                     .flex()
                     .when(small && podcast, |text| text.mt(px(-1.)))
                     .child(description),
@@ -1151,6 +1157,7 @@ impl Music {
             .pb(px(2.))
             .line_clamp(2)
             .text_ellipsis()
+            .hanging_space(text_size)
             .text_size(px(text_size))
             .line_height(relative(1.2))
             .font_weight(FontWeight::MEDIUM)
@@ -1212,6 +1219,7 @@ impl Music {
                                 .line_height(relative(1.2))
                                 .line_clamp(2)
                                 .text_ellipsis()
+                                .hanging_space(text_size)
                                 .text_color(self.theme.muted)
                                 .child(left_to_right(description)),
                         )

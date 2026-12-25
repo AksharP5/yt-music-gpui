@@ -2177,7 +2177,7 @@ impl Music {
             .child(press(
                 art.id(("related-card-art", card_id)).group("related-card"),
             ))
-            .child(pages::items::card_title_line(title, artist))
+            .child(pages::items::card_title_line(title, text_size, artist))
             .child(self.card_subtitle(item, width, text_size, 2, cx))
             .on_mouse_down(
                 MouseButton::Right,
