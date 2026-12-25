@@ -82,7 +82,7 @@ impl QueueShuffle {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaPair {
     pub song: Track,
     pub video: Track,
@@ -466,7 +466,7 @@ fn parse_queue(
         let Some(row) = playlist_row(item) else {
             continue;
         };
-        let Some(track) = parse_track(row, current_id) else {
+        let Some(mut track) = parse_track(row, current_id) else {
             continue;
         };
         let wrapper = &item["playlistPanelVideoWrapperRenderer"];
@@ -483,6 +483,7 @@ fn parse_queue(
                 first_match.get_or_insert((queue.len(), pair));
             }
         }
+        track.details.pair = media_pair(wrapper, &track, &track.id).map(Arc::from);
         queue.push(track);
     }
     let Some((index, alternatives)) = selected_match.or(first_match) else {
@@ -1005,6 +1006,28 @@ mod tests {
         assert_eq!(watch.current.unwrap().id, "lmnopqrstuv");
         assert_eq!(watch.queue[0].id, "lmnopqrstuv");
         assert!(watch.alternatives.is_some());
+    }
+
+    #[test]
+    fn a_later_row_can_play_as_the_song_or_the_video() {
+        let response = watch_response(json!([
+            row("abcdefghijk", true),
+            media_wrapper(
+                media_row("vwxyzABCDEF", false, "MUSIC_VIDEO_TYPE_ATV"),
+                media_row("lmnopqrstuv", false, "MUSIC_VIDEO_TYPE_OMV"),
+            ),
+        ]));
+        let watch = parse_counterpart_watch(&response, "abcdefghijk");
+        assert!(watch.alternatives.is_none());
+        let mut next = watch.queue[1].clone();
+        for (video, id) in [
+            (false, "vwxyzABCDEF"),
+            (true, "lmnopqrstuv"),
+            (false, "vwxyzABCDEF"),
+        ] {
+            next.switch_version(video);
+            assert_eq!(next.id, id);
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::{
     json::{entries, find, text, thumbnail, valid_browse_id, valid_service_params, valid_video_id},
     podcast::PODCAST_EPISODE,
 };
-use crate::auth::Session;
+use crate::{auth::Session, watch::MediaPair};
 use anyhow::{Context, Result, ensure};
 use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,22 @@ impl Track {
     }
 
     /// This song, playing the mix YouTube Music starts from it.
+    /// This track as a song or a video, where its queue row offers both.
+    pub(crate) fn version(&self, video: bool) -> &Self {
+        self.details
+            .pair
+            .as_ref()
+            .and_then(|pair| pair.target(&self.id, video))
+            .unwrap_or(self)
+    }
+
+    /// Becomes [`Self::version`], and can still switch back.
+    pub(crate) fn switch_version(&mut self, video: bool) {
+        let mut version = self.version(video).clone();
+        version.details.pair = self.details.pair.take();
+        *self = version;
+    }
+
     pub(crate) fn mix(&self) -> Self {
         let mut song = self.clone();
         song.details.watch = Some(Arc::new(WatchTarget {
@@ -388,6 +404,9 @@ pub struct TrackDetails {
     pub remove_history: Option<String>,
     #[serde(skip)]
     pub set_video_id: Option<String>,
+    /// The song and video of a queue row YouTube Music offers as both.
+    #[serde(skip)]
+    pub(crate) pair: Option<Arc<MediaPair>>,
     pub artist_id: Option<String>,
     pub album_id: Option<String>,
     pub credits_id: Option<String>,
@@ -438,6 +457,7 @@ impl TrackDetails {
         self.remove_library = None;
         self.remove_history = None;
         self.set_video_id = None;
+        self.pair = None;
         if let Some(episode) = &mut self.episode {
             episode.watch_params = None;
             episode.saved_for_later = None;

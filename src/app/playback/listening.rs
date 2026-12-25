@@ -215,6 +215,12 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         let start = self.listening.take_restored(self.library.queue.current());
+        if start.is_none()
+            && mode == WatchMode::Details
+            && let Some(index) = self.library.queue.index
+        {
+            self.library.queue.switch_version(index, self.library.video);
+        }
         self.play_current_at(start, paused, mode, cx);
         if self.active_id.is_some() {
             self.listening.resume_candidate =

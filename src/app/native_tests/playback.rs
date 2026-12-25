@@ -3148,6 +3148,58 @@ fn settings_speed_and_radio_shuffle_sync_to_desktop_controls() -> Result<()> {
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
+fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
+    use crate::watch::{MediaPair, WatchMode};
+    use std::sync::Arc;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, requests) = crate::player::record_song_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            view.library.autoplay = false;
+            view.library.video = true;
+            let track = super::account::track;
+            let paired = |n: usize| {
+                let mut song = track(&format!("song{n:07}"));
+                let video = track(&format!("video{n:06}"));
+                song.details.pair = Some(Arc::new(MediaPair {
+                    song: song.clone(),
+                    video,
+                }));
+                song
+            };
+            view.library.queue.replace(
+                vec![track("video000001"), paired(2), paired(3), paired(4)],
+                0,
+            );
+            view.play_current_at(None, false, WatchMode::Details, cx);
+            let prepared = |view: &Music| view.player.as_ref().unwrap().next_preparation();
+            assert!(prepared(view).unwrap().ends_with("video000002"));
+
+            view.next(false, cx);
+            assert!(prepared(view).unwrap().ends_with("video000003"));
+            view.library.queue.select(3);
+            view.follow_queue_selection(view.playback, cx);
+            view.library.video = false;
+            view.previous(cx);
+        });
+        let played: Vec<_> = requests()
+            .into_iter()
+            .filter(|(kind, _)| *kind == "play")
+            .map(|(_, id)| id)
+            .collect();
+        assert_eq!(
+            played,
+            ["video000001", "video000002", "video000004", "song0000003"]
+        );
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
 fn switching_from_longer_video_to_shorter_song_clamps_position() -> Result<()> {
     use crate::{player::record_play_requests, watch::WatchMode};
 
