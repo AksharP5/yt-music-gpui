@@ -5,7 +5,7 @@ use std::ops::{Range, RangeInclusive};
 
 use crate::theme::Theme;
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ScrollEvent, ShapedLine,
@@ -268,6 +268,12 @@ impl SearchInput {
     #[cfg(all(test, unix))]
     pub(crate) fn scroll_x(&self) -> Pixels {
         self.scroll.x
+    }
+    /// Where the text is drawn, and what is selected in it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn drawn_selection(&self) -> (Bounds<Pixels>, String) {
+        let selected = self.selected_text().unwrap_or_default().to_owned();
+        (self.last_bounds.unwrap_or_default(), selected)
     }
     pub fn set_value(&mut self, value: String, cx: &mut Context<Self>) {
         self.content = value.into();
@@ -566,7 +572,8 @@ impl SearchInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        self.is_selecting = true;
+        // Dragging after a double or triple click keeps the word or text it selected.
+        self.is_selecting = event.click_count == 1;
 
         let offset = self.index_for_mouse_position(event.position);
         if event.click_count >= 3 {
@@ -588,7 +595,8 @@ impl SearchInput {
         self.is_selecting = false;
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.is_selecting &= event.dragging();
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), cx);
         }
@@ -734,14 +742,6 @@ impl SearchInput {
         let (Some(rows), Some(bounds)) = (&self.rows, self.last_bounds) else {
             return 0;
         };
-        if !self.multiline {
-            if position.y < bounds.top() {
-                return 0;
-            }
-            if position.y > bounds.bottom() {
-                return self.content.len();
-            }
-        }
         rows.index_for_point(&self.content, position - bounds.origin + self.scroll)
     }
 
@@ -1569,6 +1569,13 @@ impl Element for TextElement {
             input.scroll = prepaint.scroll;
             input.follow_caret = false;
         });
+        // A drag goes on selecting outside the field, where the field itself hears no moves.
+        let input = self.input.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && input.read(cx).is_selecting {
+                input.update(cx, |input, cx| input.on_drag(event, cx));
+            }
+        });
     }
 }
 
@@ -1633,7 +1640,6 @@ impl Render for SearchInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::blur))
             .w_full()
