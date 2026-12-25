@@ -93,8 +93,10 @@ impl Music {
         }
         // Dropping the timer cancels the task that called this, which has nothing left to do.
         self.sleep_timer = None;
-        self.desktop_event(media_controls::Event::Pause, cx);
-        self.show_toast("Paused by the sleep timer", cx);
+        if self.transport().status == media_controls::PlaybackStatus::Playing {
+            self.toggle_play(cx);
+            self.show_toast("Paused by the sleep timer", cx);
+        }
     }
 
     /// Stops at the end of the current track if the sleep timer asked for that.
