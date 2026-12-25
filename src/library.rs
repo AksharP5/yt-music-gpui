@@ -80,6 +80,9 @@ pub struct Library {
     /// need the installer, or on macOS its copy couldn't replace the app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installer_required_update: Option<crate::updates::Version>,
+    /// A release that didn't install, so automatic installs leave it to the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_update: Option<crate::updates::Version>,
 }
 
 impl Default for Library {
@@ -111,6 +114,7 @@ impl Default for Library {
             check_updates: true,
             auto_install_updates: false,
             installer_required_update: None,
+            failed_update: None,
         }
     }
 }
@@ -595,6 +599,7 @@ struct Preferences {
     check_updates: bool,
     auto_install_updates: bool,
     installer_required_update: Option<crate::updates::Version>,
+    failed_update: Option<crate::updates::Version>,
 }
 
 impl From<&Library> for Preferences {
@@ -620,6 +625,7 @@ impl From<&Library> for Preferences {
             check_updates: library.check_updates,
             auto_install_updates: library.auto_install_updates,
             installer_required_update: library.installer_required_update,
+            failed_update: library.failed_update,
         }
     }
 }
@@ -646,6 +652,7 @@ impl Preferences {
         library.check_updates = self.check_updates;
         library.auto_install_updates = self.auto_install_updates;
         library.installer_required_update = self.installer_required_update;
+        library.failed_update = self.failed_update;
     }
 }
 
@@ -1871,6 +1878,8 @@ mod tests {
         library.auto_install_updates = true;
         let installer_required = crate::updates::Version::parse_semver("0.2.54");
         library.installer_required_update = installer_required;
+        let failed = crate::updates::Version::parse_semver("0.2.55");
+        library.failed_update = failed;
         let (writer, _) = LibraryWriter::new(store);
         writer.save_preferences(&library);
         drop(writer);
@@ -1879,5 +1888,6 @@ mod tests {
         assert!(!reloaded.check_updates);
         assert!(reloaded.auto_install_updates);
         assert_eq!(reloaded.installer_required_update, installer_required);
+        assert_eq!(reloaded.failed_update, failed);
     }
 }

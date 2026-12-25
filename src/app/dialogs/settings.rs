@@ -310,6 +310,7 @@ impl Music {
                         manual,
                         supports_self_update,
                         installer_required_update: view.library.installer_required_update,
+                        failed_update: view.library.failed_update,
                         auto_install_enabled: view.library.auto_install_updates
                             && supports_self_update
                             && updates::auto_checks_enabled(),
@@ -359,22 +360,32 @@ impl Music {
                 .spawn(async move { run_install() })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                if outcome.is_ok() && view.library.installer_required_update.take().is_some() {
-                    view.save_preferences();
-                }
                 match outcome {
                     Ok(()) => {
+                        view.library.installer_required_update = None;
+                        view.library.failed_update = None;
                         view.update_dismissed = None;
                         view.update_status = UpdateStatus::ReadyToRestart(release);
                     }
                     Err(failure) => {
+                        eprintln!("Could not install the update: {failure:#}");
+                        let refused = failure
+                            .chain()
+                            .find_map(|cause| cause.downcast_ref::<reqwest::Error>()?.status());
+                        // GitHub answers 403 to an address that sent too many requests in an hour.
+                        let retry = temporary_failure(&failure)
+                            || refused == Some(reqwest::StatusCode::FORBIDDEN);
+                        if !retry && refused.is_none() {
+                            view.library.failed_update = Some(release.version);
+                        }
                         view.update_status = UpdateStatus::ManualRequired {
                             release,
                             reason: failure.to_string(),
-                            retry: temporary_failure(&failure),
+                            retry,
                         };
                     }
                 }
+                view.save_preferences();
                 cx.notify();
             });
         })
@@ -1241,6 +1252,7 @@ struct UpdateCheckContext {
     manual: bool,
     supports_self_update: bool,
     installer_required_update: Option<updates::Version>,
+    failed_update: Option<updates::Version>,
     auto_install_enabled: bool,
 }
 
@@ -1299,7 +1311,7 @@ fn apply_update_check_outcome(
                         retry: false,
                     };
                 } else {
-                    if ctx.auto_install_enabled {
+                    if ctx.auto_install_enabled && ctx.failed_update != Some(release.version) {
                         auto_install = Some(release.clone());
                     }
                     *update_status = UpdateStatus::Available(release);
@@ -1355,6 +1367,7 @@ mod tests {
                 manual: false,
                 supports_self_update: true,
                 installer_required_update: None,
+                failed_update: None,
                 auto_install_enabled: true,
             },
         );
@@ -1372,6 +1385,7 @@ mod tests {
                 manual: true,
                 supports_self_update: true,
                 installer_required_update: Some(newer.version),
+                failed_update: None,
                 auto_install_enabled: true,
             },
         );
@@ -1391,6 +1405,7 @@ mod tests {
                 manual: true,
                 supports_self_update: true,
                 installer_required_update: None,
+                failed_update: None,
                 auto_install_enabled: true,
             },
         );
@@ -1398,6 +1413,29 @@ mod tests {
         assert_eq!(transition.auto_install, None);
         assert_eq!(transition.retry_after, Some(Duration::from_secs(60)));
         assert_eq!(failures, 1);
+    }
+
+    #[test]
+    fn a_release_that_did_not_install_is_not_installed_again_by_itself() {
+        let failed = release(1);
+        let check = |found: ReleaseInfo| {
+            apply_update_check_outcome(
+                &mut UpdateStatus::Idle,
+                &mut 0,
+                CheckOutcome::Available(found),
+                None,
+                UpdateCheckContext {
+                    manual: false,
+                    supports_self_update: true,
+                    installer_required_update: None,
+                    failed_update: Some(failed.version),
+                    auto_install_enabled: true,
+                },
+            )
+            .auto_install
+        };
+        assert_eq!(check(failed.clone()), None);
+        assert_eq!(check(release(2)), Some(release(2)));
     }
 
     #[test]
@@ -1417,6 +1455,7 @@ mod tests {
                 manual: false,
                 supports_self_update: true,
                 installer_required_update: None,
+                failed_update: None,
                 auto_install_enabled: true,
             },
         );
@@ -1434,6 +1473,7 @@ mod tests {
                 manual: false,
                 supports_self_update: true,
                 installer_required_update: None,
+                failed_update: None,
                 auto_install_enabled: false,
             },
         );
@@ -1450,6 +1490,7 @@ mod tests {
                 manual: true,
                 supports_self_update: true,
                 installer_required_update: Some(newer.version),
+                failed_update: None,
                 auto_install_enabled: false,
             },
         );
@@ -1469,6 +1510,7 @@ mod tests {
                 manual: true,
                 supports_self_update: true,
                 installer_required_update: None,
+                failed_update: None,
                 auto_install_enabled: false,
             },
         );
