@@ -128,6 +128,7 @@ pub fn init(cx: &mut App) {
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new("backspace", Backspace, Some("SearchInput")),
+        KeyBinding::new("shift-backspace", Backspace, Some("SearchInput")),
         KeyBinding::new("delete", Delete, Some("SearchInput")),
         KeyBinding::new("left", Left, Some("SearchInput")),
         KeyBinding::new("right", Right, Some("SearchInput")),
@@ -153,7 +154,12 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Blur, Some("SearchInput")),
     ];
     if !cfg!(target_os = "macos") {
-        bindings.push(KeyBinding::new("ctrl-y", Redo, Some("SearchInput")));
+        bindings.extend([
+            KeyBinding::new("ctrl-y", Redo, Some("SearchInput")),
+            KeyBinding::new("shift-insert", Paste, Some("SearchInput")),
+            KeyBinding::new("ctrl-insert", Copy, Some("SearchInput")),
+            KeyBinding::new("shift-delete", Cut, Some("SearchInput")),
+        ]);
     }
     // Later bindings win, so a multi-line field's Enter starts a new line.
     let multiline = Some("SearchInput && multiline");
@@ -1955,6 +1961,25 @@ mod tests {
                 Some(format!("text_input::{expected}").as_str()),
                 "{keys} in a multi-line field"
             );
+        }
+    }
+
+    #[test]
+    fn editing_keys_with_shift_or_insert_edit_text() {
+        use gpui::{KeyContext, Keymap, Keystroke};
+
+        let keymap = Keymap::new(super::bindings());
+        let field = [KeyContext::parse("SearchInput").unwrap()];
+        let action = |keys: &'static str| {
+            let keystroke = Keystroke::parse(keys).unwrap();
+            let (bindings, _) = keymap.bindings_for_input(&[keystroke], &field);
+            bindings.first().map(|binding| binding.action().name())
+        };
+        assert_eq!(action("shift-backspace"), Some("text_input::Backspace"));
+        if !cfg!(target_os = "macos") {
+            assert_eq!(action("shift-insert"), Some("text_input::Paste"));
+            assert_eq!(action("ctrl-insert"), Some("text_input::Copy"));
+            assert_eq!(action("shift-delete"), Some("text_input::Cut"));
         }
     }
 
