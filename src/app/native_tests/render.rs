@@ -4000,6 +4000,47 @@ fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_long_biography_in_related_opens_and_closes_on_click() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            super::isolate_playback(music);
+            music.account = None;
+            let song = crate::app::sync::tests::page(1, false).tracks().remove(0);
+            music.library.queue.replace(vec![song.clone()], 0);
+            music.now_playing = Some(crate::watch::Watch {
+                related: Some("MPTRrelated".into()),
+                ..watch_without_panels(song)
+            });
+            music.player_open = true;
+            music.select_player_tab(PlayerTab::Related, cx);
+            let related = crate::catalog::Page {
+                about: Some(crate::catalog::DescriptionSection {
+                    title: "About the artist".into(),
+                    subheader: None,
+                    description: "A biography of some length. ".repeat(20),
+                    links: Vec::new(),
+                    footer: None,
+                }),
+                ..Default::default()
+            };
+            music.show_related("MPTRrelated", related, cx);
+        });
+        ui.frame().await;
+        let about = |ui: &mut super::NativeWindow<'_>| {
+            ui.update(|music, _, _| music.related_bounds(0).expect("the biography is drawn"))
+        };
+        let closed = about(&mut ui);
+        for open in [true, false] {
+            ui.click(closed.center(), gpui::MouseButton::Left);
+            ui.frame().await;
+            let height = about(&mut ui).size.height;
+            assert_eq!(height > closed.size.height, open);
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn a_related_carousel_can_scroll_away_from_the_focused_song() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {

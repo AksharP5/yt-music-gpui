@@ -127,6 +127,7 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 title,
                 subheader,
                 description,
+                links: description_links(&shelf["description"]),
                 footer,
             })
         });
