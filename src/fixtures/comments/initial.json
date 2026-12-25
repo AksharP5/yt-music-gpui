@@ -163,6 +163,12 @@
                 "displayName": "@artist",
                 "avatarThumbnailUrl": "https://yt3.googleusercontent.com/synthetic=s88-c-k-c0x00ffffff-no-rj",
                 "isCreator": true,
+                "isArtist": true,
+                "channelCommand": {
+                  "innertubeCommand": {
+                    "browseEndpoint": {"browseId": "UCartist"}
+                  }
+                },
                 "isVerified": true
               },
               "toolbar": {

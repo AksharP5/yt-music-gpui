@@ -149,6 +149,15 @@ impl AssetSource for Assets {
             "playlist-add-check" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/playlist-add-check.svg"
             ))),
+            "badge-artist" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/badge-artist.svg"
+            ))),
+            "badge-verified" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/badge-verified.svg"
+            ))),
+            "comment-pin" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/comment-pin.svg"
+            ))),
             "playlist-pin" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/playlist-pin.svg"
             ))),

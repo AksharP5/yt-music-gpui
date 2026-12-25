@@ -4,7 +4,8 @@ use super::*;
 use crate::app::player_bar::hover_fill;
 use crate::comments::MaybePosted;
 use crate::comments::{
-    Comment, CommentAction, CommentImage, CommentLink, Composer, Page, Sort, Thread, Vote,
+    AuthorBadge, Comment, CommentAction, CommentImage, CommentLink, Composer, Page, Sort, Thread,
+    Vote,
 };
 use crate::input::{InputEvent, SearchInput};
 
@@ -29,6 +30,7 @@ enum Control {
     Sort,
     SortOption(usize),
     Compose,
+    Author(usize),
     Read(usize),
     Like(usize),
     Dislike(usize),
@@ -355,7 +357,11 @@ impl State {
                 }
                 Row::Comment(index) => {
                     let entry = &self.entries[index];
-                    let toolbar = &entry.thread.comment.toolbar;
+                    let comment = &entry.thread.comment;
+                    let toolbar = &comment.toolbar;
+                    if comment.channel.is_some() {
+                        self.controls.push((row, Control::Author(index)));
+                    }
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
                     }
@@ -1621,6 +1627,7 @@ impl Music {
                                 .keyboard_control(self.theme)
                                 .cursor_pointer()
                                 .relative()
+                                .top(px(-2.))
                                 .child(
                                     canvas(
                                         move |bounds, _, _| measured_sort.set(bounds),
@@ -2208,6 +2215,8 @@ impl Music {
                     })
                 })
         });
+        let badged = comment.creator || comment.badge.is_some();
+        let author = self.comment_author(index, &comment, cx);
         let toolbar = self.comment_toolbar(index, &comment, cx);
         let editor = self
             .comment_editor(Target::Reply(index), window, cx)
@@ -2245,10 +2254,15 @@ impl Music {
                     .when_some(comment.pinned, |body, pinned| {
                         body.child(
                             div()
-                                .mb(px(4.))
+                                .mb(px(8.))
                                 .text_size(px(12.))
                                 .line_height(px(18.))
                                 .text_color(rgb(0xaaaaaa))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .ml(px(-2.))
+                                .child(icon("comment-pin", 12., rgb(0xf1f1f1).into()))
                                 .child(pinned),
                         )
                     })
@@ -2262,19 +2276,13 @@ impl Music {
                             .mb(px(2.))
                             .text_size(px(12.))
                             .line_height(px(18.))
+                            .child(author)
                             .child(
                                 div()
-                                    .pb(px(2.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(comment.author),
-                            )
-                            .when(comment.creator, |line| {
-                                line.child(div().text_color(rgb(0xaaaaaa)).child("Creator"))
-                            })
-                            .when(comment.verified, |line| {
-                                line.child(div().text_color(rgb(0xaaaaaa)).child("✓"))
-                            })
-                            .child(div().text_color(rgb(0xaaaaaa)).child(comment.published)),
+                                    .when(badged, |published| published.mt(px(1.)))
+                                    .text_color(rgb(0xaaaaaa))
+                                    .child(comment.published),
+                            ),
                     )
                     .child(
                         div()
@@ -2313,6 +2321,48 @@ impl Music {
                     .children(toggle),
             )
             .into_any_element()
+    }
+
+    /// The author's name and badge, which open their channel. The video's owner stands out
+    /// on a light pill.
+    fn comment_author(
+        &mut self,
+        index: usize,
+        comment: &Comment,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let color = rgb(if comment.creator { 0x0f0f0f } else { 0xf1f1f1 });
+        let badge = comment.badge.map(|badge| match badge {
+            AuthorBadge::Artist => "badge-artist",
+            AuthorBadge::Verified => "badge-verified",
+        });
+        let badged = comment.creator || badge.is_some();
+        let author = div()
+            .id(("comment-author", index))
+            .h(px(20.))
+            .when(badged, |author| author.py(px(1.)).mb(px(2.)))
+            .when(comment.creator, |author| {
+                author.px(px(6.)).rounded_full().bg(rgb(0xf1f1f1))
+            })
+            .flex()
+            .gap(px(4.))
+            .text_color(color)
+            .font_weight(FontWeight::MEDIUM)
+            .child(comment.author.clone())
+            .children(badge.map(|badge| div().mt(px(3.)).child(icon(badge, 12., color.into()))));
+        let Some(channel) = comment.channel.clone() else {
+            return author;
+        };
+        let focus = self.player_page.comments.handle(Control::Author(index), cx);
+        let route = Route::Browse(channel);
+        author
+            .role(Role::Link)
+            .aria_label(comment.author.clone())
+            .track_focus(&focus)
+            .keyboard_control(self.theme)
+            .cursor_pointer()
+            .page_link(route.clone(), cx)
+            .on_click(cx.listener(move |view, _, _, cx| view.navigate(route.clone(), cx)))
     }
 
     /// Like, the count, Dislike and Reply, each only where YouTube sent its command.
@@ -3718,7 +3768,7 @@ mod tests {
                     })?;
                     key(window, cx, "tab").await;
                     window.update(cx, |music, window, _| {
-                        assert!(music.player_page.comments.focus.get(&Control::Read(301)).is_some_and(|focus| focus.is_focused(window)));
+                        assert!(music.player_page.comments.focus.get(&Control::Author(301)).is_some_and(|focus| focus.is_focused(window)));
                         assert!(music.player_page.comments.list.logical_scroll_top().item_ix >= 299);
                     })?;
                     println!("COMMENTS_NATIVE read_more=passed replies=passed sort=passed keyboard=passed virtual_500=passed");
