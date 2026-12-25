@@ -1422,7 +1422,7 @@ impl Music {
         };
         window.request_animation_frame();
         let eased = cubic_bezier(0.42, 0., 0.58, 1., slide.progress());
-        if slide.opening { 1. - eased } else { eased }
+        1. - slide.openness_at(eased)
     }
 }
 

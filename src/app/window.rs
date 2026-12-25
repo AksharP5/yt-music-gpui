@@ -713,9 +713,11 @@ impl Render for Music {
             self.player_slide = (self.library.queue.current().is_some()
                 && !window.is_fullscreen()
                 && !Slide::DURATION.is_zero())
-            .then(|| Slide {
-                start: Instant::now(),
-                opening: page_open,
+            .then(|| {
+                let from = self
+                    .player_slide
+                    .map_or(if page_open { 0. } else { 1. }, Slide::openness);
+                Slide::new(page_open, from)
             });
         }
         // The video window can't move with the page, so it waits for the slide to settle.
@@ -1328,17 +1330,20 @@ impl Render for NetworkBanner {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Slide {
     start: Instant,
-    pub(super) opening: bool,
+    opening: bool,
+    /// How far open the page was at the start: partway when this slide reverses another.
+    from: f32,
 }
 
 impl Slide {
     /// The web moves the page with `transform 0.3s`. Tests skip the slide.
     const DURATION: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 300 });
 
-    pub(super) fn new(opening: bool) -> Self {
+    pub(super) fn new(opening: bool, from: f32) -> Self {
         Self {
             start: Instant::now(),
             opening,
+            from,
         }
     }
 
@@ -1347,11 +1352,16 @@ impl Slide {
         (self.start.elapsed().as_secs_f32() / Self::DURATION.as_secs_f32()).min(1.)
     }
 
-    /// How far open the page is: the web's `cubic-bezier(0.2, 0, 0.6, 1)` applied to
-    /// the progress, counting down while the page closes.
+    /// How far open the page is, with the web's `cubic-bezier(0.2, 0, 0.6, 1)` applied to
+    /// the progress.
     pub(super) fn openness(self) -> f32 {
-        let eased = cubic_bezier(0.2, 0., 0.6, 1., self.progress());
-        if self.opening { eased } else { 1. - eased }
+        self.openness_at(cubic_bezier(0.2, 0., 0.6, 1., self.progress()))
+    }
+
+    /// How far open the page is after an eased fraction of the slide.
+    pub(super) fn openness_at(self, eased: f32) -> f32 {
+        let to = if self.opening { 1. } else { 0. };
+        self.from + (to - self.from) * eased
     }
 }
 
@@ -1515,7 +1525,7 @@ impl Render for PageProgress {
 mod tests {
     use super::{
         ArtworkTargetContext, ArtworkTargets, Network, RESIZE_SETTLE_DELAY, ResizeDebounce,
-        ResizeFollowUp, background_in_view, cubic_bezier, fullscreen_video_inset,
+        ResizeFollowUp, Slide, background_in_view, cubic_bezier, fullscreen_video_inset,
         page_contains_artwork, player_bar_height, resolve_artwork_targets,
     };
     use crate::catalog::{BrowseLink, Collection, Item, Page, Shelf, ShelfThumbnail, Track};
@@ -1769,6 +1779,17 @@ mod tests {
             let eased = cubic_bezier(0.2, 0., 0.6, 1., x);
             assert!((eased - y).abs() < 1e-3, "{x}: {eased} != {y}");
         }
+    }
+
+    #[test]
+    fn a_reversed_slide_continues_from_where_it_was() {
+        let opening = Slide::new(true, 0.);
+        assert_eq!((opening.openness_at(0.), opening.openness_at(1.)), (0., 1.));
+        let closing = Slide::new(false, opening.openness_at(0.4));
+        assert_eq!(
+            (closing.openness_at(0.), closing.openness_at(1.)),
+            (0.4, 0.)
+        );
     }
 
     #[test]

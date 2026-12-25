@@ -27,10 +27,10 @@ impl Music {
 
     /// Raises or lowers the tabs sheet below 616px.
     pub(in crate::app) fn set_sheet(&mut self, open: bool, cx: &mut Context<Self>) {
-        let page = &mut self.player_page;
-        if page.sheet_open != open {
-            page.sheet_open = open;
-            page.sheet_slide = Some(Slide::new(open));
+        if self.player_page.sheet_open != open {
+            let from = self.sheet_openness();
+            self.player_page.sheet_open = open;
+            self.player_page.sheet_slide = Some(Slide::new(open, from));
             cx.notify();
         }
     }
