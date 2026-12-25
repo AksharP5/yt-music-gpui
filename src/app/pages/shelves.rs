@@ -1345,10 +1345,8 @@ impl Music {
             }));
         let title = div()
             .font_weight(FontWeight::MEDIUM)
-            .line_clamp(2)
-            .text_ellipsis()
             .hanging_space(page.text_size())
-            .child(hanging_text(&track.title));
+            .child(ClampedText::hanging(&track.title, 2));
         let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
             title
                 .id(("episode-row-title", id))

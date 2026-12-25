@@ -438,8 +438,20 @@ impl Music {
             let (preview, links) =
                 collapse_spaces(&self.page.description, header.description_links);
             if links.is_empty() {
-                preview.into_any_element()
+                ClampedText::hanging(&preview, 2).into_any_element()
             } else {
+                let style = TextStyle {
+                    font_size: px(14.).into(),
+                    ..window.text_style()
+                };
+                let space = px(hanging_space(14.));
+                let width = px(layout.column.min(640.)) + space;
+                let preview = clamp_lines(preview, &style, width, space, 2, window);
+                let links = links
+                    .into_iter()
+                    .filter(|(range, _)| range.start < preview.len())
+                    .map(|(range, url)| (range_within(&preview, range), url))
+                    .collect::<Vec<_>>();
                 let text =
                     StyledText::new(preview).with_highlights(links.iter().map(|(range, _)| {
                         (

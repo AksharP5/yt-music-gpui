@@ -4,6 +4,7 @@ use super::*;
 use crate::app::player_bar::hover_fill;
 use gpui::accesskit::ActionData;
 use std::cell::{OnceCell, RefCell};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(in crate::app) fn text_link_hover(
     id: impl Into<ElementId>,
@@ -1432,6 +1433,217 @@ pub(in crate::app) fn hanging_text(text: &str) -> SharedString {
 pub(in crate::app) fn hanging_space(text_size: f32) -> f32 {
     const ROBOTO_SPACE: f32 = 507. / 2048.;
     (text_size * ROBOTO_SPACE).ceil()
+}
+
+/// The text cut to `lines` lines, with an ellipsis after the last line's words as in a browser.
+/// GPUI would fill the line with the start of the next word instead. `hanging` is the part of
+/// `wrap_width` that only a space may use.
+pub(in crate::app) fn clamp_lines(
+    text: SharedString,
+    style: &TextStyle,
+    wrap_width: Pixels,
+    hanging: Pixels,
+    lines: usize,
+    window: &Window,
+) -> SharedString {
+    const ELLIPSIS: &str = "…";
+    let size = style.font_size.to_pixels(window.rem_size());
+    let system = window.text_system();
+    let run = |text: &str| [style.to_run(text.len())];
+    let Ok(shaped) = system.shape_text(text.clone(), size, &run(&text), Some(wrap_width), None)
+    else {
+        return text;
+    };
+    let mut start = 0;
+    let mut ends = Vec::new();
+    for line in &shaped {
+        ends.extend(
+            line.wrap_boundaries().iter().map(|boundary| {
+                start + line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index
+            }),
+        );
+        ends.push(start + line.len());
+        start += line.len() + 1;
+    }
+    if ends.len() <= lines {
+        return text;
+    }
+    let last_start = lines.checked_sub(2).map_or(0, |line| {
+        ends[line] + usize::from(text.as_bytes().get(ends[line]) == Some(&b'\n'))
+    });
+    let Some((kept, last)) = text
+        .get(..ends[lines - 1])
+        .and_then(|shown| shown.split_at_checked(last_start))
+    else {
+        return text;
+    };
+    let last = last.trim_end();
+    let measure = |text: &str| system.layout_line(text, size, &run(text), None);
+    let room = wrap_width - hanging - measure(ELLIPSIS).width;
+    let line = measure(last);
+    let fitting = last
+        .grapheme_indices(true)
+        .map(|(index, grapheme)| index + grapheme.len())
+        .take_while(|end| line.x_for_index(*end) <= room)
+        .last()
+        .unwrap_or(0);
+    format!("{kept}{}{ELLIPSIS}", last.get(..fitting).unwrap_or(last)).into()
+}
+
+/// The part of a text's range that is left after [`clamp_lines`].
+pub(in crate::app) fn range_within(
+    text: &str,
+    range: std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
+    text.floor_char_boundary(range.start)..text.floor_char_boundary(range.end)
+}
+
+/// Text of up to `lines` lines that [`clamp_lines`] cuts to the width it gets.
+pub(in crate::app) struct ClampedText {
+    text: SharedString,
+    lines: usize,
+    hanging: bool,
+}
+
+impl ClampedText {
+    pub(in crate::app) fn new(text: impl Into<SharedString>, lines: usize) -> Self {
+        Self {
+            text: text.into(),
+            lines,
+            hanging: false,
+        }
+    }
+
+    /// The text in a [`HangingSpace`] box.
+    pub(in crate::app) fn hanging(text: &str, lines: usize) -> Self {
+        Self {
+            hanging: true,
+            ..Self::new(hanging_text(text), lines)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::app) struct ClampedLayout {
+    wrap_width: Option<Pixels>,
+    line_height: Pixels,
+    size: Size<Pixels>,
+    lines: Vec<WrappedLine>,
+}
+
+impl Element for ClampedText {
+    type RequestLayoutState = Rc<RefCell<ClampedLayout>>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let state = Self::RequestLayoutState::default();
+        let measured = state.clone();
+        let (text, max_lines, hanging) = (self.text.clone(), self.lines, self.hanging);
+        let style = window.text_style();
+        let id =
+            window.request_measured_layout(Style::default(), move |known, available, window, _| {
+                let wrap_width = known.width.or(match available.width {
+                    AvailableSpace::Definite(width) => Some(width),
+                    _ => None,
+                });
+                let mut layout = measured.borrow_mut();
+                if !layout.lines.is_empty() && layout.wrap_width == wrap_width {
+                    return layout.size;
+                }
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let text = match wrap_width {
+                    Some(width) => {
+                        let space = px(if hanging {
+                            hanging_space(font_size.into())
+                        } else {
+                            0.
+                        });
+                        clamp_lines(text.clone(), &style, width, space, max_lines, window)
+                    }
+                    None => text.clone(),
+                };
+                let run = style.to_run(text.len());
+                let lines = window
+                    .text_system()
+                    .shape_text(text, font_size, &[run], wrap_width, None)
+                    .unwrap_or_default();
+                let line_height = window.pixel_snap(
+                    style
+                        .line_height
+                        .to_pixels(font_size.into(), window.rem_size()),
+                );
+                let mut size = Size::<Pixels>::default();
+                for line in &lines {
+                    let line = line.size(line_height);
+                    size.height += line.height;
+                    size.width = size.width.max(line.width).ceil();
+                }
+                *layout = ClampedLayout {
+                    wrap_width,
+                    line_height,
+                    size,
+                    lines: lines.into_vec(),
+                };
+                size
+            });
+        (id, state)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = layout.borrow();
+        let align = window.text_style().text_align;
+        let mut origin = bounds.origin;
+        for line in &layout.lines {
+            if let Err(error) =
+                line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
+            {
+                eprintln!("Could not draw text: {error:#}");
+            }
+            origin.y += line.size(layout.line_height).height;
+        }
+    }
+}
+
+impl IntoElement for ClampedText {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
 }
 
 /// Places a line of text boxes. GPUI rounds each box up to whole pixels, which would push the

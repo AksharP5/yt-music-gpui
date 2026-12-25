@@ -76,6 +76,7 @@ struct CardSubtitle {
     runs: Vec<CreditRun>,
     indent: String,
     width: Pixels,
+    lines: usize,
     hanging: bool,
     view: WeakEntity<Music>,
 }
@@ -148,6 +149,24 @@ impl RenderOnce for CardSubtitle {
         }
         if self.hanging {
             text.push(' ');
+        }
+        let style = window.text_style();
+        let space = if self.hanging {
+            let size = style.font_size.to_pixels(window.rem_size());
+            px(hanging_space(size.into()))
+        } else {
+            px(0.)
+        };
+        let text = clamp_lines(
+            text.into(),
+            &style,
+            self.width + space,
+            space,
+            self.lines,
+            window,
+        );
+        for range in &mut ranges {
+            *range = range_within(&text, range.clone());
         }
         let focus =
             window.use_keyed_state("card-subtitle-links", cx, |_, _| Vec::<FocusHandle>::new());
@@ -767,9 +786,7 @@ impl Music {
                             .text_size(px(14.))
                             .line_height(relative(1.2))
                             .font_weight(FontWeight::MEDIUM)
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(hanging_text(&link.title)),
+                            .child(ClampedText::hanging(&link.title, 2)),
                     ),
             )
             .page_link(Route::Browse(link.clone()), cx)
@@ -1696,6 +1713,7 @@ impl Music {
                     runs: collection.details.subtitle_runs.clone(),
                     indent,
                     width: px(width),
+                    lines,
                     hanging: !centered,
                     view: cx.weak_entity(),
                 }
@@ -1704,10 +1722,11 @@ impl Music {
             _ => {
                 let text = format!("{indent}{}", item.card_subtitle());
                 if centered {
-                    left_to_right(text).into_any_element()
+                    ClampedText::new(left_to_right(text), lines)
                 } else {
-                    hanging_text(&text).into_any_element()
+                    ClampedText::hanging(&text, lines)
                 }
+                .into_any_element()
             }
         };
         let (pinned, explicit) = (item.pinned(), item.explicit());
@@ -1740,8 +1759,6 @@ impl Music {
             })
             .child(
                 div()
-                    .line_clamp(lines)
-                    .text_ellipsis()
                     .when(!centered, |line| line.hanging_space(text_size))
                     .child(subtitle),
             )
