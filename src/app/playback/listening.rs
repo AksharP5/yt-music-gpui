@@ -315,13 +315,13 @@ impl Music {
         );
         active.checkpoint = Instant::now();
         if saved {
-            self.save_positions(false);
+            self.save_positions();
         }
     }
 
-    fn save_positions(&self, durable: bool) {
+    fn save_positions(&self) {
         if let Some(store) = &self.store {
-            store.save_positions(&self.library, durable);
+            store.save_positions(&self.library);
         }
     }
 
@@ -364,7 +364,7 @@ impl Music {
             completed,
         );
         if finished.had_active {
-            self.save_positions(true);
+            self.save_positions();
         }
         if let Some((session, report)) = finished.report {
             self.send_watchtime(&session, report);
@@ -375,7 +375,7 @@ impl Music {
     pub(in crate::app) fn forget_last_position(&mut self) {
         self.listening.restored = None;
         if self.library.last_position.take().is_some() {
-            self.save_positions(true);
+            self.save_positions();
         }
     }
 
@@ -414,7 +414,7 @@ impl Music {
                 false,
             );
         }
-        self.save_positions(false);
+        self.save_positions();
         true
     }
 }
