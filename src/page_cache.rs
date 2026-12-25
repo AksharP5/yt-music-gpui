@@ -722,7 +722,8 @@ impl CachedCollectionDetails {
         let flags = u8::from(d.editable)
             | (u8::from(d.explicit) << 1)
             | (u8::from(d.pinned) << 2)
-            | (u8::from(d.new_release) << 3);
+            | (u8::from(d.new_release) << 3)
+            | (u8::from(d.wide_thumbnail) << 4);
         Self(
             CollectionDetails {
                 playlist_id: d.playlist_id.clone(),
@@ -746,6 +747,7 @@ impl CachedCollectionDetails {
         details.explicit = (self.1 & 2) != 0;
         details.pinned = (self.1 & 4) != 0;
         details.new_release = (self.1 & 8) != 0;
+        details.wide_thumbnail = (self.1 & 16) != 0;
         details.thumbnail_corner = self.2.map(Arc::new);
         details.card = self.3;
         details.rank = self.4;
@@ -1934,6 +1936,7 @@ mod tests {
                 explicit: true,
                 pinned: true,
                 new_release: true,
+                wide_thumbnail: true,
                 thumbnail_corner: Some(Arc::new((
                     "Album".into(),
                     BrowseLink::new("MPREcorner", "Corner"),
