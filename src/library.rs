@@ -489,12 +489,9 @@ impl Store {
         }
     }
 
-    #[cfg(test)]
+    /// Flushes the new file before it replaces the old one, so a power cut leaves one of
+    /// them whole.
     pub fn save(&self, library: &Library) -> Result<()> {
-        self.save_with_durability(library, true)
-    }
-
-    pub fn save_with_durability(&self, library: &Library, durable: bool) -> Result<()> {
         let directory = self.path.parent().context("Missing data directory")?;
         fs::create_dir_all(directory).context("Could not create the music data directory")?;
         // tempfile passes both paths directly to Win32 when it replaces the file.
@@ -514,20 +511,9 @@ impl Store {
             writer.write_all(b"\n")?;
             writer.flush()?;
         }
-        if durable {
-            file.as_file().sync_all()?;
-        }
+        file.as_file().sync_all()?;
         file.persist(path)
             .context("Could not save your music library")?;
-        Ok(())
-    }
-
-    fn sync(&self) -> Result<()> {
-        #[cfg(unix)]
-        let file = fs::File::open(&self.path)?;
-        #[cfg(windows)]
-        let file = fs::OpenOptions::new().write(true).open(&self.path)?;
-        file.sync_all()?;
         Ok(())
     }
 }
@@ -558,7 +544,6 @@ struct SaveRequest {
     snapshot: Option<Box<Library>>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
-    durable: bool,
     not_before: Option<Instant>,
 }
 
@@ -659,17 +644,17 @@ pub struct LibraryWriter {
 impl LibraryWriter {
     #[cfg(test)]
     pub fn new(store: Store) -> (Self, async_channel::Receiver<String>) {
-        Self::with_save_and_initial(store, None, Store::save_with_durability)
+        Self::with_save_and_initial(store, None, Store::save)
     }
 
     pub fn with_initial(store: Store, initial: Library) -> (Self, async_channel::Receiver<String>) {
-        Self::with_save_and_initial(store, Some(initial), Store::save_with_durability)
+        Self::with_save_and_initial(store, Some(initial), Store::save)
     }
 
     #[cfg(test)]
     fn with_save(
         store: Store,
-        save: impl FnMut(&Store, &Library, bool) -> Result<()> + Send + 'static,
+        save: impl FnMut(&Store, &Library) -> Result<()> + Send + 'static,
     ) -> (Self, async_channel::Receiver<String>) {
         Self::with_save_and_initial(store, None, save)
     }
@@ -681,7 +666,7 @@ impl LibraryWriter {
     fn with_save_and_initial(
         store: Store,
         initial: Option<Library>,
-        mut save: impl FnMut(&Store, &Library, bool) -> Result<()> + Send + 'static,
+        mut save: impl FnMut(&Store, &Library) -> Result<()> + Send + 'static,
     ) -> (Self, async_channel::Receiver<String>) {
         let queue = Arc::new(SaveQueue::default());
         let worker_queue = queue.clone();
@@ -690,9 +675,8 @@ impl LibraryWriter {
             .name("library-writer".into())
             .spawn(move || {
                 let mut current = initial;
-                let mut needs_sync = false;
                 loop {
-                    let (request, closing) = {
+                    let request = {
                         let mut pending = worker_queue
                             .pending
                             .lock()
@@ -724,7 +708,7 @@ impl LibraryWriter {
                         let Some(request) = pending.request.take() else {
                             break;
                         };
-                        (request, pending.closed)
+                        request
                     };
                     if let Some(snapshot) = request.snapshot {
                         current = Some(*snapshot);
@@ -746,18 +730,9 @@ impl LibraryWriter {
                         library.positions = positions;
                         library.last_position = last_position;
                     }
-                    let durable = request.durable || closing;
-                    match save(&store, library, durable) {
-                        Ok(()) => {
-                            needs_sync = !durable;
-                        }
-                        Err(error) => {
-                            let _ = errors.send_blocking(format!("{error:#}"));
-                        }
+                    if let Err(error) = save(&store, library) {
+                        let _ = errors.send_blocking(format!("{error:#}"));
                     }
-                }
-                if needs_sync {
-                    let _ = store.sync();
                 }
             })
             .expect("start library writer");
@@ -775,7 +750,6 @@ impl LibraryWriter {
         self.enqueue(|request| {
             *request = SaveRequest {
                 snapshot: Some(snapshot),
-                durable: true,
                 ..Default::default()
             };
         });
@@ -786,18 +760,14 @@ impl LibraryWriter {
         let preferences = Preferences::from(library);
         self.enqueue(|request| {
             request.preferences = Some(preferences);
-            request.durable = true;
             request.not_before = None;
         });
     }
 
-    /// Periodic resume checkpoints are not `durable`, so they don't force an fsync on every
-    /// tick. Shutdown still syncs the file if no later durable write occurred.
-    pub fn save_positions(&self, library: &Library, durable: bool) {
+    pub fn save_positions(&self, library: &Library) {
         let positions = (library.positions.clone(), library.last_position.clone());
         self.enqueue(|request| {
             request.positions = Some(positions);
-            request.durable |= durable;
             if request.snapshot.is_none() && request.preferences.is_none() {
                 request.not_before = Some(Instant::now() + POSITION_COALESCE_WINDOW);
             }
@@ -984,7 +954,7 @@ mod tests {
                 library
                     .positions
                     .set("guest", &episode, f64::from(seconds), 3600., false);
-                writer.save_positions(&library, true);
+                writer.save_positions(&library);
                 library.volume = f64::from(seconds % 100);
                 writer.save_preferences(&library);
             }
@@ -1002,15 +972,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
         let (written, saved_rx) = std::sync::mpsc::channel();
-        let (writer, errors) = LibraryWriter::with_save(
-            Store { path: path.clone() },
-            move |store, library, durable| {
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
                 let ptr = Arc::as_ptr(&library.queue.tracks) as usize;
-                store.save_with_durability(library, durable)?;
+                store.save(library)?;
                 let _ = written.send(ptr);
                 Ok(())
-            },
-        );
+            });
         let mut library = Library::new();
         library
             .queue
@@ -1062,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_saves_skip_fsync_and_coalesce_with_immediate_full_save() {
+    fn a_checkpoint_joins_the_full_save_that_follows_it_and_survives_release() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
         let mut library = Library::new();
@@ -1077,33 +1045,29 @@ mod tests {
         // Each write waits for `resume`, so what follows is queued before the writer can take it.
         let (written, saved_rx) = std::sync::mpsc::channel();
         let (resume, held) = std::sync::mpsc::channel();
-        let (writer, errors) = LibraryWriter::with_save(
-            Store { path: path.clone() },
-            move |store, library, durable| {
-                store.save_with_durability(library, durable)?;
-                let _ = written.send((durable, library.queue.index, library.last_position.clone()));
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+                store.save(library)?;
+                let _ = written.send((library.queue.index, library.last_position.clone()));
                 let _ = held.recv();
                 Ok(())
-            },
-        );
+            });
 
-        // Periodic checkpoint writes without blocking on fsync.
         library.positions.set("guest", &episode, 120., 3600., false);
-        writer.save_positions(&library, false);
-        let (durable, index, _) = saved_rx
+        writer.save_positions(&library);
+        let (index, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        assert!(!durable, "periodic checkpoints must skip fsync");
         assert_eq!(index, Some(0));
 
         // Back-to-back track switch: finish_listening (save_positions) immediately followed
-        // by play_current_at (save) must coalesce into a single durable write.
+        // by play_current_at (save) must coalesce into a single write.
         library.last_position = Some(LastPosition {
             track_id: "episode".into(),
             seconds: 125.,
             duration: Some(3600.),
         });
-        writer.save_positions(&library, true);
+        writer.save_positions(&library);
         let waits = |writer: &LibraryWriter| {
             let pending = writer.queue.pending.lock().unwrap();
             pending.request.as_ref().unwrap().not_before.is_some()
@@ -1116,23 +1080,23 @@ mod tests {
         writer.save(&library);
         assert!(!waits(&writer), "a full save is written at once");
         resume.send(()).unwrap();
-        let (durable, index, last_position) = saved_rx
+        let (index, last_position) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        assert!(durable, "full track-switch save must be durable");
         assert_eq!(index, Some(1), "the two saves must be one write");
         assert_eq!(last_position.as_ref().map(|p| p.seconds), Some(125.));
 
-        // A pending non-durable checkpoint flushed by shutdown upgrades to durable.
         library.positions.set("guest", &episode, 130., 3600., false);
-        writer.save_positions(&library, false);
+        writer.save_positions(&library);
         writer.queue.pending.lock().unwrap().closed = true;
         drop(resume);
         drop(writer);
-        let (durable, _, _) = saved_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        assert!(durable, "shutdown must flush pending checkpoints durably");
+        let saved: Library = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved.positions.get("guest", &episode),
+            130.,
+            "shutdown must write a pending checkpoint"
+        );
         assert!(errors.is_empty());
     }
 
@@ -1147,17 +1111,15 @@ mod tests {
         Store { path: path.clone() }.save(&library).unwrap();
         let (written, saved) = std::sync::mpsc::channel();
         let unreadable = path.clone();
-        let (writer, errors) = LibraryWriter::with_save(
-            Store { path: path.clone() },
-            move |store, library, durable| {
-                store.save_with_durability(library, durable)?;
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+                store.save(library)?;
                 // Any later read of the file fails, so a save that reads it never arrives.
                 fs::write(&unreadable, b"unreadable")?;
                 let ids = library.queue.tracks.iter().map(|t| t.id.clone());
                 written.send((library.volume, ids.collect::<Vec<_>>()))?;
                 Ok(())
-            },
-        );
+            });
         let next_save = || {
             saved
                 .recv_timeout(std::time::Duration::from_secs(10))
@@ -1191,13 +1153,11 @@ mod tests {
         episode.duration = Some(3600);
         let mut library = Library::new();
         for round in 0..2000 {
-            let (writer, errors) = LibraryWriter::with_save(
-                Store { path: path.clone() },
-                |store, library, durable| {
+            let (writer, errors) =
+                LibraryWriter::with_save(Store { path: path.clone() }, |store, library| {
                     std::thread::yield_now();
-                    store.save_with_durability(library, durable)
-                },
-            );
+                    store.save(library)
+                });
             for n in 0..32 {
                 library
                     .queue
@@ -1214,7 +1174,7 @@ mod tests {
                     seconds: f64::from(n),
                     duration: None,
                 });
-                writer.save_positions(&library, true);
+                writer.save_positions(&library);
             }
             drop(writer);
             assert!(errors.is_empty());
@@ -1257,7 +1217,7 @@ mod tests {
             library
                 .positions
                 .set("guest", &episode, f64::from(seconds), 3600., false);
-            writer.save_positions(&library, true);
+            writer.save_positions(&library);
         }
         let checkpoint = start.elapsed().as_secs_f64() * 1000. / 20.;
         drop(writer);
@@ -1273,14 +1233,12 @@ mod tests {
         let path = directory.path().join("library.json");
         let (started, writing) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
-        let (writer, errors) = LibraryWriter::with_save(
-            Store { path: path.clone() },
-            move |store, library, durable| {
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
                 started.send(())?;
                 wait.recv_timeout(std::time::Duration::from_secs(10))?;
-                store.save_with_durability(library, durable)
-            },
-        );
+                store.save(library)
+            });
         let mut library = Library::new();
         library.toggle_like(&track("first"));
         writer.save(&library);
@@ -1315,16 +1273,14 @@ mod tests {
         let path = directory.path().join("library.json");
         let (started, writing) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
-        let (writer, errors) = LibraryWriter::with_save(
-            Store { path: path.clone() },
-            move |store, library, durable| {
+        let (writer, errors) =
+            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
                 if library.queue.tracks.is_empty() {
                     started.send(())?;
                     wait.recv_timeout(std::time::Duration::from_secs(10))?;
                 }
-                store.save_with_durability(library, durable)
-            },
-        );
+                store.save(library)
+            });
         let mut library = Library::new();
         writer.save(&library);
         writing
@@ -1336,7 +1292,7 @@ mod tests {
             seconds: 7.,
             duration: None,
         });
-        writer.save_positions(&library, true);
+        writer.save_positions(&library);
         library.volume = 17.;
         library.last_position = None;
         library
