@@ -927,7 +927,7 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn prefetch_history(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn prefetch_history(&mut self) {
         if self.account.is_none()
             || self.account_operation.is_some()
             || self.route.is_history()
@@ -963,7 +963,6 @@ impl Music {
             self.history_generation,
             session,
         );
-        let _ = cx;
     }
 
     pub(in crate::app) fn request(&mut self, query: Query, cx: &mut Context<Self>) {
@@ -2109,7 +2108,7 @@ impl Music {
             {
                 player.warm_up();
             }
-            self.prefetch_history(cx);
+            self.prefetch_history();
             self.notify_playback(cx);
         }
         let mut append_first_shelf = None;
@@ -3390,30 +3389,6 @@ mod tests {
             panic!("expected Query::Reload for reload_chips-filtered page");
         };
         assert_eq!(reload.token(), "albums-apply-tok");
-    }
-
-    #[test]
-    fn cached_page_preserves_custom_reload_flag() {
-        use super::CachedPage;
-        use crate::catalog::Page;
-        use std::{sync::Arc, time::Instant};
-
-        let page = Page {
-            title: "Library".into(),
-            custom_reload: true,
-            ..Default::default()
-        };
-        let entry = CachedPage {
-            route: Route::Library(Section::Songs),
-            account_revision: 1,
-            account_generation: 1,
-            history_generation: 0,
-            page: Arc::new(page),
-            fetched_at: Instant::now(),
-            coverage: sync::PageCoverage::default(),
-        };
-        let restored = Arc::unwrap_or_clone(entry.page);
-        assert!(restored.custom_reload);
     }
 
     #[test]

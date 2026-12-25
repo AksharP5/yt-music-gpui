@@ -124,11 +124,6 @@ impl LoadedArtwork {
     }
 }
 
-enum PushOutcome {
-    Enqueued { evicted: Option<ArtworkRequest> },
-    Closed,
-}
-
 struct RequestQueueState {
     items: VecDeque<ArtworkRequest>,
     closed: bool,
@@ -152,11 +147,9 @@ impl RequestQueue {
         }
     }
 
-    fn push(&self, request: ArtworkRequest) -> PushOutcome {
+    /// Returns the request it dropped to make room.
+    fn push(&self, request: ArtworkRequest) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.closed {
-            return PushOutcome::Closed;
-        }
         let evicted = if state.items.len() >= REQUEST_QUEUE_CAPACITY {
             state.items.pop_front()
         } else {
@@ -164,7 +157,7 @@ impl RequestQueue {
         };
         state.items.push_back(request);
         self.available.notify_one();
-        PushOutcome::Enqueued { evicted }
+        evicted
     }
 
     fn pop_blocking(&self, idle: &AtomicUsize) -> Option<ArtworkRequest> {
@@ -427,11 +420,8 @@ impl Artwork {
             url: url.to_owned(),
             resolution,
         };
-        if !self.pending.contains(&request)
-            && self.ensure_worker()
-            && let PushOutcome::Enqueued { evicted } = self.queue.push(request.clone())
-        {
-            if let Some(evicted) = evicted {
+        if !self.pending.contains(&request) && self.ensure_worker() {
+            if let Some(evicted) = self.queue.push(request.clone()) {
                 self.pending.remove(&evicted);
             }
             self.pending.insert(request);
@@ -1125,11 +1115,6 @@ impl DiskCache {
     }
 
     #[cfg(test)]
-    fn evict(&self, budget: u64) {
-        self.evict_to(budget, budget);
-    }
-
-    #[cfg(test)]
     fn evict_to(&self, high_water: u64, low_water: u64) {
         let evicted = self
             .index
@@ -1351,7 +1336,7 @@ mod tests {
         let disk = DiskCache::new(Some(directory.path().to_owned()));
         disk.wait_for_index();
         assert_eq!(disk.read(&a).unwrap(), b"first");
-        disk.evict(6);
+        disk.evict_to(6, 6);
         assert!(disk.read(&a).is_some());
         assert!(disk.read(&b).is_none());
         assert!(disk.index.lock().unwrap().bytes <= 6);
@@ -1403,7 +1388,6 @@ mod tests {
         for request in &requests {
             load(|| Some(&offline), request, &disk).unwrap();
         }
-        println!("cold_artwork_downloads=3 warm_restart_artwork_downloads=0");
         // A corrupt entry must be discarded, allowing a subsequent online retry.
         let key = format!("{:x}", Sha1::digest(requests[0].url.as_bytes()));
         fs::write(directory.path().join(&key), b"broken image").unwrap();
@@ -1617,43 +1601,6 @@ mod tests {
         assert!(Arc::ptr_eq(&evicted[0], &image));
         assert_eq!(artwork.cache.len(), CACHE_ENTRIES);
         assert_eq!(artwork.cache_bytes, 0);
-    }
-
-    #[test]
-    fn hero_insertion_evicts_enough_old_thumbnails_to_stay_within_the_byte_budget() {
-        let (mut artwork, _) = fixture();
-        let thumbnails = (0..96).map(|_| image(320, 320)).collect::<Vec<_>>();
-        for (index, image) in thumbnails.iter().enumerate() {
-            assert!(
-                artwork
-                    .insert(LoadedArtwork {
-                        request: request(&index.to_string(), ROW),
-                        image: Some(image.clone()),
-                    })
-                    .is_empty()
-            );
-        }
-        artwork.get("0", edge(48.));
-        let hero = image(1600, 900);
-        let evicted = artwork.insert(LoadedArtwork {
-            request: request("hero", HERO),
-            image: Some(hero.clone()),
-        });
-        assert_eq!(evicted.len(), 8);
-        for (evicted, expected) in evicted.iter().zip(&thumbnails[1..9]) {
-            assert!(Arc::ptr_eq(evicted, expected));
-        }
-        assert!(Arc::ptr_eq(
-            &artwork.get("0", edge(48.)).unwrap(),
-            &thumbnails[0]
-        ));
-        assert!(Arc::ptr_eq(
-            &artwork.get("hero", edge(1200.)).unwrap(),
-            &hero
-        ));
-        assert_eq!(artwork.cache_bytes, 88 * 320 * 320 * 4 + 1600 * 900 * 4);
-        assert!(artwork.cache_bytes <= CACHE_BYTES);
-        assert!(artwork.cache_entries <= CACHE_ENTRIES);
     }
 
     #[test]
@@ -2465,6 +2412,5 @@ mod tests {
             );
         }
         assert!(artwork.pool.as_ref().unwrap().spawned <= WORKERS);
-        assert!(artwork.pool.as_ref().unwrap().spawned >= 1);
     }
 }

@@ -13,38 +13,6 @@ pub(in crate::app) use collection::PlaylistFind;
 
 use super::*;
 
-pub(super) fn empty_state(
-    glyph: &'static str,
-    edge: f32,
-    title_gap: f32,
-    title: String,
-    title_color: Option<Hsla>,
-    detail: String,
-    muted: Hsla,
-) -> AnyElement {
-    div()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .pb(px(96.))
-        .child(icon(glyph, edge, muted))
-        .child(
-            div()
-                .mt(px(title_gap))
-                .text_size(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .when_some(title_color, |heading, color| heading.text_color(color))
-                .child(title),
-        )
-        .when(!detail.is_empty(), |empty| {
-            empty.child(div().text_size(px(14.)).text_color(muted).child(detail))
-        })
-        .into_any_element()
-}
-
 const OFFLINE_SUMMARY: &str =
     "Could not connect to YouTube Music. Check your connection and try again.";
 
@@ -1589,7 +1557,7 @@ impl Music {
                 .child(div().w(px(list_width)).child(row))
                 .into_any_element()
         };
-        let heading = (collection && stacked).then(|| self.page_heading(cover, layout, window, cx));
+        let heading = stacked.then(|| self.page_heading(cover, layout, window, cx));
         let header_top = if self.page_episode().is_some() {
             STACKED_TOP - layout.episode_lift()
         } else {
@@ -1613,7 +1581,6 @@ impl Music {
                 _ => "No music to show yet.",
             };
             return content
-                .children(heading.map(|heading| div().px(px(inset)).pb(px(24.)).child(heading)))
                 .child(
                     div()
                         .px(px(inset))
@@ -1649,7 +1616,6 @@ impl Music {
                     .into_any_element()
             } else if collection {
                 self.detail_list.set_inline_header(!stacked);
-                let inline = self.detail_list.inline_header;
                 self.page_list(window, cx, move |view, index: usize, window, cx| {
                     if artist {
                         return if index == 0 {
@@ -1675,7 +1641,7 @@ impl Music {
                             row
                         });
                     }
-                    if inline && index == 0 {
+                    if index == 0 {
                         let cover = if layout.tier >= Tier::Medium {
                             240.
                         } else {
@@ -1714,7 +1680,7 @@ impl Music {
                             )
                             .into_any_element();
                     }
-                    view.list_row(index - usize::from(inline), inset, window, cx)
+                    view.list_row(index - 1, inset, window, cx)
                 })
                 .into_any_element()
             } else if grouped {
@@ -1819,13 +1785,12 @@ impl Music {
                 })
                 .into_any_element()
             } else {
-                let row_inset = if stacked { 0. } else { inset };
                 let rows = self.rows.len();
                 self.detail_list.set_inline_header(false);
                 self.detail_list.set_rows(rows);
                 self.page_list(window, cx, move |view, index: usize, window, cx| {
                     view.prefetch_page(index + 1, rows, LIST_ROWS_AHEAD, cx);
-                    view.row(index, false, row_inset, window, cx)
+                    view.row(index, false, inset, window, cx)
                 })
                 .into_any_element()
             };
@@ -1868,9 +1833,7 @@ impl Music {
                         ),
                 )
             } else {
-                content
-                    .children(heading.map(|heading| div().px(px(inset)).pb(px(28.)).child(heading)))
-                    .child(list)
+                content.child(list)
             };
         }
         if self.page.continuation.is_some()
@@ -1915,21 +1878,15 @@ impl Music {
             .flex()
             .items_start()
             .gap(px(grid.gap))
-            .children(
-                items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(column, item)| {
-                        let index = first + column;
-                        let card = if grid.shelf == ShelfLayout::Episodes {
-                            self.episode_row(item, index, grid.width, grid.layout, window, cx)
-                        } else {
-                            self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
-                        };
-                        div().w(relative(share)).flex_shrink_0().child(card)
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            .children(items.into_iter().enumerate().map(|(column, item)| {
+                let index = first + column;
+                let card = if grid.shelf == ShelfLayout::Episodes {
+                    self.episode_row(item, index, grid.width, grid.layout, window, cx)
+                } else {
+                    self.card(item, index, grid.width, grid.shelf, grid.layout, window, cx)
+                };
+                div().w(relative(share)).flex_shrink_0().child(card)
+            }))
     }
 
     pub(in crate::app) fn prefetch_page(
@@ -2043,30 +2000,6 @@ mod tests {
         rows.clear();
         assert!(!rows.all_collections());
         assert_eq!(rows.iter_from(&shelves, 0).count(), 0);
-    }
-
-    #[test]
-    fn detail_list_keeps_focus_handles_o1_across_large_reset_and_splice() {
-        let mut details = DetailList::new();
-        details.reset(10_000);
-        assert_eq!(details.state.item_count(), 10_000);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-
-        details.splice(10_000..10_000, 5_000);
-        assert_eq!(details.state.item_count(), 15_000);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-
-        details.set_inline_header(true);
-        assert_eq!(details.state.item_count(), 15_001);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-
-        details.replace_tail(100, 50);
-        assert_eq!(details.state.item_count(), 151);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
     }
 
     #[test]

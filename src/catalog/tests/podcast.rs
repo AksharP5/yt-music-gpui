@@ -420,7 +420,6 @@ fn episode_header_parses_saved_for_later_toggle_and_clears_on_account_reset() ->
         Some(true)
     );
 
-    // Without a toggle button, saved_for_later stays None.
     assert_eq!(
         episode_header(&episode_response(), "abcdefghijk")?
             .details

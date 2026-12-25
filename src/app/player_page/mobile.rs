@@ -463,7 +463,6 @@ impl Music {
                 mobile_button(
                     "mobile-previous",
                     "previous",
-                    36.,
                     "Previous",
                     transport.can_go_previous,
                     theme,
@@ -499,7 +498,6 @@ impl Music {
                 mobile_button(
                     "mobile-next",
                     "next",
-                    36.,
                     "Next",
                     transport.can_go_next,
                     theme,
@@ -628,16 +626,11 @@ fn mobile_toggle_button(
         .on_click(cx.listener(move |view, _, _, cx| action(view, cx)))
 }
 
-/// A transport button: a 48px circle around a `glyph`-sized icon, greyed out when the
+/// A transport button: a 48px circle around a 36px icon, greyed out when the
 /// action isn't available.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each player-page button differs in id, icon, glyph size, label and state"
-)]
 fn mobile_button(
     id: &'static str,
     name: &'static str,
-    glyph: f32,
     label: &'static str,
     enabled: bool,
     theme: Theme,
@@ -655,7 +648,7 @@ fn mobile_button(
         .justify_center()
         .child(icon(
             name,
-            glyph,
+            36.,
             if enabled {
                 theme.text
             } else {

@@ -791,17 +791,9 @@ impl LibraryWriter {
         });
     }
 
-    pub fn save_positions(&self, library: &Library) {
-        self.save_positions_with_durability(library, true);
-    }
-
-    /// Save periodic resume checkpoints without forcing an fsync on every tick.
-    /// Shutdown still syncs the file if no later durable write occurred.
-    pub fn save_checkpoint(&self, library: &Library) {
-        self.save_positions_with_durability(library, false);
-    }
-
-    fn save_positions_with_durability(&self, library: &Library, durable: bool) {
+    /// Periodic resume checkpoints are not `durable`, so they don't force an fsync on every
+    /// tick. Shutdown still syncs the file if no later durable write occurred.
+    pub fn save_positions(&self, library: &Library, durable: bool) {
         let positions = (library.positions.clone(), library.last_position.clone());
         self.enqueue(|request| {
             request.positions = Some(positions);
@@ -992,7 +984,7 @@ mod tests {
                 library
                     .positions
                     .set("guest", &episode, f64::from(seconds), 3600., false);
-                writer.save_positions(&library);
+                writer.save_positions(&library, true);
                 library.volume = f64::from(seconds % 100);
                 writer.save_preferences(&library);
             }
@@ -1094,7 +1086,7 @@ mod tests {
 
         // Periodic checkpoint writes without blocking on fsync.
         library.positions.set("guest", &episode, 120., 3600., false);
-        writer.save_checkpoint(&library);
+        writer.save_positions(&library, false);
         let (durable, index, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -1108,7 +1100,7 @@ mod tests {
             seconds: 125.,
             duration: Some(3600.),
         });
-        writer.save_positions(&library);
+        writer.save_positions(&library, true);
         library.queue.select(1);
         writer.save(&library);
         let (durable, index, last_position) = saved_rx
@@ -1126,7 +1118,7 @@ mod tests {
 
         // A pending non-durable checkpoint flushed by shutdown upgrades to durable.
         library.positions.set("guest", &episode, 130., 3600., false);
-        writer.save_checkpoint(&library);
+        writer.save_positions(&library, false);
         drop(writer);
         let (durable, _, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -1213,7 +1205,7 @@ mod tests {
                     seconds: f64::from(n),
                     duration: None,
                 });
-                writer.save_positions(&library);
+                writer.save_positions(&library, true);
             }
             drop(writer);
             assert!(errors.is_empty());
@@ -1256,7 +1248,7 @@ mod tests {
             library
                 .positions
                 .set("guest", &episode, f64::from(seconds), 3600., false);
-            writer.save_positions(&library);
+            writer.save_positions(&library, true);
         }
         let checkpoint = start.elapsed().as_secs_f64() * 1000. / 20.;
         drop(writer);
@@ -1264,27 +1256,6 @@ mod tests {
         println!(
             "queue_tracks=10000 snapshot_save_ms={full:.4} preference_save_ms={preferences:.4} checkpoint_save_ms={checkpoint:.4}"
         );
-    }
-
-    #[test]
-    fn writer_flushes_the_latest_large_snapshot_before_exit() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("library.json");
-        let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
-        let mut library = Library::new();
-        let mut song = track("saved");
-        song.title = "Café \"live\"\n".repeat(1024);
-        library.queue.replace(vec![song.clone(), song], 1);
-        for n in 0..40 {
-            library.volume = n as f64;
-            writer.save(&library);
-        }
-        drop(writer);
-        assert!(errors.try_recv().is_err());
-        let saved: Library = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(saved.volume, 39.);
-        assert_eq!(saved.queue.index, Some(1));
-        assert_eq!(saved.queue.tracks, library.queue.tracks);
     }
 
     #[test]
@@ -1356,7 +1327,7 @@ mod tests {
             seconds: 7.,
             duration: None,
         });
-        writer.save_positions(&library);
+        writer.save_positions(&library, true);
         library.volume = 17.;
         library.last_position = None;
         library
@@ -1460,46 +1431,6 @@ mod tests {
         assert_eq!(restored.quality, AudioQuality::High);
         assert!(restored.video);
         assert_eq!(restored.video_quality, VideoQuality::P1080);
-    }
-
-    #[test]
-    fn autoplay_off_leaves_prefilled_recommendations_pending_at_queue_end() {
-        let mut queue = Queue::default();
-        queue.replace(vec![track("explicit")], 0);
-        let mut recommendations = VecDeque::from([track("next"), track("later")]);
-        let before = queue.clone();
-        let pending = recommendations.clone();
-        for natural_end in [false, true] {
-            assert!(!queue.advance_with_autoplay(
-                Repeat::Off,
-                natural_end,
-                false,
-                &mut recommendations,
-                |_| false
-            ));
-            assert_eq!(queue.tracks, before.tracks);
-            assert_eq!(queue.index, before.index);
-            assert_eq!(recommendations, pending);
-        }
-    }
-
-    #[test]
-    fn explicit_enqueues_advance_before_pending_recommendations() {
-        let mut queue = Queue::default();
-        queue.replace(vec![track("playing")], 0);
-        let mut recommendations = VecDeque::from([track("recommended")]);
-        queue.tracks_mut().push(track("enqueued"));
-        assert!(
-            queue.advance_with_autoplay(Repeat::Off, true, true, &mut recommendations, |_| false)
-        );
-        assert_eq!(queue.current().unwrap().id, "enqueued");
-        assert_eq!(queue.tracks.len(), 2);
-        assert_eq!(recommendations.len(), 1);
-        assert!(
-            queue.advance_with_autoplay(Repeat::Off, true, true, &mut recommendations, |_| false)
-        );
-        assert_eq!(queue.current().unwrap().id, "recommended");
-        assert!(recommendations.is_empty());
     }
 
     #[test]

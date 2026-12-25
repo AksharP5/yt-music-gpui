@@ -402,7 +402,7 @@ impl Catalog {
         }
         let visitor = continuation
             .and_then(|continuation| continuation.visitor.as_ref())
-            .or_else(|| self.session.is_none().then(guest_visitor).flatten());
+            .or_else(|| GUEST_VISITOR.get().filter(|_| self.session.is_none()));
         self.visitor_request(endpoint, body, visitor)
     }
 
@@ -518,10 +518,6 @@ pub(crate) fn confirm_feedback(response: &Value) -> Result<()> {
         "YouTube rejected the change. Refresh and try again."
     );
     Ok(())
-}
-
-fn guest_visitor() -> Option<&'static HeaderValue> {
-    GUEST_VISITOR.get()
 }
 
 pub(super) fn remember_guest_visitor(response: &Value) {

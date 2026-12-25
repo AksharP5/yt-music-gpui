@@ -1362,7 +1362,7 @@ impl Music {
                         }
                         self.position = seconds;
                         self.sample_listening();
-                        self.checkpoint_listening(false);
+                        self.checkpoint_listening();
                         seeked = Some((track_id, seconds));
                     }
                     Err(error) if latest => self.error = Some(error),
@@ -1379,7 +1379,7 @@ impl Music {
             PlayerEvent::Paused { track_id, paused } if Some(track_id) == self.active_id => {
                 self.playback = self.playback.with_pause(paused);
                 self.sample_listening();
-                self.checkpoint_listening(false);
+                self.checkpoint_listening();
                 if paused {
                     self.report_listening(false);
                 }

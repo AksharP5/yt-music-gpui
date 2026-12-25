@@ -726,16 +726,14 @@ impl Music {
                 window,
                 |view, _, event, window, cx| match event {
                     SearchBoxEvent::Submit(query) => {
-                        if !query.is_empty() {
-                            // The web's keyboard use starts only with Tab, not typing, so
-                            // the results of a typed search leave focus on the window.
-                            view.keyboard_in_use = false;
-                            match PastedLink::parse(query) {
-                                Some(link) => view.open_link(link, query.clone(), cx),
-                                None => view.search_for(query.clone(), cx),
-                            }
-                            window.focus(&view.focus, cx);
+                        // The web's keyboard use starts only with Tab, not typing, so
+                        // the results of a typed search leave focus on the window.
+                        view.keyboard_in_use = false;
+                        match PastedLink::parse(query) {
+                            Some(link) => view.open_link(link, query.clone(), cx),
+                            None => view.search_for(query.clone(), cx),
                         }
+                        window.focus(&view.focus, cx);
                     }
                     SearchBoxEvent::Open(item) => {
                         window.focus(&view.focus, cx);

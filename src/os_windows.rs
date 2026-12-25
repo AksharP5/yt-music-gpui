@@ -446,13 +446,6 @@ pub fn wait_readable<const N: usize>(
         .flatten()
         .map(|handle| handle.as_raw_handle())
         .collect();
-    if raw.is_empty() {
-        let timeout = milliseconds(
-            deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
-        );
-        thread::sleep(Duration::from_millis(timeout.into()));
-        return Ok([false; N]);
-    }
     loop {
         let timeout = milliseconds(
             deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),

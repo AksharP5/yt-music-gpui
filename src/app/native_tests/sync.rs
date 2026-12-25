@@ -12,10 +12,7 @@ use crate::{
 use anyhow::Result;
 use gpui::{AppContext, Context, KeyDownEvent, Keystroke, ListOffset, Modifiers, point, px, size};
 use serde_json::json;
-use std::{
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
-};
+use std::{sync::atomic::Ordering, time::Duration};
 
 fn playlist_header(stats: &str, owner: Option<&str>) -> Option<crate::catalog::PageHeader> {
     crate::catalog::parse_page(
@@ -2030,8 +2027,6 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(600)).await;
-            println!("SYNC_SCREENSHOT loaded-menu");
-            cx.background_executor().timer(Duration::from_millis(800)).await;
             window.update(cx,|view,window,cx| {
                 let revision = view.account_revision;
                 let scroll = super::page_top(view);
@@ -2046,10 +2041,8 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.overlay = None;
                 assert!(view.error.is_none(),"Synthetic fixture error: {:?}",view.error);
                 view.navigate(Route::Explore,cx);
-                let start = Instant::now();
                 view.go_back(cx);
                 assert_eq!(view.rows.len(),500,"Back renders cached rows before a network reply");
-                println!("500-row cached Back: {:?}",start.elapsed());
                 let track = view.page.tracks()[450].clone();
                 let rate = Mutation::RateSong { track:track.clone(),rating:Rating::Like };
                 assert!(view.mutate(rate.clone(),cx));
@@ -2129,7 +2122,6 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(600)).await;
-            println!("SYNC_SCREENSHOT already-added");
             window.update(cx,|view,_,cx| {
                 view.overlay = None;
                 view.library.queue = Default::default();
@@ -2186,8 +2178,6 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            println!("SYNC_SCREENSHOT reload-order-anchor");
-            cx.background_executor().timer(Duration::from_millis(800)).await;
             window.update(cx,|view,_,cx| {
                 view.route = Route::Browse(BrowseLink::new("VLsynthetic","Collection anchor"));
                 view.page = response(&[("Songs",(0..500).collect())],Some("tail"),true);
@@ -2221,8 +2211,6 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let top = view.detail_list.state.logical_scroll_top();
                 assert_eq!((top.item_ix,top.offset_in_item),expected_collection_top,"The rendered collection must preserve the anchor");
             }).unwrap();
-            println!("SYNC_SCREENSHOT collection-order-anchor");
-            cx.background_executor().timer(Duration::from_millis(800)).await;
             window.update(cx,|view,_,cx| {
                 view.overlay = None;
                 view.request(Query::SidebarPlaylists,cx);
@@ -2238,7 +2226,6 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 cx.notify();
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            println!("SYNC_SCREENSHOT sidebar-error-stopped");
             cx.background_executor().timer(Duration::from_millis(800)).await;
             window.update(cx,|view,_,cx| {
                 assert!(view.catalog_requests.pending.try_recv().is_err(),"Rendering near the sidebar end must not retry a failed continuation");
@@ -2315,8 +2302,6 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(400)).await;
             window.update(cx,|_,window,_| { super::render::capture(window,"history-day-groups"); }).unwrap();
-            println!("HISTORY_GROUPS continuation=passed replay_refresh=passed virtual_rows=8");
-            println!("SYNC_SCREENSHOT home-scroll-preserved");
         })
     })
 }

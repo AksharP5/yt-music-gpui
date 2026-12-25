@@ -80,7 +80,7 @@ pub type Worker = LatestWorker<(Query, Option<Arc<Session>>)>;
 
 impl Worker {
     pub fn start() -> (Self, async_channel::Receiver<Event>) {
-        Self::spawn("song-text", "start song text worker", || {
+        Self::spawn("song-text", || {
             let mut catalog = None;
             move |(query, session)| {
                 let catalog = catalog
@@ -395,20 +395,19 @@ mod tests {
     fn cancelled_and_superseded_text_never_replace_the_latest_request() {
         let (started, began) = mpsc::channel();
         let (release, resume) = mpsc::channel();
-        let (worker, completed) =
-            Worker::spawn("test-song-text", "start test song text worker", move || {
-                move |(query, _)| {
-                    let Query::Lyrics(id) = query else { panic!() };
-                    started.send(id.clone()).unwrap();
-                    if id == "blocked" {
-                        resume.recv().unwrap();
-                    }
-                    Ok(Content::Lyrics(Lyrics {
-                        text: LyricsText::Plain(id),
-                        source: None,
-                    }))
+        let (worker, completed) = Worker::spawn("test-song-text", move || {
+            move |(query, _)| {
+                let Query::Lyrics(id) = query else { panic!() };
+                started.send(id.clone()).unwrap();
+                if id == "blocked" {
+                    resume.recv().unwrap();
                 }
-            });
+                Ok(Content::Lyrics(Lyrics {
+                    text: LyricsText::Plain(id),
+                    source: None,
+                }))
+            }
+        });
         worker.load(Query::Lyrics("blocked".into()), None).unwrap();
         assert_eq!(
             began.recv_timeout(Duration::from_secs(2)).unwrap(),

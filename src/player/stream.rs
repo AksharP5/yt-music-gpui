@@ -2069,13 +2069,11 @@ YtMusicAccountIE._real_extract = extract
         use std::{
             io::{BufRead, BufReader, Read, Write},
             net::TcpListener,
-            sync::Mutex,
         };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let lookup =
             native::tests::lookup_at(&format!("http://{}", listener.local_addr().unwrap()));
-        // Pre-seed visitor_data so both workers hit the player endpoint directly.
         let (stalled_tx, stalled_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let release_rx = Arc::new(Mutex::new(release_rx));
@@ -2143,23 +2141,16 @@ YtMusicAccountIE._real_extract = extract
 
         // Start a background preparation that stalls on the server.
         let mut prep = resolver_target("stalled0001", 1);
-        prep.lane = ResolverLane::Fast;
         prep.preparing = true;
         native.start(prep).unwrap();
         assert!(native.prepare_worker.is_some() && native.play_worker.is_none());
         stalled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Interactive click arrives while preparation is blocked.
-        let mut click = resolver_target("interactive", 2);
-        click.lane = ResolverLane::Fast;
-        click.preparing = false;
+        let click = resolver_target("interactive", 2);
         let started = Instant::now();
         native.start(click).unwrap();
         assert!(native.play_worker.is_some());
-        assert_ne!(
-            native.play_worker.as_ref().unwrap().thread.thread().id(),
-            native.prepare_worker.as_ref().unwrap().thread.thread().id()
-        );
 
         let deadline = Instant::now() + Duration::from_secs(2);
         let (target, stream) = loop {
@@ -2210,15 +2201,12 @@ YtMusicAccountIE._real_extract = extract
         });
 
         let mut prep = resolver_target("stalled0002", 1);
-        prep.lane = ResolverLane::Fast;
         prep.preparing = true;
         native.start(prep).unwrap();
         assert!(native.dispatched_to_prepare);
 
         // Promote the same key to an interactive play; it still runs on prepare_worker.
-        let mut play = resolver_target("stalled0002", 2);
-        play.lane = ResolverLane::Fast;
-        play.preparing = false;
+        let play = resolver_target("stalled0002", 2);
         native.start(play).unwrap();
         assert!(native.dispatched_to_prepare);
 

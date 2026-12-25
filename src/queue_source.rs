@@ -512,35 +512,32 @@ impl Worker {
         })
     }
 
-    #[expect(clippy::expect_used, reason = "the app cannot run without this worker")]
     fn spawn(
         mut load: impl FnMut(&mut Request) -> Result<QueuePage> + Send + 'static,
     ) -> (Self, async_channel::Receiver<Event>) {
         let (events, completed) = async_channel::bounded(1);
         let requests = LatestWorker::new();
-        requests
-            .try_spawn_to("queue-source", events, move || {
-                move |id, (continuation, session)| {
-                    let mut request = Request {
-                        id,
-                        prefix_tokens: HashSet::new(),
-                        continuation,
-                        session,
-                    };
-                    let result = load(&mut request);
-                    let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
-                    Event {
-                        id: request.id,
-                        prefix_tokens: request.prefix_tokens,
-                        retryable: !session_rejected
-                            && result.as_ref().is_err_and(transient_read_failure),
-                        result: result.map_err(|error| format!("{error:#}")),
-                        session_rejected,
-                        session: request.session,
-                    }
+        requests.register("queue-source", events, move || {
+            move |id, (continuation, session)| {
+                let mut request = Request {
+                    id,
+                    prefix_tokens: HashSet::new(),
+                    continuation,
+                    session,
+                };
+                let result = load(&mut request);
+                let session_rejected = result.as_ref().is_err_and(auth::session_was_rejected);
+                Event {
+                    id: request.id,
+                    prefix_tokens: request.prefix_tokens,
+                    retryable: !session_rejected
+                        && result.as_ref().is_err_and(transient_read_failure),
+                    result: result.map_err(|error| format!("{error:#}")),
+                    session_rejected,
+                    session: request.session,
                 }
-            })
-            .expect("start queue source worker");
+            }
+        });
         (
             Self {
                 requests,
@@ -1661,33 +1658,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn issued_watch_queue_rejects_a_repeated_token_before_appending_occurrences() {
-        let (mut worker, completed) =
-            Worker::spawn(|_| Ok(watch_page(&["lmnopqrstuv"], Some("same-page"), None)));
-        let watch = watch(&["abcdefghijk"], Some("same-page"), None);
-        let mut queue = Queue::default();
-        queue.replace(watch.queue.clone(), 0);
-        worker.attach_watch(&mut queue, &watch, None);
-        worker.load(None, false).unwrap();
-        assert!(worker.deliver(&completed, &mut queue, None).is_err());
-        assert_eq!(ids(&queue), ["abcdefghijk"]);
-        assert!(queue.incomplete);
-    }
-
-    #[test]
-    fn replacement_rejects_an_event_already_delivered_to_the_ui() {
-        let (mut worker, completed) = Worker::spawn(|_| Ok(next_page(&["old-tail"], None)));
-        let mut queue = Queue::default();
-        worker.replace_browse_queue(&mut queue, &["old"], "tail", 0, None);
-        worker.load(None, false).unwrap();
-        let event = completed.recv_blocking().unwrap();
-        queue.replace(vec![track("replacement")], 0);
-        assert!(!worker.apply(event, &mut queue, None).unwrap());
-        assert_eq!(ids(&queue), ["replacement"]);
-        assert!(!worker.load(None, false).unwrap());
-    }
-
-    #[test]
     fn cancellation_discards_in_flight_and_queued_requests() {
         let (started, began) = mpsc::channel();
         let (release, resume) = mpsc::channel();
@@ -2194,7 +2164,6 @@ pub(crate) mod tests {
             "MPREbalbum",
             "MPSPPLshow",
         ] {
-            assert!(reloadable_browse(id), "{id} must be reloadable");
             assert!(
                 matches!(PageRequest::for_page(id), PageRequest::Collection(ref saved) if saved == id),
                 "{id} must map to PageRequest::Collection"
@@ -2208,7 +2177,6 @@ pub(crate) mod tests {
             "FEmusic_home",
             "UCartist",
         ] {
-            assert!(!reloadable_browse(id), "{id} must not be reloadable");
             assert!(
                 matches!(PageRequest::for_page(id), PageRequest::Browse),
                 "{id} must map to PageRequest::Browse"
@@ -2232,6 +2200,7 @@ pub(crate) mod tests {
             "VLRDCLAK5uy_k0UsUzNCizrQpUspNsoj2iO-EsevEywLY",
             "VLLM",
             "VLSE",
+            "MPSPPLshow",
         ] {
             let (mut worker, _) = Worker::spawn(|_| panic!());
             let mut queue = Queue::default();

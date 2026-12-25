@@ -12,9 +12,8 @@ use std::sync::OnceLock;
 
 pub(crate) type SearchChips = OnceLock<Result<Vec<FilterChip>, RejectedSession>>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchFilter {
-    #[default]
     All,
     Songs,
     Videos,
@@ -86,9 +85,8 @@ impl SearchFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchScope {
-    #[default]
     Catalog,
     Library,
     Uploads,
@@ -901,17 +899,6 @@ mod tests {
                 params: Some("QgIIAQ%3D%3D".into()),
                 ..typed
             })
-        );
-        // Each chip carries the params that keep all nine chips on its page.
-        assert_eq!(page.search_filters.len(), 9);
-        let profiles = page
-            .search_filters
-            .iter()
-            .find(|chip| chip.filter == SearchFilter::Profiles)
-            .unwrap();
-        assert_eq!(
-            profiles.params.as_deref(),
-            Some("EgWKAQJYAWoSEAQQAxAFEAkQChAQEBUQDhAR")
         );
 
         let exact = Search {

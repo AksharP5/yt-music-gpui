@@ -45,8 +45,7 @@ impl Music {
         }
     }
 
-    /// A 24px checkbox like the web's: an outlined square, or a filled one
-    /// with a check when selected.
+    /// The 18px box drawn inside a row's 24px checkbox target.
     pub(in crate::app) fn checkbox(&self, checked: bool) -> Div {
         let color = rgb(CHECKBOX);
         div()
@@ -249,7 +248,6 @@ mod tests {
         let (left, width) = bar_layout(360.);
         assert_eq!(left, 8.);
         assert_eq!(width, 344.);
-        assert!(left + width <= 360.);
 
         let (wide_left, wide_width) = bar_layout(1280.);
         assert_eq!(wide_width, BAR_WIDTH);

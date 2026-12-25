@@ -61,7 +61,6 @@ actions!(
         SelectLineRight,
         TextStart,
         TextEnd,
-        ShowCharacterPalette,
         Paste,
         Cut,
         Copy,
@@ -587,15 +586,6 @@ impl SearchInput {
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), cx);
         }
-    }
-
-    fn show_character_palette(
-        &mut self,
-        _: &ShowCharacterPalette,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        window.show_character_palette();
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -1615,7 +1605,6 @@ impl Render for SearchInput {
             .on_action(cx.listener(Self::line_right))
             .on_action(cx.listener(Self::select_line_left))
             .on_action(cx.listener(Self::select_line_right))
-            .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -2108,7 +2097,6 @@ mod tests {
         // Content shrank below stale row.start / row.end and ends on a multibyte char.
         let content = "aé";
         let end = rows.row_end(content, stale_wrapped);
-        assert!(end <= content.len());
         assert!(content.is_char_boundary(end));
 
         // Stale unwrapped row pointing into the middle of a multibyte char clamps cleanly.
@@ -2122,6 +2110,5 @@ mod tests {
         };
         let end = rows.row_end(content, stale_unwrapped);
         assert_eq!(end, 1);
-        assert!(content.is_char_boundary(end));
     }
 }

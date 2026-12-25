@@ -736,10 +736,9 @@ mod tests {
         assert_eq!(served(&count), 0);
     }
 
-    fn dir(uid: u32, gid: libc::gid_t, mode: libc::mode_t) -> libc::stat {
+    fn dir(uid: u32, mode: libc::mode_t) -> libc::stat {
         let mut info: libc::stat = unsafe { std::mem::zeroed() };
         info.st_uid = uid;
-        info.st_gid = gid;
         info.st_mode = libc::S_IFDIR | mode;
         info
     }
@@ -747,11 +746,11 @@ mod tests {
     #[test]
     fn only_the_owner_and_root_may_change_trusted_folders() {
         let me = 501;
-        assert!(is_safe_dir_stat(&dir(me, 20, 0o755), me));
-        assert!(is_safe_dir_stat(&dir(0, 0, 0o755), me));
-        assert!(!is_safe_dir_stat(&dir(502, 20, 0o755), me));
-        assert!(!is_safe_dir_stat(&dir(me, 20, 0o775), me));
-        assert!(!is_safe_dir_stat(&dir(me, 20, 0o777), me));
-        assert!(is_safe_dir_stat(&dir(0, 0, 0o1777), me));
+        assert!(is_safe_dir_stat(&dir(me, 0o755), me));
+        assert!(is_safe_dir_stat(&dir(0, 0o755), me));
+        assert!(!is_safe_dir_stat(&dir(502, 0o755), me));
+        assert!(!is_safe_dir_stat(&dir(me, 0o775), me));
+        assert!(!is_safe_dir_stat(&dir(me, 0o777), me));
+        assert!(is_safe_dir_stat(&dir(0, 0o1777), me));
     }
 }

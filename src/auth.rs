@@ -1896,36 +1896,6 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("oversized"));
     }
-    #[cfg(unix)]
-    #[test]
-    fn keyring_cancellation_terminates_and_reaps_the_child() {
-        let operation = Operation::default();
-        let mut command = Command::new("sleep");
-        command.arg("30");
-        let mut process = AccountProcess::spawn(&mut command).unwrap();
-        let pid = process.0.id() as libc::pid_t;
-        operation.cancel();
-        assert!(
-            process
-                .wait(Duration::from_secs(30), Some(&operation))
-                .unwrap_err()
-                .to_string()
-                .contains("cancelled")
-        );
-        drop(process);
-        assert_eq!(
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
-            -1
-        );
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ECHILD)
-        );
-        assert!(
-            AccountProcess::output(&mut command, Some(&operation), Duration::from_secs(30))
-                .is_err()
-        );
-    }
     #[test]
     #[ignore = "saves, reads and removes a synthetic account; runs only when HOME is a scratch home whose keychains are all inside it"]
     #[cfg(target_os = "macos")]

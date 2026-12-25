@@ -477,10 +477,6 @@ fn dialogs_keep_clear_of_the_macos_window_buttons_only_where_they_would_meet() -
                 }
             }
         }
-        ui.update(|view, _, cx| {
-            view.window_buttons = 0.;
-            cx.notify();
-        });
     })
 }
 
@@ -561,10 +557,6 @@ fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
                 }
             }
         }
-        ui.update(|view, _, cx| {
-            view.window_buttons = 0.;
-            cx.notify();
-        });
     })
 }
 

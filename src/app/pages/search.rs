@@ -12,7 +12,6 @@ fn result_action(
     label: &'static str,
     filled: bool,
     width: Option<Pixels>,
-    height: Pixels,
     theme: Theme,
 ) -> Stateful<Div> {
     let ink: Hsla = if filled {
@@ -29,7 +28,7 @@ fn result_action(
         .when(width.is_none(), |action| {
             action.px(px(if filled { 16. } else { 15. }))
         })
-        .h(height)
+        .h(px(36.))
         .flex_shrink_0()
         .rounded_full()
         .flex()
@@ -187,18 +186,18 @@ impl Music {
         // up to 290px with their gap.
         // Beside related songs: artists 125px,
         // songs and videos 119px. Stacked below 800px: 137px.
-        let (button_width, button_height) = match (&item, compact, stacked) {
-            (Item::Track(_), true, false) => (None, px(36.)),
-            (Item::Track(_), false, false) => (Some(px(119.)), px(36.)),
+        let button_width = match (&item, compact, stacked) {
+            (Item::Track(_), true, false) => None,
+            (Item::Track(_), false, false) => Some(px(119.)),
             (Item::Collection(collection), true, false)
                 if collection.details.card.actions.len() == 1 =>
             {
-                (Some(px(180.)), px(36.))
+                Some(px(180.))
             }
-            (Item::Collection(_), true, false) => (None, px(36.)),
-            (_, false, false) if artist => (Some(px(125.)), px(36.)),
-            _ if phone => (None, px(36.)),
-            _ => (Some(px(137.)), px(36.)),
+            (Item::Collection(_), true, false) => None,
+            (_, false, false) if artist => Some(px(125.)),
+            _ if phone => None,
+            _ => Some(px(137.)),
         };
         let mut actions =
             div()
@@ -234,23 +233,13 @@ impl Music {
                     };
                     let Some(query) = query else { continue };
                     actions = actions.child(
-                        result_action(
-                            id,
-                            glyph,
-                            label,
-                            position == 0,
-                            button_width,
-                            button_height,
-                            self.theme,
-                        )
-                        .when(phone || share_action_width, |action| action.flex_1())
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
+                        result_action(id, glyph, label, position == 0, button_width, self.theme)
+                            .when(phone || share_action_width, |action| action.flex_1())
+                            .on_click(cx.listener(move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 window.focus(&view.focus, cx);
                                 view.start_queue(query.clone(), cx);
-                            },
-                        )),
+                            })),
                     );
                 }
             }
@@ -266,7 +255,6 @@ impl Music {
                             "Play",
                             true,
                             button_width,
-                            button_height,
                             self.theme,
                         )
                         .when(phone, |action| action.flex_1())
@@ -289,7 +277,6 @@ impl Music {
                             "Save",
                             false,
                             button_width,
-                            button_height,
                             self.theme,
                         )
                         .when(phone, |action| action.flex_1())
@@ -399,7 +386,7 @@ impl Music {
                 .pr(px(7.))
                 .child(text)
                 .child(actions)
-                .child(end.max_w(button_height).max_h(button_height).ml(px(-8.)))
+                .child(end.max_w(px(36.)).max_h(px(36.)).ml(px(-8.)))
         } else if compact {
             card.pl(px(16.))
                 .child(art)
@@ -408,8 +395,8 @@ impl Music {
                 .pr(px(8.))
                 .child(text.child(actions.mt(px(4.))))
                 .child(
-                    end.max_w(button_height)
-                        .max_h(button_height)
+                    end.max_w(px(36.))
+                        .max_h(px(36.))
                         .self_start()
                         .mt(px(-16.))
                         .ml(px(-8.)),
@@ -602,7 +589,6 @@ impl Music {
                 .into_iter()
                 .filter(|chip| chip.filter != SearchFilter::All)
                 .collect::<Vec<_>>();
-                let clear = Search::new(search.query.clone(), search.scope);
                 content = content.child(
                     chip_row(("search-filters", self.list_id))
                         .mx(px(inset))
@@ -610,7 +596,7 @@ impl Music {
                         .mb(px(6.))
                         .flex_shrink_0()
                         .when(search.filter != SearchFilter::All, |chips| {
-                            let clear = clear.clone();
+                            let clear = Search::new(search.query.clone(), search.scope);
                             chips.child(
                                 search_chip("search-filter-clear", None, false, self.theme)
                                     .keyboard_focus_style(self.theme, |style| {

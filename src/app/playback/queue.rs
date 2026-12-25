@@ -1670,7 +1670,7 @@ mod playback_workers {
             atomic::{AtomicU64, Ordering},
             mpsc,
         },
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     #[test]
@@ -1838,13 +1838,8 @@ mod playback_workers {
         }))
         .unwrap();
         playback_generation.store(2, Ordering::Relaxed);
-        let started = Instant::now();
         submit(2, PlaybackQuery::Playlist(playlist.into()));
         let next = requests.recv_timeout(timeout);
-        // Release the stale request even when testing the old shared worker.
-        if next.is_err() {
-            release.send_blocking(()).unwrap();
-        }
         assert_eq!(next.expect("playlist waited behind song details"), 2);
         assert!(matches!(
             completed.recv_blocking().unwrap(),
@@ -1855,10 +1850,6 @@ mod playback_workers {
                 ..
             }
         ));
-        eprintln!(
-            "Playlist fixture returned in {:?} while details were held",
-            started.elapsed()
-        );
         release.send_blocking(()).unwrap();
         assert!(matches!(
             completed.recv_blocking().unwrap(),

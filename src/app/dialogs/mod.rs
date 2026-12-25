@@ -75,7 +75,6 @@ pub(in crate::app) enum PageSort {
     Playlist,
 }
 
-// Music holds a single overlay, so the inline song in `Track` costs nothing worth a box.
 #[expect(
     clippy::large_enum_variant,
     reason = "only one overlay is open at a time, so its largest variant costs no memory worth boxing"
@@ -295,7 +294,6 @@ impl Music {
         };
         let form = cx.new(|cx| PlaylistForm::new(title, description, privacy, cx));
         self.open_overlay(Overlay::PlaylistForm { form: form.clone() }, window, cx);
-        let edit_id = id.clone();
         if let Some(overlay) = &mut self.overlay {
             overlay._subscription = Some(cx.subscribe_in(
                 &form,
@@ -306,7 +304,7 @@ impl Music {
                         description,
                         privacy,
                     } => {
-                        let mutation = match &edit_id {
+                        let mutation = match &id {
                             Some(id) => Mutation::EditPlaylist {
                                 id: id.clone(),
                                 title: title.clone(),
@@ -505,19 +503,6 @@ impl Music {
         );
     }
 
-    pub(in crate::app) fn show_duplicate_toast(
-        &mut self,
-        id: String,
-        tracks: Vec<Track>,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_action_toast(
-            already_added_text(tracks.len()),
-            ToastAction::AddDuplicate { id, tracks },
-            cx,
-        );
-    }
-
     pub(in crate::app) fn show_action_toast(
         &mut self,
         text: impl Into<SharedString>,
@@ -567,15 +552,6 @@ impl Music {
             self.dismiss_toast(cx);
         }
         accepted
-    }
-
-    fn show_toast_with_shadow(
-        &mut self,
-        text: SharedString,
-        shadow: BoxShadow,
-        cx: &mut Context<Self>,
-    ) {
-        self.show_toast_with_action(text, shadow, None, TOAST_DURATION, cx);
     }
 
     fn show_toast_with_action(
@@ -958,7 +934,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let button = self.menu_button_bounds();
+        let button = self.overlay.as_ref().and_then(OpenOverlay::button_bounds);
         if self.overlay_kind().is_some_and(Overlay::is_menu) {
             self.close_overlay(window, cx);
         }
@@ -1330,10 +1306,6 @@ impl Music {
             .p(px(28.))
             .rounded(px(12.))
             .child(self.overlay_header(title, false, cx))
-    }
-
-    fn menu_button_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.overlay.as_ref().and_then(OpenOverlay::button_bounds)
     }
 
     fn action_menu(
@@ -2249,11 +2221,8 @@ impl Toast {
         let margin = if player_height > 0. { 12. } else { 16. };
         let bottom = player_height + margin;
         let max_width = (width - 2. * margin).max(0.);
-        let (name, closing) = if self.closing {
-            ("toast-closing", true)
-        } else {
-            ("toast", false)
-        };
+        let closing = self.closing;
+        let name = if closing { "toast-closing" } else { "toast" };
         let action = self.action.as_ref().map(ToastAction::label);
         let has_action = action.is_some();
         let action_music = music.clone();
@@ -2449,13 +2418,7 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
     };
     let (_, origin) = spots
         .into_iter()
-        .reduce(|best, spot| {
-            if hidden(spot.0) < hidden(best.0) {
-                spot
-            } else {
-                best
-            }
-        })
+        .min_by(|a, b| hidden(a.0).total_cmp(&hidden(b.0)))
         .unwrap_or_default();
     let top = origin.y.max(px(0.));
     let bottom = (origin.y + h).min(viewport.height);
@@ -2517,7 +2480,7 @@ fn track_menu_subtitle(track: &Track) -> Option<&str> {
         .filter(|subtitle| !subtitle.is_empty())
 }
 
-fn already_added_text(songs: usize) -> &'static str {
+pub(in crate::app) fn already_added_text(songs: usize) -> &'static str {
     if songs > 1 {
         "Some of these tracks are already in the playlist"
     } else {

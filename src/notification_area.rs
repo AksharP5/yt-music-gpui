@@ -179,15 +179,13 @@ impl NotificationIcon {
 impl Drop for NotificationIcon {
     fn drop(&mut self) {
         unsafe {
-            if !self.window.is_null() {
-                // Detach state and end any modal TrackPopupMenuEx loop before destroying the window.
-                SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
-                if self.state.menu_open.get() {
-                    EndMenu();
-                }
-                Shell_NotifyIconW(NIM_DELETE, &self.state.data);
-                DestroyWindow(self.window);
+            // Detach state and end any modal TrackPopupMenuEx loop before destroying the window.
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            if self.state.menu_open.get() {
+                EndMenu();
             }
+            Shell_NotifyIconW(NIM_DELETE, &self.state.data);
+            DestroyWindow(self.window);
         }
     }
 }

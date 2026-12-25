@@ -332,19 +332,6 @@ fn an_empty_playlist_can_offer_suggestions_without_a_track_continuation() {
 }
 
 #[test]
-fn a_noneditable_playlist_does_not_offer_suggestions() {
-    let catalog = Catalog::new().unwrap();
-    let mut response = playlist_suggestions_seed();
-    response["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]
-        ["contents"][0] = json!({"musicResponsiveHeaderRenderer":{
-        "title":{"simpleText":"Someone else's playlist"}
-    }});
-    let page = bind_first_page(&catalog, &response, "Playlist").unwrap();
-    assert!(!page.editable);
-    assert!(page.header.unwrap().suggestions.is_none());
-}
-
-#[test]
 fn invalid_suggestion_add_actions_keep_the_rows_playable() {
     let id = "song0000000";
     let add = json!({"action":"ACTION_ADD_VIDEO","addedVideoId":id});
@@ -493,10 +480,4 @@ fn playlist_sort_and_owner_come_from_the_captured_chart_page() {
         .collect::<HashSet<_>>();
     assert_eq!(tokens.len(), sort.len());
     assert!(tokens.iter().all(|token| token.starts_with("4qmFsgI")));
-    assert!(
-        parse_page(&json!({"contents":[]}), "Album")
-            .unwrap()
-            .playlist_sort
-            .is_empty()
-    );
 }

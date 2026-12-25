@@ -517,12 +517,6 @@ impl Music {
             || self.comments_reveal_pending(window)
             || self.detail_list.episode_focus.reveal_pending(window)
         {
-            #[cfg(test)]
-            eprintln!(
-                "FOCUS_LOST pending_reveal queue={:?} sidebar={:?}",
-                self.queue_focus.focused(window),
-                self.sidebar_focus.focused(window)
-            );
             cx.notify();
             return;
         }
@@ -786,15 +780,10 @@ impl Render for Music {
         };
         let fullscreen =
             has_player && self.player_open && self.library.video && window.is_fullscreen();
-        let (banner, banner_moving) = if self.network == Network::Online {
-            (0., false)
-        } else {
-            let (shown, moving) = self.network.shown(Instant::now());
-            if shown == 0. && !moving && matches!(self.network, Network::BackOnline(_)) {
-                self.network = Network::Online;
-            }
-            (shown, moving)
-        };
+        let (banner, banner_moving) = self.network.shown(Instant::now());
+        if banner == 0. && !banner_moving && matches!(self.network, Network::BackOnline(_)) {
+            self.network = Network::Online;
+        }
         let banner_height = Network::HEIGHT * banner;
         let reserved_player_height = if fullscreen {
             fullscreen_video_inset(player_height, banner_height, fullscreen_overlay)
@@ -1228,11 +1217,7 @@ impl Render for ToastView {
         } else {
             0.
         };
-        let (banner, _) = if music.network == Network::Online {
-            (0., false)
-        } else {
-            music.network.shown(Instant::now())
-        };
+        let (banner, _) = music.network.shown(Instant::now());
         let banner_height = Network::HEIGHT * banner;
         let element = toast
             .render(

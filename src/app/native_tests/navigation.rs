@@ -129,7 +129,7 @@ fn navigation_window(
                     for generation in view.catalog_requests.generations.iter() {
                         generation.store(1000, Ordering::Relaxed);
                     }
-                    view.track_state = track_state::Worker::idle();
+                    view.track_state = track_state::Worker::new();
                     view.player = None;
                     view.video = None;
                     view.media_controls = None;
@@ -1092,7 +1092,7 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
 
         // 1. Background prefetch warms the shared History cache without touching foreground pending.
         view.catalog_requests.prefetch_queue = Some(async_channel::bounded(1));
-        view.prefetch_history(cx);
+        view.prefetch_history();
         assert!(view.catalog_requests.pending.is_empty());
         let prefetch = view
             .catalog_requests
@@ -1125,7 +1125,7 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
         // 2. Opened while a prefetch is in flight, History shows its disk copy at once and
         //    leaves the refresh to the prefetch.
         view.page_cache.clear();
-        view.prefetch_history(cx);
+        view.prefetch_history();
         let prefetch = view
             .catalog_requests
             .prefetch_queue
@@ -1160,7 +1160,7 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
         view.page_cache.clear();
         view.disk_page_cache
             .invalidate(CacheKey::Library(Section::History));
-        view.prefetch_history(cx);
+        view.prefetch_history();
         let prefetch = view
             .catalog_requests
             .prefetch_queue
@@ -4632,9 +4632,7 @@ fn navigation_shares_page_arc_between_cache_and_back_without_cloning() -> Result
         reply(view, large, cx);
         assert_eq!(view.rows.len(), 1000);
 
-        let started = Instant::now();
         view.navigate(Route::Explore, cx);
-        let leave_elapsed = started.elapsed();
 
         let cached = view
             .page_cache
@@ -4651,7 +4649,6 @@ fn navigation_shares_page_arc_between_cache_and_back_without_cloning() -> Result
             "page_cache and back must share the same Arc<Page> without deep-cloning"
         );
         assert_eq!(Arc::strong_count(&cached.page), 2);
-        println!("NAV_LEAVE_1000_TRACKS_US {}", leave_elapsed.as_micros());
 
         // Forward cache restore and Back restore both unpack cleanly.
         view.navigate(playlist, cx);

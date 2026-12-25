@@ -1,6 +1,6 @@
 //! The Share dialog: a link to copy and, for songs and videos, a Start at time.
 
-use super::{super::*, overlay_surface};
+use super::{super::*, TOAST_DURATION, overlay_surface};
 use crate::input::{InputEvent, SearchInput};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,10 +281,12 @@ impl Music {
                     let link = share.link.clone();
                     link.update(cx, |input, cx| input.select_all_text(cx));
                     window.focus(&link.focus_handle(cx), cx);
-                    view.show_toast_with_shadow(
+                    view.show_toast_with_action(
                         "Link copied to clipboard".into(),
                         BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.1))
                             .blur_radius(px(12.)),
+                        None,
+                        TOAST_DURATION,
                         cx,
                     );
                 },
@@ -361,7 +363,6 @@ impl Music {
                         .aria_label("Start at")
                         .aria_toggled(share.start_at.into())
                         .track_focus(&share.start_toggle)
-                        .tab_index(0)
                         .flex()
                         .items_center()
                         .gap(px(16.))

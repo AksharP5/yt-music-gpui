@@ -105,9 +105,7 @@ impl Geometry {
             .context("Video bounds are too large")?;
         let pixels = [width, height].map(|value| (value as f32 * buffer_scale).round().max(1.));
         ensure!(
-            pixels
-                .iter()
-                .all(|value| value.is_finite() && *value < i32::MAX as f32),
+            pixels.iter().all(|value| *value < i32::MAX as f32),
             "Video framebuffer is too large"
         );
         Ok(Self {

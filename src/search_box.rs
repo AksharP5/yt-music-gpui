@@ -107,7 +107,7 @@ impl SearchBox {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(SearchInput::new);
         let focus = input.focus_handle(cx);
-        let (jobs, completed, error) = suggestion_workers(|request| {
+        let (jobs, completed) = suggestion_workers(|request| {
             Catalog::with_session(request.session.clone())
                 .and_then(|catalog| catalog.suggestions(&request.query))
         });
@@ -160,7 +160,7 @@ impl SearchBox {
             clear_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             artwork: None,
             rating: None,
-            error,
+            error: None,
             removed: Vec::new(),
             theme: Theme::load(),
             jobs,
@@ -770,7 +770,6 @@ impl SearchBox {
                                 .child(svg().path("play").size(px(24.)).text_color(theme.text)),
                         )
                     });
-                let item = item.as_ref().clone();
                 let text_size = if large { 16. } else { 14. };
                 let byline =
                     columns.map(|columns| self.byline_columns(&columns, text_size, window, cx));
@@ -826,7 +825,9 @@ impl SearchBox {
                                 })
                             }),
                     )
-                    .when(actions, |row| row.child(self.row_actions(index, item, cx)))
+                    .when(actions, |row| {
+                        row.child(self.row_actions(index, (**item).clone(), cx))
+                    })
             }
         }
     }
@@ -1203,27 +1204,21 @@ fn suggestion_workers(
 ) -> (
     LatestWorker<SuggestionInput>,
     async_channel::Receiver<SuggestionResult>,
-    Option<String>,
 ) {
     // Keep one pending query and allow a new query to bypass a slow obsolete read.
     let jobs = LatestWorker::new();
     let (results, completed) = async_channel::unbounded();
-    let mut running = false;
-    let mut error = None;
     for name in ["search-suggestions", "search-suggestions-spare"] {
         let lookup = lookup.clone();
-        match jobs.try_spawn_to(name, results.clone(), move || {
+        jobs.register(name, results.clone(), move || {
             move |id, (query, session)| {
                 let request = SuggestionRequest { id, query, session };
                 let result = lookup(&request);
                 SuggestionResult { request, result }
             }
-        }) {
-            Ok(_) => running = true,
-            Err(failure) => error = Some(format!("Could not start search suggestions: {failure}")),
-        }
+        });
     }
-    (jobs, completed, error.filter(|_| !running))
+    (jobs, completed)
 }
 
 fn same_session(left: Option<&Arc<Session>>, right: Option<&Arc<Session>>) -> bool {
@@ -1247,14 +1242,13 @@ mod tests {
     fn suggestions_for_the_latest_query_bypass_a_slow_old_request() {
         let (started, old_started) = mpsc::channel();
         let (release, old_release) = async_channel::bounded::<()>(1);
-        let (jobs, completed, error) = suggestion_workers(move |request| {
+        let (jobs, completed) = suggestion_workers(move |request| {
             if request.query == "older query" {
                 started.send(()).unwrap();
                 let _ = old_release.recv_blocking();
             }
             Ok(Vec::new())
         });
-        assert!(error.is_none(), "{error:?}");
         let (observed, results) = mpsc::channel();
         let forward = std::thread::spawn(move || {
             while let Ok(result) = completed.recv_blocking() {

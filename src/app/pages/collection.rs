@@ -118,9 +118,6 @@ fn contains_ignore_case(haystack: &str, query_lower: &str) -> bool {
     }
     if haystack.is_ascii() && query_lower.is_ascii() {
         let needle = query_lower.as_bytes();
-        if needle.len() > haystack.len() {
-            return false;
-        }
         return haystack
             .as_bytes()
             .windows(needle.len())
@@ -1303,12 +1300,9 @@ impl Music {
             .size(px(edge))
             .rounded_full()
             .bg(background)
-            .text_color(foreground)
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(8.))
-            .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .aria_label(label)
             .when(

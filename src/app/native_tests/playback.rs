@@ -2872,9 +2872,6 @@ fn fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist() -> R
                     println!("SHUFFLE_LOADED initial={initial_count} total={} current_preserved=true", queue.tracks.len());
                     Ok(())
                 })??;
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                println!("UI_SHUFFLE_READY pid={}", std::process::id());
-                cx.background_executor().timer(Duration::from_secs(3)).await;
                 Ok(())
             }.await;
             if let Err(error) = &outcome { eprintln!("Native playback check: {error:#}"); }

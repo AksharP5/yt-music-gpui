@@ -100,12 +100,6 @@ impl<Input> LatestWorker<Input> {
         }
     }
 
-    #[cfg(test)]
-    #[cfg(unix)]
-    pub(crate) fn idle() -> Self {
-        Self::new()
-    }
-
     #[cfg(all(test, unix))]
     pub(crate) fn intercept(&mut self) -> Receiver<(u64, Input)> {
         let (requests, pending) = async_channel::unbounded();
@@ -118,7 +112,6 @@ impl<Input> LatestWorker<Input> {
 
     pub fn spawn<Output, Load>(
         name: &str,
-        spawn_error: &str,
         initialize: impl FnOnce() -> Load + Send + 'static,
     ) -> (Self, Receiver<Event<Output>>)
     where
@@ -126,10 +119,9 @@ impl<Input> LatestWorker<Input> {
         Output: Send + 'static,
         Load: FnMut(Input) -> Result<Output>,
     {
-        let _ = spawn_error;
         let (events, completed) = async_channel::unbounded();
         let worker = Self::new();
-        let _ = worker.try_spawn_to(name, events, move || {
+        worker.register(name, events, move || {
             let mut load = initialize();
             move |id, input| {
                 let result = load(input);
@@ -145,13 +137,12 @@ impl<Input> LatestWorker<Input> {
 
     /// Register a worker over the pending request slot, spawned lazily on demand.
     /// Replace an unread event if the caller's event channel is full.
-    pub(crate) fn try_spawn_to<Output, Load>(
+    pub(crate) fn register<Output, Load>(
         &self,
         name: &str,
         events: Sender<Output>,
         initialize: impl FnOnce() -> Load + Send + 'static,
-    ) -> std::io::Result<()>
-    where
+    ) where
         Input: Send + 'static,
         Output: Send + 'static,
         Load: FnMut(u64, Input) -> Output,
@@ -182,7 +173,6 @@ impl<Input> LatestWorker<Input> {
         });
         self.pool.starters().push_back(starter);
         self.pool.needs_worker.store(true, Ordering::Release);
-        Ok(())
     }
 
     pub fn submit(&self, input: Input) -> Option<u64> {
@@ -234,7 +224,7 @@ mod tests {
     fn worker_thread_starts_lazily_on_first_submit() {
         let inits = Arc::new(AtomicUsize::new(0));
         let inits_clone = inits.clone();
-        let (worker, events) = LatestWorker::spawn("lazy-test", "spawn lazy-test", move || {
+        let (worker, events) = LatestWorker::spawn("lazy-test", move || {
             inits_clone.fetch_add(1, Ordering::SeqCst);
             |value: usize| Ok(value * 2)
         });
@@ -253,7 +243,7 @@ mod tests {
     fn dropping_unused_worker_closes_events_without_initializing() {
         let inits = Arc::new(AtomicUsize::new(0));
         let inits_clone = inits.clone();
-        let (worker, events) = LatestWorker::<usize>::spawn("unused-test", "spawn", move || {
+        let (worker, events) = LatestWorker::<usize>::spawn("unused-test", move || {
             inits_clone.fetch_add(1, Ordering::SeqCst);
             Ok
         });
@@ -271,17 +261,15 @@ mod tests {
         for name in ["lazy-pair-1", "lazy-pair-2"] {
             let started = started_tx.clone();
             let release = release_rx.clone();
-            worker
-                .try_spawn_to(name, tx.clone(), move || {
-                    move |id, value: &'static str| {
-                        if value == "slow" {
-                            let _ = started.send(());
-                            let _ = release.recv_blocking();
-                        }
-                        (id, value)
+            worker.register(name, tx.clone(), move || {
+                move |id, value: &'static str| {
+                    if value == "slow" {
+                        let _ = started.send(());
+                        let _ = release.recv_blocking();
                     }
-                })
-                .unwrap();
+                    (id, value)
+                }
+            });
         }
         drop(tx);
         assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 0);
@@ -298,21 +286,5 @@ mod tests {
         assert_eq!(rx.recv_blocking().unwrap(), (third, "bypass"));
         assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 2);
         drop(release_tx);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn intercept_captures_submissions_without_spawning_workers() {
-        let inits = Arc::new(AtomicUsize::new(0));
-        let inits_clone = inits.clone();
-        let (mut worker, _events) = LatestWorker::spawn("intercept-test", "spawn", move || {
-            inits_clone.fetch_add(1, Ordering::SeqCst);
-            |value: &'static str| Ok(value)
-        });
-        let intercepted = worker.intercept();
-        let id = worker.submit("hello").unwrap();
-        assert_eq!(intercepted.try_recv().unwrap(), (id, "hello"));
-        assert_eq!(inits.load(Ordering::SeqCst), 0);
-        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 0);
     }
 }
