@@ -1035,12 +1035,16 @@ impl Music {
     }
 
     pub(in crate::app) fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
-        // Like the web, a new query shows every category again.
+        self.navigate(self.search_route(query), cx);
+    }
+
+    /// The results `query` opens. Like the web, a new query shows every category again.
+    pub(in crate::app) fn search_route(&self, query: String) -> Route {
         let scope = match &self.route {
             Route::Search(search) => search.scope,
             _ => SearchScope::Catalog,
         };
-        self.navigate(Route::Search(Search::new(query, scope)), cx);
+        Route::Search(Search::new(query, scope))
     }
 
     /// Opens the page a pasted link leads to, or searches for the link's text without one.
@@ -1275,6 +1279,15 @@ impl Music {
         if self.catalog_requests.is_loading(CatalogTarget::Page) {
             self.pending_navigation = Some(PendingNavigation::Pressed { route, reply: None });
         }
+    }
+
+    /// A link's click opens the page its press started reading. A release that opened nothing
+    /// drops that read once every handler has seen it. The search box's choice arrives as an
+    /// event queued behind the first defer, so this waits for a second.
+    pub(in crate::app) fn end_press(window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |_, window, cx| {
+            cx.defer_in(window, |view, _, _| view.drop_press());
+        });
     }
 
     /// Drops the read a pressed link started, once the button came up without a click on it.

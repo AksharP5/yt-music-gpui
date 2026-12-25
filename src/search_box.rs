@@ -14,6 +14,8 @@ use std::{
 };
 
 pub enum SearchBoxEvent {
+    /// The left button went down on a row, so what its click opens can start loading.
+    Press(Suggestion),
     Submit(String),
     /// A suggested artist, album or song chosen straight from the dropdown.
     Open(Box<Item>),
@@ -637,6 +639,14 @@ impl SearchBox {
                 cx.notify();
             }))
             .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, cx| {
+                    if let Some(pressed) = view.suggestions.get(index) {
+                        cx.emit(SearchBoxEvent::Press(pressed.clone()));
+                    }
+                }),
+            )
             // Like the web, a row opens on release.
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
@@ -887,16 +897,24 @@ impl SearchBox {
                     .child(left_to_right(run.label().to_owned()));
                 position += 1;
                 column = column.child(match run.link().cloned() {
-                    Some(link) => span
-                        .cursor_pointer()
-                        .hover(|span| span.underline())
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            cx.stop_propagation();
-                            view.set_query(String::new(), cx);
-                            cx.emit(SearchBoxEvent::Open(Box::new(Item::Navigation(
-                                link.clone(),
-                            ))));
-                        })),
+                    Some(link) => {
+                        let item = Box::new(Item::Navigation(link));
+                        let pressed = Suggestion::Item(item.clone());
+                        span.cursor_pointer()
+                            .hover(|span| span.underline())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(SearchBoxEvent::Press(pressed.clone()));
+                                }),
+                            )
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.set_query(String::new(), cx);
+                                cx.emit(SearchBoxEvent::Open(item.clone()));
+                            }))
+                    }
                     None => span,
                 });
             }

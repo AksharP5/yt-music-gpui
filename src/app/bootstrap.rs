@@ -1,6 +1,7 @@
 //! Constructs the application, connects worker events, and shuts down account work.
 
 use super::*;
+use crate::search::Suggestion;
 
 /// Coalesces consecutive or interleaved `Position` and `Buffered` telemetry updates
 /// within a batch while preserving exact ordering around lifecycle and seek events.
@@ -726,6 +727,20 @@ impl Music {
                 &self.search,
                 window,
                 |view, _, event, window, cx| match event {
+                    SearchBoxEvent::Press(Suggestion::Query { query, .. }) => {
+                        let query = query.trim();
+                        if PastedLink::parse(query).is_none() {
+                            view.press_link(view.search_route(query.to_owned()), cx);
+                        }
+                    }
+                    SearchBoxEvent::Press(Suggestion::Item(item)) => match item.as_ref() {
+                        Item::Track(track) => view.press_song(&track.id),
+                        item => {
+                            if let Some(route) = Route::of_item(item) {
+                                view.press_link(route, cx);
+                            }
+                        }
+                    },
                     SearchBoxEvent::Submit(query) => {
                         // The web's keyboard use starts only with Tab, not typing, so
                         // the results of a typed search leave focus on the window.
@@ -738,14 +753,7 @@ impl Music {
                     }
                     SearchBoxEvent::Open(item) => {
                         window.focus(&view.focus, cx);
-                        match item.as_ref().clone() {
-                            Item::Track(track) => view.play_track(track, cx),
-                            Item::Collection(collection) => view.navigate(
-                                Route::Browse(BrowseLink::new(collection.id, collection.title)),
-                                cx,
-                            ),
-                            Item::Navigation(link) => view.navigate(Route::Browse(link), cx),
-                        }
+                        view.open_related(item, cx);
                     }
                     SearchBoxEvent::SessionRejected(session) => {
                         if view

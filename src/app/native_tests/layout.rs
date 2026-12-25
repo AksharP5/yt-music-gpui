@@ -208,6 +208,67 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn pressing_a_name_under_a_card_loads_that_page_not_the_cards() -> anyhow::Result<()> {
+    use super::navigation::take_page_request;
+    use crate::app::{CatalogTarget, Query};
+    use crate::catalog::{Collection, CollectionDetails, CreditRun, Item};
+
+    check_cache_window(async move |mut ui| {
+        ui.update(|view, _, cx| {
+            cx.set_global(CardSubtitles::default());
+            view.route = Route::Home;
+            view.page = page(1, false);
+            view.page.continuation = None;
+            let shelf = &mut view.page.shelves[0];
+            shelf.layout = ShelfLayout::Cards;
+            shelf.items = vec![Item::Collection(Collection {
+                id: "MPREfixture".into(),
+                title: "An album".into(),
+                subtitle: "Album • Artist".into(),
+                thumbnail: None,
+                details: CollectionDetails {
+                    subtitle_runs: vec![
+                        CreditRun::Plain("Album • ".into()),
+                        CreditRun::Link(BrowseLink::new("UCfixture-artist", "Artist")),
+                    ],
+                    ..Default::default()
+                },
+            })];
+            while view.catalog_requests.pending.try_recv().is_ok() {}
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let name = ui.update(|_, _, cx| {
+            let layout = cx.global::<CardSubtitles>().layouts.last().unwrap();
+            let start = layout.text().find("Artist").unwrap();
+            layout.position_for_index(start + 2).unwrap() + point(px(0.), px(8.))
+        });
+
+        ui.hover(name).await;
+        ui.press(name).await;
+        ui.update(|view, _, _| {
+            let job = take_page_request(view);
+            assert!(matches!(&job.query, Query::Browse(link) if link.id == "UCfixture-artist"));
+        });
+        ui.release(name);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                destination(view),
+                Route::Browse(link) if link.id == "UCfixture-artist"
+            ));
+            assert!(
+                std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                    .all(|job| job.query.target() != CatalogTarget::Page)
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result<()> {
     use crate::catalog::{Collection, CollectionDetails, CreditRun, Item};
 

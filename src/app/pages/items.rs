@@ -139,6 +139,8 @@ impl RenderOnce for CardSubtitle {
                 }),
         );
         let view = self.view;
+        let (pressed_view, pressed_links) = (view.clone(), links.clone());
+        let pressed = hover.clone();
         let follow = move |link: &BrowseLink, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
             let _ = view.update(cx, |view, cx| {
@@ -177,6 +179,19 @@ impl RenderOnce for CardSubtitle {
         div()
             .id("card-subtitle")
             .relative()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let Some(link) = pressed
+                    .read(cx)
+                    .and_then(|index| pressed_links.get(index))
+                    .cloned()
+                else {
+                    return;
+                };
+                // The card behind the link would load its own page.
+                cx.stop_propagation();
+                let _ =
+                    pressed_view.update(cx, |view, cx| view.press_link(Route::Browse(link), cx));
+            })
             .on_hover(move |inside, _, cx| {
                 if !inside && hover.read(cx).is_some() {
                     hover.update(cx, |index, cx| {

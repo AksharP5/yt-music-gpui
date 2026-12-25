@@ -1774,12 +1774,13 @@ impl Music {
                     ))
                 }
                 CollectionAction::GoToArtist => {
-                    let artist = artist.clone()?;
-                    Some(
+                    let artist = Route::Browse(artist.clone()?);
+                    let opened = artist.clone();
+                    let item =
                         self.menu_action("menu-artist", "Go to artist", cx, move |view, _, cx| {
-                            view.navigate(Route::Browse(artist.clone()), cx)
-                        }),
-                    )
+                            view.navigate(opened.clone(), cx)
+                        });
+                    Some(div().page_link(artist, cx).child(item).into_any_element())
                 }
                 CollectionAction::Share => {
                     let shared = collection.clone();
