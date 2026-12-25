@@ -273,19 +273,20 @@ pub(super) struct PageReload {
     rows: usize,
 }
 
-/// Replace the authoritative first response and filter moved entries from loaded continuations.
+/// Replaces the first response. `join_tail` turns the previous one and the loaded
+/// continuations into the rows that follow it.
 fn merge_first_page<T>(
     loaded: &mut Vec<T>,
     mut fresh: Vec<T>,
     coverage: &mut PageCoverage,
     paginated: bool,
-    filter_tail: impl FnOnce(&mut Vec<T>, &[T]),
+    join_tail: impl FnOnce(Vec<T>, Vec<T>, &[T]) -> Vec<T>,
 ) -> bool {
     let first_page_len = fresh.len();
     let preserve_tail = paginated && coverage.continued;
     if preserve_tail {
-        let mut tail = loaded.split_off(coverage.first_page_len.min(loaded.len()));
-        filter_tail(&mut tail, &fresh);
+        let tail = loaded.split_off(coverage.first_page_len.min(loaded.len()));
+        let tail = join_tail(std::mem::take(loaded), tail, &fresh);
         fresh.extend(tail);
     } else {
         coverage.continued = false;
@@ -293,6 +294,40 @@ fn merge_first_page<T>(
     coverage.first_page_len = first_page_len;
     *loaded = fresh;
     preserve_tail
+}
+
+/// How many rows new entries pushed off the end of a refreshed first response. They sit
+/// between it and the loaded continuations, so neither one lists them.
+fn pushed_rows<K: Eq + std::hash::Hash>(
+    previous: impl DoubleEndedIterator<Item = K>,
+    fresh: &HashSet<K>,
+    last_fresh: Option<K>,
+) -> usize {
+    let mut pushed = 0;
+    let mut survivors = previous.rev().skip_while(|row| {
+        let missing = !fresh.contains(row);
+        pushed += usize::from(missing);
+        missing
+    });
+    // Any other last row means the list moved up or was replaced: the missing rows are gone.
+    let moved_down = last_fresh.is_some_and(|last| survivors.any(|row| row == last));
+    drop(survivors);
+    if moved_down && pushed <= fresh.len() {
+        pushed
+    } else {
+        0
+    }
+}
+
+/// Keeps the last `count` items, still under their own headings.
+fn last_items(mut shelves: Vec<Shelf>, mut count: usize) -> Vec<Shelf> {
+    for shelf in shelves.iter_mut().rev() {
+        let kept = count.min(shelf.items.len());
+        shelf.items.drain(..shelf.items.len() - kept);
+        count -= kept;
+    }
+    shelves.retain(|shelf| !shelf.items.is_empty());
+    shelves
 }
 
 fn selected_playlist_sort(page: &Page) -> Option<&str> {
@@ -345,23 +380,38 @@ pub(super) fn keep_partial_view(loaded: &mut Page, fresh: &mut Page) -> bool {
 
 pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut PageCoverage) -> bool {
     let same_partial_view = keep_partial_view(loaded, &mut fresh);
+    // Home's carousels are picks, not one list that new entries push down.
+    let list = fresh.library.is_some()
+        || fresh
+            .shelves
+            .iter()
+            .all(|shelf| shelf.layout == ShelfLayout::Songs && shelf.rows_per_column.is_none());
     if merge_first_page(
         &mut loaded.shelves,
         std::mem::take(&mut fresh.shelves),
         coverage,
         same_partial_view,
-        |tail, fresh| {
-            let keys: HashSet<_> = fresh
-                .iter()
-                .flat_map(|shelf| &shelf.items)
-                .map(item_key)
-                .collect();
+        |previous, mut tail, fresh| {
+            fn keys(
+                shelves: &[Shelf],
+            ) -> impl DoubleEndedIterator<Item = (&str, Option<&str>, u8)> {
+                shelves.iter().flat_map(|shelf| &shelf.items).map(item_key)
+            }
+            let listed: HashSet<_> = keys(fresh).collect();
+            let pushed = if list {
+                pushed_rows(keys(&previous), &listed, keys(fresh).next_back())
+            } else {
+                0
+            };
             // A replay moves a History song out of its old day bucket. Playlist
             // occurrence IDs still distinguish repeated songs.
             tail.retain_mut(|shelf| {
-                shelf.items.retain(|item| !keys.contains(&item_key(item)));
+                shelf.items.retain(|item| !listed.contains(&item_key(item)));
                 !shelf.items.is_empty()
             });
+            let mut kept = last_items(previous, pushed);
+            kept.append(&mut tail);
+            kept
         },
     ) {
         fresh.continuation = loaded.continuation.take();
@@ -462,7 +512,15 @@ impl SyncState {
                 choices,
                 &mut self.sidebar_coverage,
                 page.continuation.is_some(),
-                |tail, _| tail.retain(|collection| !seen.contains(&collection.id)),
+                |mut previous, mut tail, fresh| {
+                    let ids = |collection: &Collection| collection.id.clone();
+                    let pushed =
+                        pushed_rows(previous.iter().map(ids), &seen, fresh.last().map(ids));
+                    tail.retain(|collection| !seen.contains(&collection.id));
+                    let mut kept = previous.split_off(previous.len() - pushed);
+                    kept.append(&mut tail);
+                    kept
+                },
             ) {
                 self.sidebar_continuation = page.continuation;
             }
@@ -1977,7 +2035,7 @@ pub(super) mod tests {
                 .iter()
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>(),
-            ["VLd", "VLb", "VLe"]
+            ["VLd", "VLb", "VLc", "VLe"]
         );
         assert_eq!(
             sync.sidebar_continuation.as_ref().unwrap().token(),
@@ -1994,7 +2052,7 @@ pub(super) mod tests {
                 .iter()
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>(),
-            ["VLb", "VLe"]
+            ["VLb", "VLc", "VLe"]
         );
     }
 
@@ -2081,18 +2139,17 @@ pub(super) mod tests {
             first_page_len: 1,
             continued: true,
         };
-        // The old last row is removed, a new like arrives first, and all other
+        // A new like arrives first and pushes the old last row off the page. All other
         // first-page songs are reversed. None of the loaded tail is covered.
         let mut fresh_rows = vec![900];
         fresh_rows.extend((0..49).rev());
         let fresh = response(&[("Songs", fresh_rows)], Some("fresh-page-2"), true);
         let expected_prefix = ids(&fresh);
-        let expected_tail = ids(&response(&[("Songs", (50..500).collect())], None, true));
+        let expected_tail = ids(&response(&[("Songs", (49..500).collect())], None, true));
         merge_page(&mut loaded, fresh, &mut coverage);
         let actual = ids(&loaded);
         assert_eq!(&actual[..50], expected_prefix);
         assert_eq!(&actual[50..], expected_tail);
-        assert!(!actual.contains(&format!("{:011}", 49)));
         assert_eq!(loaded.continuation.as_ref().unwrap().token(), "page-11");
         assert!(loaded.retained_previous_tail);
 
@@ -2102,7 +2159,7 @@ pub(super) mod tests {
             response(&[("Songs", vec![900, 48])], Some("next"), true),
             &mut coverage,
         );
-        assert_eq!(loaded.tracks().len(), 452);
+        assert_eq!(loaded.tracks().len(), 453);
         assert_eq!(&ids(&loaded)[2..], expected_tail);
     }
 
@@ -2232,6 +2289,40 @@ pub(super) mod tests {
         );
         assert_eq!(loaded.continuation.as_ref().unwrap().token(), "older");
         assert_eq!(coverage.first_page_len, 2);
+    }
+
+    #[test]
+    fn a_first_page_refresh_keeps_rows_pushed_off_its_end_but_not_removed_ones() {
+        let cases: [(&[usize], &[usize]); 4] = [
+            // Two new songs push two known ones down to the second page.
+            (&[8, 9, 0, 1], &[8, 9, 0, 1, 2, 3, 4, 5]),
+            // The app had already added the first song itself, so its page was longer.
+            (&[0, 1, 2], &[0, 1, 2, 3, 4, 5]),
+            // The last song was removed elsewhere, so the second page moved up.
+            (&[0, 1, 2, 4], &[0, 1, 2, 4, 5]),
+            // Nothing in common: the rows between the two are unknown.
+            (&[6, 7, 8, 9], &[6, 7, 8, 9, 4, 5]),
+        ];
+        for (fresh, expected) in cases {
+            let mut loaded = response(
+                &[
+                    ("Today", vec![0, 1]),
+                    ("Yesterday", vec![2, 3]),
+                    ("Older", vec![4, 5]),
+                ],
+                Some("tail"),
+                false,
+            );
+            let mut coverage = PageCoverage {
+                first_page_len: 2,
+                continued: true,
+            };
+            let fresh = response(&[("Today", fresh.to_vec())], Some("next"), false);
+            merge_page(&mut loaded, fresh, &mut coverage);
+            let expected: Vec<_> = expected.iter().map(|id| format!("{id:011}")).collect();
+            assert_eq!(ids(&loaded), expected);
+            assert_eq!(coverage.first_page_len, 1);
+        }
     }
 
     #[test]
