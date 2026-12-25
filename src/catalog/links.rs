@@ -1,18 +1,28 @@
 //! Links to YouTube Music pages, as pasted into search.
 
-use super::{BrowseLink, Catalog, client::ORIGIN, json::valid_browse_id};
-use anyhow::Result;
+use super::{
+    BrowseLink, Catalog, PlaylistTarget, Track,
+    client::ORIGIN,
+    json::{valid_browse_id, valid_video_id},
+};
+use anyhow::{Context as _, Result};
 use reqwest::Url;
 use serde_json::{Value, json};
 
-/// A link pasted into search. Song and video links are left to search, which finds
-/// them by their link.
+/// A link pasted into search.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PastedLink {
     /// A page's link, rebuilt from its ID or name alone.
     Page(Url),
     /// The words a link to search results looks for.
     Search(String),
+    /// A song or video, and the second it was shared to start at.
+    Song {
+        video_id: String,
+        start: Option<f64>,
+    },
+    /// A song or video in the playlist it was shared from.
+    Queue(PlaylistTarget),
 }
 
 impl PastedLink {
@@ -24,15 +34,48 @@ impl PastedLink {
             && url.username().is_empty()
             && url.password().is_none()
             && url.port().is_none()
-            && (music || matches!(host, "www.youtube.com" | "youtube.com" | "m.youtube.com"));
+            && (music
+                || matches!(
+                    host,
+                    "www.youtube.com" | "youtube.com" | "m.youtube.com" | "youtu.be"
+                ));
         if !trusted {
             return None;
         }
+        let parameter = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        };
+        let play = |video_id: &str| {
+            if !valid_video_id(video_id) {
+                return None;
+            }
+            let in_playlist = parameter("list").and_then(|list| {
+                PlaylistTarget::from_navigation(
+                    &json!({"watchEndpoint": {"videoId": video_id, "playlistId": list}}),
+                )
+            });
+            Some(in_playlist.map_or_else(
+                || {
+                    Self::Song {
+                        video_id: video_id.to_owned(),
+                        start: parameter("t")
+                            .and_then(|start| start.trim_end_matches('s').parse::<u32>().ok())
+                            .map(f64::from),
+                    }
+                },
+                Self::Queue,
+            ))
+        };
         let mut segments = url.path_segments()?.filter(|segment| !segment.is_empty());
         let mut page = Url::parse(ORIGIN).ok()?;
         match (segments.next()?, segments.next()) {
+            (video_id, None) if host == "youtu.be" => return play(video_id),
+            _ if host == "youtu.be" => return None,
+            ("watch", None) => return play(&parameter("v")?),
             ("playlist", None) => {
-                let (_, list) = url.query_pairs().find(|(key, _)| key == "list")?;
+                let list = parameter("list")?;
                 if !valid_browse_id(&list) {
                     return None;
                 }
@@ -44,7 +87,7 @@ impl PastedLink {
             }
             (handle, _) if handle.len() > 1 && handle.starts_with('@') => page.set_path(handle),
             ("search", None) if music => {
-                let (_, words) = url.query_pairs().find(|(key, _)| key == "q")?;
+                let words = parameter("q")?;
                 let words = words.trim();
                 return (!words.is_empty()).then(|| Self::Search(words.to_owned()));
             }
@@ -65,6 +108,16 @@ impl Catalog {
         let data = self.request("navigation/resolve_url", json!({"url": page.as_str()}))?;
         Ok(resolved_page(&data))
     }
+
+    pub fn resolve_song(&self, video_id: &str) -> Result<Track> {
+        let mut song = self
+            .watch_target(&json!({"videoId": video_id}).try_into()?)?
+            .current
+            .context("YouTube Music has no such song")?;
+        // Without a playlist, the target it came with brings no lyrics or related songs.
+        song.details.watch = None;
+        Ok(song)
+    }
 }
 
 fn resolved_page(data: &Value) -> Option<BrowseLink> {
@@ -82,7 +135,7 @@ mod tests {
     fn page(text: &str) -> Option<String> {
         match PastedLink::parse(text)? {
             PastedLink::Page(page) => Some(page.into()),
-            PastedLink::Search(words) => panic!("{text} searched for {words}"),
+            other => panic!("{text} became {other:?}"),
         }
     }
 
@@ -135,15 +188,49 @@ mod tests {
     }
 
     #[test]
-    fn songs_words_and_other_sites_stay_a_search() {
+    fn a_song_link_plays_its_song() {
+        for (pasted, start) in [
+            ("https://music.youtube.com/watch?v=kTJczUoc26U&si=x", None),
+            (
+                "https://www.youtube.com/watch?v=kTJczUoc26U&t=90s",
+                Some(90.),
+            ),
+            ("https://youtu.be/kTJczUoc26U?si=x&t=90", Some(90.)),
+            ("https://youtu.be/kTJczUoc26U?t=soon", None),
+            ("https://youtu.be/kTJczUoc26U?list=../account", None),
+        ] {
+            let song = PastedLink::Song {
+                video_id: "kTJczUoc26U".into(),
+                start,
+            };
+            assert_eq!(PastedLink::parse(pasted), Some(song), "{pasted}");
+        }
+    }
+
+    #[test]
+    fn a_song_shared_from_a_playlist_plays_in_it() {
+        let link = "https://www.youtube.com/watch?v=kTJczUoc26U&list=PLabc&index=3";
+        let Some(PastedLink::Queue(target)) = PastedLink::parse(link) else {
+            panic!("the playlist was dropped");
+        };
+        assert_eq!(
+            target.request(),
+            json!({"videoId": "kTJczUoc26U", "playlistId": "PLabc"})
+        );
+    }
+
+    #[test]
+    fn words_broken_links_and_other_sites_stay_a_search() {
         for text in [
             "playlist",
             "@jackrhysider",
             "https://music.youtube.com/",
             "https://music.youtube.com/search?q=+",
             "https://www.youtube.com/charts",
-            "https://music.youtube.com/watch?v=kTJczUoc26U&list=PLabc",
-            "https://youtu.be/kTJczUoc26U",
+            "https://music.youtube.com/watch?list=PLabc",
+            "https://music.youtube.com/watch?v=short",
+            "https://youtu.be/",
+            "https://youtu.be/playlist?list=PLabc",
             "https://music.youtube.com/playlist",
             "https://music.youtube.com/playlist?list=../account",
             "https://music.youtube.com/browse/a%2Fb",

@@ -1068,6 +1068,36 @@ impl Music {
         }));
     }
 
+    /// Plays the song a pasted link leads to, or searches for the link's text without one.
+    pub(in crate::app) fn play_link(
+        &mut self,
+        video_id: String,
+        start: Option<f64>,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.press_song(&video_id);
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        let resolve = cx
+            .background_executor()
+            .spawn(async move { Catalog::with_session(session)?.resolve_song(&video_id) });
+        self.opening_link = Some(cx.spawn(async move |view, cx| {
+            let song = resolve.await;
+            let _ = view.update(cx, |view, cx| match (song, start) {
+                (Ok(song), Some(start)) => {
+                    view.close_narrow_search(cx);
+                    view.player_open = true;
+                    view.play_from_timestamp(Some(song), start, cx);
+                }
+                (Ok(song), None) => {
+                    view.close_narrow_search(cx);
+                    view.play_track(song, cx);
+                }
+                (Err(_), _) => view.search_for(query, cx),
+            });
+        }));
+    }
+
     /// Opens Home at once after an account change: the last account's page must not stay
     /// on screen, or reach Back, while Home loads.
     pub(in crate::app) fn open_account_home(&mut self, cx: &mut Context<Self>) {

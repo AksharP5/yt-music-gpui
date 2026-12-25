@@ -751,6 +751,13 @@ impl Music {
                         match PastedLink::parse(query) {
                             Some(PastedLink::Page(page)) => view.open_link(page, query.clone(), cx),
                             Some(PastedLink::Search(words)) => view.search_for(words, cx),
+                            Some(PastedLink::Song { video_id, start }) => {
+                                view.play_link(video_id, start, query.clone(), cx);
+                            }
+                            Some(PastedLink::Queue(playlist)) => {
+                                view.close_narrow_search(cx);
+                                view.start_queue(PlaybackQuery::Playlist(playlist.into()), cx);
+                            }
                             None => view.search_for(query.clone(), cx),
                         }
                         window.focus(&view.focus, cx);
