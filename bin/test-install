@@ -237,6 +237,29 @@ os.replace = replace
         self.assertEqual(icon.read_text(), 'user icon')
         self.assertIn(f'Keeping modified file: {icon}', result.stdout)
 
+    def test_uninstall_keeps_replaced_files_and_removes_the_rest(self):
+        stage = self.stage_release()
+        result = self.helper_run('install', stage, stage / 'yt-dlp', stage / 'deno')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        private = self.home / '.local/share/yt-music-gpui'
+        binary = self.home / '.local/bin/yt-music-gpui'
+        elsewhere = self.root / 'own-build'
+        elsewhere.write_text('keep')
+        binary.unlink()
+        binary.symlink_to(elsewhere)
+        icon = self.home / 'data/icons/hicolor/scalable/apps/yt-music-gpui.svg'
+        icon.chmod(0o664)
+        result = self.helper_run('uninstall')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for kept in [binary, icon]:
+            self.assertIn(f'Keeping modified file: {kept}', result.stdout)
+        self.assertTrue(binary.is_symlink())
+        self.assertEqual(elsewhere.read_text(), 'keep')
+        self.assertTrue(icon.is_file())
+        manifest = private / 'install-manifest.json'
+        self.assertEqual(list(private.iterdir()), [manifest])
+        self.assertEqual(json.loads(manifest.read_text()).keys(), {binary.name, icon.name})
+
     def test_local_archive_cannot_replace_the_installer_helper(self):
         # A local "archive" named helper.py must not run before its checksum fails.
         marker = self.root / 'ran'

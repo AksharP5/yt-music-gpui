@@ -327,12 +327,19 @@ try:
         for name, entry in saved.items():
             dest = targets[name]
             try:
-                if digest(read_file(dest)) not in (entry['sha256'], entry.get('previous_sha256')):
-                    print(f'Keeping modified file: {dest}')
-                    kept[name] = entry
-                    continue
                 fd = directory(dest.parent)
                 try:
+                    try:
+                        installed = digest(read_file(dest))
+                    except FileNotFoundError:
+                        raise
+                    except (OSError, ValueError):
+                        # Such as a link or a file others can write.
+                        installed = None
+                    if installed is None or installed not in (entry['sha256'], entry.get('previous_sha256')):
+                        print(f'Keeping modified file: {dest}')
+                        kept[name] = entry
+                        continue
                     os.unlink(dest.name, dir_fd=fd)
                 finally:
                     os.close(fd)
