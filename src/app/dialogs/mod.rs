@@ -123,8 +123,9 @@ pub(in crate::app) enum Overlay {
     },
     DeletePlaylist {
         id: String,
-        title: String,
     },
+    /// The confirmation an artist's Subscribed button opens.
+    Unsubscribe(Collection),
     /// Sign-in worked, but no keyring can save it.
     NoKeyring(Arc<Session>),
     /// A song's credits, drawn by `credits_dialog`.
@@ -228,6 +229,9 @@ impl OpenOverlay {
         }
     }
 }
+
+/// The fill of music.youtube.com's confirmation dialogs.
+const CONFIRM_BACKGROUND: u32 = 0x282828;
 
 fn overlay_surface() -> Div {
     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -352,7 +356,6 @@ impl Music {
         };
         let delete = Overlay::DeletePlaylist {
             id: link.id.clone(),
-            title: self.page.title.clone(),
         };
         self.open_overlay(delete, window, cx);
         // The dialog shows only its own delete's error, not one left on the page.
@@ -1270,9 +1273,25 @@ impl Music {
             }
             Overlay::Chapters(track) => self.chapters_dialog(track, window, cx),
             Overlay::NoKeyring(session) => self.no_keyring_dialog(session, window, cx),
-            Overlay::DeletePlaylist { id, title } => {
-                self.delete_playlist_dialog(id, title, window, cx)
-            }
+            Overlay::DeletePlaylist { id } => self.confirm_dialog(
+                Some("Delete playlist"),
+                "Are you sure you want to delete this playlist?".into(),
+                "Delete",
+                Mutation::DeletePlaylist { id: id.clone() },
+                window,
+                cx,
+            ),
+            Overlay::Unsubscribe(artist) => self.confirm_dialog(
+                None,
+                format!("Unsubscribe from {}?", artist.title).into(),
+                "Unsubscribe",
+                Mutation::CollectionLibrary {
+                    collection: artist.clone(),
+                    save: false,
+                },
+                window,
+                cx,
+            ),
             Overlay::Track {
                 track,
                 index,
@@ -1635,33 +1654,86 @@ impl Music {
         self.backdrop("No keyring found", body.into_any_element(), cx)
     }
 
-    fn delete_playlist_dialog(
+    /// music.youtube.com's confirmation before a change it cannot undo: as wide as its text
+    /// up to 688 px, with Cancel and `label` at the bottom right.
+    fn confirm_dialog(
         &self,
-        id: &str,
-        title: &str,
+        title: Option<&'static str>,
+        message: SharedString,
+        label: &'static str,
+        mutation: Mutation,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let body = self
-            .dialog_body("Delete playlist?", window, cx)
-            .child(div().mb(px(18.)).child(format!(
-                "Delete {title}? This removes the playlist from your YouTube Music account."
-            )));
-        let id = id.to_owned();
-        let body = body
-            .child(self.menu_action(
-                "confirm-delete",
-                "Delete playlist",
-                cx,
-                move |view, window, cx| {
-                    if view.mutate(Mutation::DeletePlaylist { id: id.clone() }, cx) {
-                        view.close_overlay(window, cx);
-                    }
-                },
-            ))
-            .child(self.dismiss_action("cancel-delete", "Cancel", cx))
-            .children(self.error.as_deref().map(dialog_error));
-        self.backdrop("Delete playlist?", body.into_any_element(), cx)
+        let name = title.map_or_else(|| message.clone(), SharedString::from);
+        let body = overlay_surface()
+            .id("confirm-dialog")
+            .max_w(px(688.).min(window.viewport_size().width - px(80.)))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(rgb(CONFIRM_BACKGROUND))
+            .shadow(panel_shadow())
+            .child(
+                div()
+                    .px(px(24.))
+                    .pt(px(28.))
+                    .pb(px(24.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(rgb(0xaaaaaa))
+                    .children(title.map(|title| {
+                        div()
+                            .mt(px(-4.))
+                            .mb(px(20.))
+                            .text_size(px(20.))
+                            .line_height(px(28.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf1f1f1))
+                            .child(title)
+                    }))
+                    .child(message)
+                    .children(self.error.as_deref().map(dialog_error)),
+            )
+            .child(
+                div()
+                    .p(px(8.))
+                    .pl(px(32.))
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(self.confirm_button("cancel", "Cancel", 0xf1f1f1).on_click(
+                        cx.listener(|view, _, window, cx| view.close_overlay(window, cx)),
+                    ))
+                    .child(
+                        self.confirm_button("confirm", label, 0xf1f1f1)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if view.mutate(mutation.clone(), cx) {
+                                    view.close_overlay(window, cx);
+                                }
+                            })),
+                    ),
+            );
+        self.backdrop(name, body.into_any_element(), cx)
+    }
+
+    fn confirm_button(&self, id: &'static str, label: &'static str, color: u32) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .keyboard_control_on(self.theme, rgb(CONFIRM_BACKGROUND))
+            .h(px(36.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .rounded(px(18.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(color))
+            .cursor_pointer()
+            .hover(|style| style.bg(gpui::white().opacity(0.1)))
+            .child(label)
     }
 
     fn collection_menu_actions(
