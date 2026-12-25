@@ -166,30 +166,34 @@ impl Music {
             }))
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.focus, cx);
-                view.video_click = None;
+                let click = view.video_click.take();
                 if thumb {
                     cx.stop_propagation();
                     view.set_sheet(false, cx);
                     return;
                 }
                 if event.click_count() == 2 {
-                    view.toggle_video_fullscreen(window, cx);
+                    // The first click may have been on the page that this player covered.
+                    if click.is_some() {
+                        view.toggle_video_fullscreen(window, cx);
+                    }
                     return;
                 }
                 if event.click_count() != 1 {
                     return;
                 }
                 let active = view.active_id;
-                let playback = view.playback;
+                let paused = view.playback.is_paused();
                 view.video_click = Some(cx.spawn(async move |view, cx| {
                     cx.background_executor()
                         .timer(double_click_interval())
                         .await;
                     let _ = view.update(cx, |view, cx| {
+                        view.video_click = None;
                         if view.player_open
                             && view.overlay.is_none()
                             && view.active_id == active
-                            && view.playback == playback
+                            && view.playback.is_paused() == paused
                         {
                             view.toggle_play(cx);
                         }
@@ -199,8 +203,8 @@ impl Music {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, _, _| {
-                    if event.click_count >= 2 {
-                        view.video_click = None;
+                    if event.click_count >= 2 && view.video_click.is_some() {
+                        view.video_click = Some(Task::ready(()));
                     }
                 }),
             );

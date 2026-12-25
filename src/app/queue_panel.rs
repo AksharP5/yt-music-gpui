@@ -643,9 +643,10 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             }),
         )
-        .on_click(cx.listener(move |view, _, _, cx| {
-            // A press that moved, or whose drag was cancelled, is no longer a click.
-            if view.player_page.press.is_some() {
+        .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+            // A press that moved, or whose drag was cancelled, is no longer a click. The
+            // second click of a double-click must not pause the song the first one played.
+            if view.player_page.press.is_some() && event.click_count() == 1 {
                 view.play_queue_row(index, cx);
             }
         }))
@@ -835,7 +836,12 @@ impl Music {
                 overlay.placement = Some(OverlayPlacement::Button(bounds.get()));
             }
         }))
-        .on_click(cx.listener(move |view, _, _, cx| view.play_recommendation(index, cx)))
+        .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+            // The first click of a double-click has already moved the rows.
+            if event.click_count() == 1 {
+                view.play_recommendation(index, cx);
+            }
+        }))
         .into_any_element()
     }
 
