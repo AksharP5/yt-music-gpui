@@ -3975,6 +3975,27 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn a_page_arriving_closes_only_the_menu_of_its_own_rows() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let songs = view.page.tracks();
+            view.library.queue.replace(songs[..2].to_vec(), 0);
+            for (id, menu_row, stays) in [("VLfirst", None, true), ("VLsecond", Some(0), false)] {
+                view.navigate(Route::Browse(BrowseLink::new(id, "Playlist")), cx);
+                match menu_row {
+                    None => view.open_queue_menu(1, window, cx),
+                    row => view.open_track_menu(songs[0].clone(), row, window, cx),
+                }
+                reply(view, page("Playlist", "playlist-tail"), cx);
+                assert_eq!(view.overlay.is_some(), stays, "{menu_row:?}");
+                view.close_overlay(window, cx);
+            }
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn an_autoplay_songs_menu_closes_once_the_song_leaves_autoplay() -> Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, window, cx| {
