@@ -748,7 +748,8 @@ impl Music {
                         // the results of a typed search leave focus on the window.
                         view.keyboard_in_use = false;
                         match PastedLink::parse(query) {
-                            Some(link) => view.open_link(link, query.clone(), cx),
+                            Some(PastedLink::Page(page)) => view.open_link(page, query.clone(), cx),
+                            Some(PastedLink::Search(words)) => view.search_for(words, cx),
                             None => view.search_for(query.clone(), cx),
                         }
                         window.focus(&view.focus, cx);
