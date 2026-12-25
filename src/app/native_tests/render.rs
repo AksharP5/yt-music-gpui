@@ -4831,7 +4831,9 @@ fn a_focused_song_row_button_shows_its_whole_focus_ring() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read search row actions"]
 fn a_keyboard_focused_search_row_shows_its_play_glyph_and_more_button() -> Result<()> {
+    use crate::catalog::{Collection, CollectionDetails, PlaylistTarget};
     use serde_json::json;
+    use std::sync::Arc;
 
     super::navigation::check_cache_window(async |mut ui| {
         let window = ui.window;
@@ -4844,12 +4846,19 @@ fn a_keyboard_focused_search_row_shows_its_play_glyph_and_more_button() -> Resul
             music.page = crate::app::sync::tests::page(1, false);
             music.page.shelves[0].items.insert(
                 0,
-                crate::catalog::Item::Collection(
-                    serde_json::from_value(json!({
+                crate::catalog::Item::Collection(Collection {
+                    details: CollectionDetails {
+                        play: PlaylistTarget::from_navigation(&json!({
+                            "watchPlaylistEndpoint": {"playlistId": "OLAKsynthetic"}
+                        }))
+                        .map(Arc::new),
+                        ..Default::default()
+                    },
+                    ..serde_json::from_value(json!({
                         "id": "MPREb_synthetic", "title": "Synthetic album", "subtitle": "Album"
                     }))
-                    .unwrap(),
-                ),
+                    .unwrap()
+                }),
             );
             music.rebuild_rows();
             window.focus(&music.focus, cx);

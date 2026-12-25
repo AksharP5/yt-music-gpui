@@ -1328,7 +1328,7 @@ impl Music {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(self.play_scrim("episode-row", 4.))
+            .child(self.play_scrim("episode-row", 4., 24.))
             .play_press(Some(&track), cx)
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);

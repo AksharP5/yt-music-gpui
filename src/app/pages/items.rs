@@ -455,13 +455,13 @@ impl Music {
         frame
             .child(art)
             .children(group.map(|group| {
-                self.play_scrim(group, radius)
+                self.play_scrim(group, radius, 24.)
                     .when(focused, |scrim| scrim.visible())
             }))
             .into_any_element()
     }
 
-    pub(super) fn play_scrim(&self, group: &'static str, radius: f32) -> Div {
+    pub(super) fn play_scrim(&self, group: &'static str, radius: f32, glyph: f32) -> Div {
         div()
             .invisible()
             .group_hover(group, |style| style.visible())
@@ -472,7 +472,7 @@ impl Music {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon("play", 24., self.theme.text))
+            .child(icon("play", glyph, self.theme.text))
     }
 
     /// A chart row's thumbnail followed by its movement arrow and position.
@@ -798,6 +798,30 @@ impl Music {
             view.play_item(index, cx)
         })
         .page_link(self.row_route(index), cx)
+    }
+
+    /// The picture of an album or playlist, which plays it.
+    pub(super) fn collection_play_target(
+        &self,
+        id: impl Into<ElementId>,
+        title: &str,
+        play: PlaybackQuery,
+        art: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(format!("Play {title}"))
+            .keyboard_control(self.theme)
+            .cursor_pointer()
+            .queue_press(play.clone(), cx)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.start_queue(play.clone(), cx);
+            }))
+            .child(art)
     }
 
     pub(in crate::app) fn play_target(
@@ -1246,19 +1270,7 @@ impl Music {
                     .aria_label(format!("Play {}", item.title()))
                     .into_any_element()
             } else if let Some(play) = play {
-                div()
-                    .id(("chart-cover-play", id))
-                    .role(Role::Button)
-                    .aria_label(format!("Play {}", item.title()))
-                    .keyboard_control(self.theme)
-                    .cursor_pointer()
-                    .queue_press(play.clone(), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        window.focus(&view.focus, cx);
-                        view.start_queue(play.clone(), cx);
-                    }))
-                    .child(art)
+                self.collection_play_target(("chart-cover-play", id), item.title(), play, art, cx)
                     .into_any_element()
             } else {
                 art
@@ -1803,6 +1815,13 @@ impl Music {
         let focus = focus.read(cx);
         let row_focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         let keyboard_controls = !unavailable && !selecting && row_focused;
+        // Like the web's, an artist's or profile's row has nothing to play.
+        let play = match &item {
+            Item::Collection(collection) => {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            }
+            _ => None,
+        };
         let art = if style == RowStyle::Album {
             div()
                 // Below 616px the web narrows the track number column to 32px.
@@ -1839,9 +1858,6 @@ impl Music {
                     .as_ref()
                     .and_then(|header| header.thumbnail.clone())
             });
-            // The web offers no play button on an artist's or profile's row.
-            let channel =
-                matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
             if unavailable {
                 unavailable_art(style.thumbnail())
             } else {
@@ -1850,12 +1866,15 @@ impl Music {
                     style.thumbnail(),
                     item.artwork_shape(),
                     wide,
-                    (!active).then_some(if channel { "channel-row" } else { group }),
-                    keyboard_controls && !channel,
+                    (!active && (track.is_some() || play.is_some())).then_some(group),
+                    keyboard_controls,
                 )
             }
         };
-        let art = if !song || (selecting && !active) {
+        let art = if let Some(play) = play {
+            self.collection_play_target(("row-play", index), item.title(), play, art, cx)
+                .into_any_element()
+        } else if !song || (selecting && !active) {
             art
         } else if active {
             self.current_song_button(art, style != RowStyle::Album, cx)

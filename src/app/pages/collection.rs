@@ -1133,7 +1133,7 @@ impl Music {
             .items_center()
             .cursor_pointer()
             .child(art)
-            .child(self.play_scrim(group, 2.))
+            .child(self.play_scrim(group, 2., 24.))
             .play_press(Some(track), cx)
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();

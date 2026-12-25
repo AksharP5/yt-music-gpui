@@ -1667,6 +1667,77 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
     })
 }
 
+/// As on the web, an album's picture plays it in the top result and in a row. The top result
+/// opens only from its title, while a row opens from anywhere else on it.
+#[test]
+#[ignore = "requires an isolated desktop; synthetic shelves only"]
+fn an_albums_picture_plays_it_and_its_title_opens_it() -> anyhow::Result<()> {
+    use crate::app::{ListRow, PlaybackJobs};
+    use crate::catalog::{Collection, CollectionDetails, Item, PlaylistTarget, ShelfLayout};
+    use std::sync::Arc;
+
+    check_cache_window(async |mut ui| {
+        let search = Route::Search(Search::new("albums", SearchScope::Catalog));
+        let (jobs, pending) = async_channel::unbounded();
+        let open = async |ui: &mut super::NativeWindow<'_>, featured: bool, x: f32| {
+            ui.update(|music, window, cx| {
+                window.resize(size(px(1280.), px(800.)));
+                music.account = None;
+                music.route = search.clone();
+                music.page = crate::app::sync::tests::page(0, false);
+                let shelf = &mut music.page.shelves[0];
+                shelf.title = String::new();
+                shelf.layout = if featured {
+                    ShelfLayout::Featured
+                } else {
+                    ShelfLayout::Songs
+                };
+                shelf.items.push(Item::Collection(Collection {
+                    id: "MPREb_album".into(),
+                    title: "Album".into(),
+                    subtitle: "Album".into(),
+                    thumbnail: None,
+                    details: CollectionDetails {
+                        play: PlaylistTarget::from_navigation(&serde_json::json!({
+                            "watchPlaylistEndpoint": {"playlistId": "OLAKalbum"}
+                        }))
+                        .map(Arc::new),
+                        ..Default::default()
+                    },
+                }));
+                music.rebuild_rows();
+                music.playback_jobs = PlaybackJobs::capture(jobs.clone(), pending.clone());
+                cx.notify();
+            });
+            ui.frame().await;
+            let target = ui.update(|music, window, _| {
+                let row = music
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, ListRow::Item(_) | ListRow::Featured { .. }))
+                    .unwrap();
+                let bounds = music.detail_list.state.bounds_for_item(row + 1).unwrap();
+                let column = music.page_layout(window).search_width();
+                let left = bounds.left() + (bounds.size.width - px(column)) / 2.;
+                let y = if featured { 66. } else { 28. };
+                point(left + px(x), bounds.top() + px(y))
+            });
+            ui.click(target, MouseButton::Left);
+            ui.frame().await;
+            let opened = ui.update(|music, _, _| destination(music) != &search);
+            (pending.try_recv().is_ok(), opened)
+        };
+        assert_eq!(open(&mut ui, true, 66.).await, (true, false), "top picture");
+        assert_eq!(open(&mut ui, true, 400.).await, (false, false), "top blank");
+        assert_eq!(
+            open(&mut ui, false, 36.).await,
+            (true, false),
+            "row picture"
+        );
+        assert_eq!(open(&mut ui, false, 400.).await, (false, true), "row blank");
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated desktop; synthetic shelves only"]
 fn search_cards_and_following_rows_stay_in_their_own_shelves() -> anyhow::Result<()> {

@@ -81,18 +81,36 @@ impl Music {
         let item = self.row_at(index).clone();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
-        // The web fits a video's 16:9 still inside the square, as rows do.
-        let art = match &item {
-            Item::Track(track) if track.details.wide_thumbnail => self.row_thumbnail(
-                item.thumbnail(),
-                art_size,
-                ArtworkShape::Square,
-                true,
-                Some("featured-result"),
-                false,
-            ),
-            _ => self.art(item.thumbnail(), art_size, item.artwork_shape()),
+        // The web's play button covers the picture while the pointer is on it or on the title.
+        let title_hovered =
+            window.use_keyed_state(("featured-title-hovered", shelf), cx, |_, _| false);
+        let play = match &item {
+            Item::Collection(collection) => {
+                PlaybackQuery::collection(collection, PlaybackOrder::Original)
+            }
+            _ => None,
         };
+        let art = if artist {
+            self.art(item.thumbnail(), art_size, ArtworkShape::Circle)
+        } else {
+            // The web fits a video's 16:9 still inside the square, as rows do.
+            let wide = item
+                .track()
+                .is_some_and(|track| track.details.wide_thumbnail);
+            let shape = ArtworkShape::Rounded(0.);
+            self.row_thumbnail(item.thumbnail(), art_size, shape, wide, None, false)
+        };
+        let art = div()
+            .relative()
+            .flex_shrink_0()
+            .group("featured-art")
+            .child(art)
+            .when(item.track().is_some() || play.is_some(), |art| {
+                art.child(
+                    self.play_scrim("featured-art", 0., 32.)
+                        .when(*title_hovered.read(cx), |scrim| scrim.visible()),
+                )
+            });
         let title = item.title().to_owned();
         let subtitle = match &item {
             Item::Collection(_) => self.collection_subtitle_runs(&item),
@@ -317,6 +335,22 @@ impl Music {
             }
             Item::Navigation(_) => {}
         }
+        let open = |part: Stateful<Div>| {
+            part.cursor_pointer()
+                .page_link(self.row_route(index), cx)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.play_item(index, cx);
+                }))
+        };
+        let art = match play {
+            Some(play) => self
+                .collection_play_target("featured-art", item.title(), play, art, cx)
+                .into_any_element(),
+            None => open(div().id("featured-art").child(art))
+                .play_press(item.track(), cx)
+                .into_any_element(),
+        };
         let text = div()
             .flex_1()
             .when(share_action_width, |text| text.flex_auto())
@@ -324,18 +358,30 @@ impl Music {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(full_text(
-                div()
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    // The web steps the title down to 20px below 1150px, where the card stacks.
-                    .text_size(px(if stacked { 20. } else { 24. }))
-                    .line_height(relative(1.2))
-                    .font_weight(FontWeight::BOLD)
-                    .child(left_to_right(title.clone())),
-                title,
-                self.theme,
-            ))
+            .child(
+                div().flex().child(
+                    open(full_text(
+                        div()
+                            .min_w_0()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            // The web steps the title down to 20px below 1150px, where the card stacks.
+                            .text_size(px(if stacked { 20. } else { 24. }))
+                            .line_height(relative(1.2))
+                            .font_weight(FontWeight::BOLD)
+                            .child(left_to_right(title.clone())),
+                        title,
+                        self.theme,
+                    ))
+                    .play_press(item.track(), cx)
+                    .on_hover(move |hovered, _, cx| {
+                        title_hovered.update(cx, |shown, cx| {
+                            *shown = *hovered;
+                            cx.notify();
+                        })
+                    }),
+                ),
+            )
             .child(self.byline(item.explicit(), subtitle, layout.text_size(), cx));
         // Cards with a page end in a chevron to it; songs, videos and radios
         // end in their menu.
@@ -371,8 +417,12 @@ impl Music {
             .relative()
             .flex_1()
             .when(!stacked, |card| card.min_w(px(280.)))
-            .page_link(self.row_route(index), cx)
-            .on_click(cx.listener(move |view, _, _, cx| view.play_item(index, cx)));
+            .cursor_default()
+            .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
+                if click.is_keyboard() {
+                    view.play_item(index, cx);
+                }
+            }));
         let card = if phone {
             card.flex_col()
                 .items_stretch()
