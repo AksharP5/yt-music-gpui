@@ -134,7 +134,6 @@ pub struct WatchPage {
 pub enum WatchMode {
     Details,
     Issued,
-    Radio,
 }
 
 impl Catalog {
@@ -157,10 +156,6 @@ impl Catalog {
         ensure!(
             valid_video_id(&track.id),
             "This item has an invalid YouTube Music ID"
-        );
-        ensure!(
-            mode != WatchMode::Radio || track.details.episode.is_none(),
-            "Radio is not available for podcast episodes"
         );
         let refreshed;
         let track = if track
@@ -263,10 +258,6 @@ fn watch_request(track: &Track, mode: WatchMode) -> Result<Value> {
         "This song has an invalid YouTube Music ID"
     );
     if let Some(episode) = track.details.episode.as_deref() {
-        ensure!(
-            mode != WatchMode::Radio,
-            "Radio is not available for podcast episodes"
-        );
         let params = episode
             .watch_params
             .as_deref()
@@ -293,24 +284,19 @@ fn watch_request(track: &Track, mode: WatchMode) -> Result<Value> {
         body["isAudioOnly"] = json!(true);
         return Ok(body);
     }
-    let mut body = json!({
+    Ok(json!({
         "videoId": video_id,
         "playlistId": format!("RDAMVM{video_id}"),
         "enablePersistentPlaylistPanel": true,
         "isAudioOnly": true,
-        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
-    });
-    if mode == WatchMode::Radio {
-        body["params"] = json!("wAEB");
-    } else {
-        body["watchEndpointMusicSupportedConfigs"] = json!({
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        "watchEndpointMusicSupportedConfigs": {
             "watchEndpointMusicConfig": {
                 "hasPersistentPlaylistPanel": true,
                 "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
             }
-        });
-    }
-    Ok(body)
+        }
+    }))
 }
 
 fn parse_watch(
@@ -655,24 +641,26 @@ mod tests {
     }
 
     #[test]
-    fn playback_requests_separate_track_details_from_radio() {
+    fn playback_requests_separate_track_details_from_a_mix() {
         let details = watch_request(&track("abcdefghijk"), WatchMode::Details).unwrap();
         assert_eq!(details["videoId"], "abcdefghijk");
         assert_eq!(details["playlistId"], "RDAMVMabcdefghijk");
         assert!(details.get("params").is_none());
         assert_eq!(details.pointer("/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/hasPersistentPlaylistPanel"), Some(&json!(true)));
-        let radio = watch_request(&track("abcdefghijk"), WatchMode::Radio).unwrap();
-        assert_eq!(radio["params"], "wAEB");
-        assert!(radio.get("watchEndpointMusicSupportedConfigs").is_none());
-        assert!(watch_request(&track("not a video ID"), WatchMode::Radio).is_err());
+        let mix = watch_request(&track("abcdefghijk").mix(), WatchMode::Issued).unwrap();
+        assert_eq!(mix["videoId"], "abcdefghijk");
+        assert_eq!(mix["playlistId"], "RDAMVMabcdefghijk");
+        assert_eq!(mix["params"], "wAEB");
+        assert!(mix.get("watchEndpointMusicSupportedConfigs").is_none());
+        assert!(watch_request(&track("not a video ID"), WatchMode::Details).is_err());
     }
 
     #[test]
     fn generated_queues_keep_a_safe_restore_seed() {
         for (mode, request) in [
             (
-                WatchMode::Radio,
-                watch_request(&track("abcdefghijk"), WatchMode::Radio).unwrap(),
+                WatchMode::Issued,
+                watch_request(&track("abcdefghijk").mix(), WatchMode::Issued).unwrap(),
             ),
             (
                 WatchMode::Details,
@@ -745,10 +733,10 @@ mod tests {
         assert_eq!(request["playlistId"], "OLAKissued");
         assert_eq!(request["index"], 17);
         assert_eq!(request["params"], "issued-private%3D");
-        let radio = watch_request(&playlist, WatchMode::Radio).unwrap();
-        assert_eq!(radio["playlistId"], "RDAMVMabcdefghijk");
-        assert_eq!(radio["params"], "wAEB");
-        assert!(radio.get("index").is_none());
+        let mix = watch_request(&playlist.mix(), WatchMode::Issued).unwrap();
+        assert_eq!(mix["playlistId"], "RDAMVMabcdefghijk");
+        assert_eq!(mix["params"], "wAEB");
+        assert!(mix.get("index").is_none());
         let details = watch_request(&playlist, WatchMode::Details).unwrap();
         assert_eq!(details["playlistId"], "RDAMVMabcdefghijk");
         assert!(details.get("params").is_none());
@@ -810,7 +798,6 @@ mod tests {
         );
         assert!(request.get("playlistId").is_none());
         assert!(request.get("tunerSettingValue").is_none());
-        assert!(watch_request(&seed, WatchMode::Radio).is_err());
         for params in [
             None,
             Some(String::new()),
@@ -820,12 +807,6 @@ mod tests {
             seed.details.episode.as_mut().unwrap().watch_params = params;
             assert!(watch_request(&seed, WatchMode::Details).is_err());
         }
-        let error = Catalog::new()
-            .unwrap()
-            .watch(&seed, WatchMode::Radio)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("Radio is not available"));
     }
 
     #[track_caller]
@@ -1336,7 +1317,8 @@ mod tests {
         panel["continuations"] =
             json!([{"nextRadioContinuationData":{"continuation":"first-token"}}]);
         let watch =
-            parse_requested_watch(&response, &track("abcdefghijk"), WatchMode::Radio).unwrap();
+            parse_requested_watch(&response, &track("abcdefghijk").mix(), WatchMode::Issued)
+                .unwrap();
         let continuation = watch.continuation.unwrap();
         assert_eq!(continuation.token(), "first-token");
         assert_eq!(continuation.request["playlistId"], "RDAMVMabcdefghijk");
@@ -1404,7 +1386,7 @@ mod tests {
         let catalog = Catalog::with_session(Some(current)).unwrap();
         for expected in [None, Some(Arc::new(session))] {
             let continuation = WatchContinuation {
-                request: watch_request(&track("abcdefghijk"), WatchMode::Radio).unwrap(),
+                request: watch_request(&track("abcdefghijk").mix(), WatchMode::Issued).unwrap(),
                 session: expected,
             };
             let error = catalog.watch_more(&continuation).err().unwrap();
@@ -1551,7 +1533,7 @@ mod tests {
     fn live_public_radio_continuation() {
         let catalog = Catalog::new().unwrap();
         let watch = catalog
-            .watch(&track("dQw4w9WgXcQ"), WatchMode::Radio)
+            .watch(&track("dQw4w9WgXcQ").mix(), WatchMode::Issued)
             .unwrap();
         let first = catalog.watch_more(&watch.continuation.unwrap()).unwrap();
         assert!(!first.queue.is_empty());
@@ -1564,7 +1546,7 @@ mod tests {
     fn live_public_mix_filter_continues_from_the_playing_song() {
         let catalog = Catalog::new().unwrap();
         let radio = catalog
-            .watch(&track("dQw4w9WgXcQ"), WatchMode::Radio)
+            .watch(&track("dQw4w9WgXcQ").mix(), WatchMode::Issued)
             .unwrap();
         assert!(radio.chips.first().is_some_and(|chip| chip.selected));
         let playing = radio.queue[3].clone();

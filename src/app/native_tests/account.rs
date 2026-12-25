@@ -1,3 +1,4 @@
+use super::{playlist, playlist_id};
 use crate::app::{
     AccountOperation, BrowserConnection, CatalogRequests, CatalogResult, CatalogTarget, Drag, Job,
     Music, Overlay, Playback, PlaybackQuery, Query, Route, Startup,
@@ -558,26 +559,26 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
             }).unwrap();
             window.update(cx, |view, window, cx| {
                 prepare(view, original.clone());
-                view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
+                view.start_queue(playlist("invalid-radio"), cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
-                view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected Radio read"))), cx);
-                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Radio rejection must refresh"); };
+                view.playback_result(job.watch_result(Err(anyhow::Error::new(RejectedSession).context("Synthetic rejected playlist read"))), cx);
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else { panic!("Playlist rejection must refresh"); };
                 assert!(view.playback_jobs.captured().is_empty());
                 view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 let retried = view.playback_jobs.captured().try_recv().unwrap();
-                assert!(matches!(retried.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));
+                assert!(playlist_id(&retried.query) == "invalid-radio");
                 assert!(retried.session.is_some_and(|session| Arc::ptr_eq(&session, &original)));
                 assert!(view.active_id.is_none() && view.error.is_none());
                 assert!(commands.is_empty());
 
                 view.stop_playback(cx);
                 prepare(view, original.clone());
-                view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
+                view.start_queue(playlist("invalid-radio"), cx);
                 let superseded = view.playback_jobs.captured().try_recv().unwrap();
                 let operation = refreshing(view, &commands, cx);
                 view.account_event(verified_session(operation, original.clone()), Some(window), cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
-                assert!(matches!(job.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));
+                assert!(playlist_id(&job.query) == "invalid-radio");
                 assert!(job.session.is_some_and(|session| Arc::ptr_eq(&session, &original)));
                 view.playback_result(superseded.watch_result(Err(anyhow::Error::new(RejectedSession).context("Superseded read"))), cx);
                 assert!(view.active_id.is_none() && view.error.is_none() && commands.is_empty());
@@ -586,7 +587,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                     view.stop_playback(cx);
                     prepare(view, original.clone());
                     let operation = refreshing(view, &commands, cx);
-                    view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
+                    view.start_queue(playlist("invalid-radio"), cx);
                     view.toggle_play(cx);
                     assert!(view.playback.is_paused());
                     if advance {
@@ -616,7 +617,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 view.stop_playback(cx);
                 prepare(view, original.clone());
                 let operation = refreshing(view, &commands, cx);
-                view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
+                view.start_queue(playlist("invalid-radio"), cx);
                 view.library.queue.select(1);
                 view.play_current_at(Some(13.), false, WatchMode::Details, cx);
                 view.seek_current(23., cx);
@@ -704,7 +705,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                             view.library.queue.select(1);
                             view.library.repeat = Repeat::Off;
                             view.library.autoplay = false;
-                            view.start_queue(PlaybackQuery::Watch { track: Box::new(track("invalid-radio")), mode: WatchMode::Radio }, cx);
+                            view.start_queue(playlist("invalid-radio"), cx);
                             assert!(view.playback_jobs.captured().is_empty(), "Queue requests must wait for credential acknowledgment");
                             view.toggle_play(cx);
                             view.skip_next(cx);
@@ -740,7 +741,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                         assert!(view.playback.is_paused() && view.pending_advance.is_some_and(crate::app::PendingAdvance::is_queue));
                         let job = view.playback_jobs.captured().try_recv().unwrap();
                         assert!(job.session.as_ref().is_some_and(|session| Arc::ptr_eq(session, &replacement)));
-                        assert!(matches!(job.query, PlaybackQuery::Watch { track, mode: WatchMode::Radio } if track.id == "invalid-radio"));
+                        assert!(playlist_id(&job.query) == "invalid-radio");
                         assert!(view.playback_jobs.captured().is_empty());
                     }
                     else if case == "video" {
@@ -828,19 +829,8 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
             page.title = title.into();
             page
         };
-        let radio = |id| PlaybackQuery::Watch {
-            track: Box::new(track(id)),
-            mode: WatchMode::Radio,
-        };
         let watch_reply = |job: PlaybackJob| {
-            let PlaybackQuery::Watch {
-                track,
-                mode: WatchMode::Radio,
-            } = &job.query
-            else {
-                panic!("Expected a radio lookup");
-            };
-            let track = (**track).clone();
+            let track = track(&playlist_id(&job.query));
             job.watch_result(Ok(Watch {
                 current: Some(track.clone()),
                 queue: vec![track],
@@ -893,7 +883,7 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
                     assert!(!view.page_cache.is_empty(), "A has a cache entry to discard");
                     let old_page = take_page_request(view);
                     assert!(Arc::ptr_eq(old_page.session.as_ref().unwrap(), &a));
-                    view.start_queue(radio("selected-a"), cx);
+                    view.start_queue(playlist("selected-a"), cx);
                     let old_watch = view.playback_jobs.captured().try_recv().unwrap();
                     assert!(Arc::ptr_eq(old_watch.session.as_ref().unwrap(), &a));
 
@@ -918,88 +908,157 @@ fn account_handoff_discards_earlier_pages_and_playback_lookups() -> Result<()> {
             // A's page stays up while the next one loads.
             let mut displayed = ("A library", 1);
             for phase in 0..3 {
-                let disconnect = window.update(cx, |view, window, cx| {
-                    if phase == 1 {
-                        let mut replacement = connection(b.clone());
-                        replacement.account.name = "Account B".into();
-                        view.account_event(account::Event::AccountPreview {
-                            operation: operation.clone(),
-                            result: Ok(replacement),
-                        }, Some(window), cx);
-                        assert!(matches!(view.account_operation, Some(AccountOperation::Activating { .. })), "{:?}", view.error);
-                        assert_eq!(view.account.as_ref().unwrap().account.name, "Account A");
-                        assert!(Arc::ptr_eq(view.session.read().unwrap().as_ref().unwrap(), &a));
-                        assert!(commands.is_empty(), "Credentials must be acknowledged before persistence");
-                    }
-                    if phase == 2 {
-                        // The first Back can close Now Playing. The next must stay on Home.
-                        view.go_back(cx);
-                        view.go_back(cx);
-                        assert!(matches!(view.route, Route::Home), "{history:?}: Back displayed {}", view.page.title);
-                        let home = take_page_request(view);
-                        displayed = if sign_out {
-                            assert!(view.account.is_none() && view.session.read().unwrap().is_none());
-                            assert!(home.session.is_none());
-                            assert!(view.playback_jobs.captured().is_empty());
-                            ("Guest Home", 3)
-                        } else {
-                            assert_eq!(view.account.as_ref().unwrap().account.name, "Account B");
-                            assert!(Arc::ptr_eq(home.session.as_ref().unwrap(), &b));
-                            assert!(Arc::ptr_eq(view.session.read().unwrap().as_ref().unwrap(), &b));
-                            let account::Command::Persist(saved) = commands.try_recv().unwrap() else {
-                                panic!("Expected persistence after activation");
+                let disconnect = window
+                    .update(cx, |view, window, cx| {
+                        if phase == 1 {
+                            let mut replacement = connection(b.clone());
+                            replacement.account.name = "Account B".into();
+                            view.account_event(
+                                account::Event::AccountPreview {
+                                    operation: operation.clone(),
+                                    result: Ok(replacement),
+                                },
+                                Some(window),
+                                cx,
+                            );
+                            assert!(
+                                matches!(
+                                    view.account_operation,
+                                    Some(AccountOperation::Activating { .. })
+                                ),
+                                "{:?}",
+                                view.error
+                            );
+                            assert_eq!(view.account.as_ref().unwrap().account.name, "Account A");
+                            assert!(Arc::ptr_eq(
+                                view.session.read().unwrap().as_ref().unwrap(),
+                                &a
+                            ));
+                            assert!(
+                                commands.is_empty(),
+                                "Credentials must be acknowledged before persistence"
+                            );
+                        }
+                        if phase == 2 {
+                            // The first Back can close Now Playing. The next must stay on Home.
+                            view.go_back(cx);
+                            view.go_back(cx);
+                            assert!(
+                                matches!(view.route, Route::Home),
+                                "{history:?}: Back displayed {}",
+                                view.page.title
+                            );
+                            let home = take_page_request(view);
+                            displayed = if sign_out {
+                                assert!(
+                                    view.account.is_none()
+                                        && view.session.read().unwrap().is_none()
+                                );
+                                assert!(home.session.is_none());
+                                assert!(view.playback_jobs.captured().is_empty());
+                                ("Guest Home", 3)
+                            } else {
+                                assert_eq!(
+                                    view.account.as_ref().unwrap().account.name,
+                                    "Account B"
+                                );
+                                assert!(Arc::ptr_eq(home.session.as_ref().unwrap(), &b));
+                                assert!(Arc::ptr_eq(
+                                    view.session.read().unwrap().as_ref().unwrap(),
+                                    &b
+                                ));
+                                let account::Command::Persist(saved) = commands.try_recv().unwrap()
+                                else {
+                                    panic!("Expected persistence after activation");
+                                };
+                                assert!(Arc::ptr_eq(&saved, &b));
+                                let job = view
+                                    .playback_jobs
+                                    .captured()
+                                    .try_recv()
+                                    .expect("B's deferred lookup must resume");
+                                assert!(playlist_id(&job.query) == "selected-b");
+                                assert!(Arc::ptr_eq(job.session.as_ref().unwrap(), &b));
+                                view.playback_result(watch_reply(job), cx);
+                                selected = "selected-b";
+                                ("B Home", 4)
                             };
-                            assert!(Arc::ptr_eq(&saved, &b));
-                            let job = view.playback_jobs.captured().try_recv().expect("B's deferred lookup must resume");
-                            assert!(matches!(&job.query, PlaybackQuery::Watch { track, .. } if track.id == "selected-b"));
-                            assert!(Arc::ptr_eq(job.session.as_ref().unwrap(), &b));
-                            view.playback_result(watch_reply(job), cx);
-                            selected = "selected-b";
-                            ("B Home", 4)
-                        };
-                        assert!(matches!(home.query, Query::Home));
-                        deliver_page(view, home, Ok(page(displayed.0, displayed.1)), cx);
-                    }
-                    if phase == page_at {
-                        deliver_page(view, old_page.take().unwrap(), Ok(page("A delayed reply", 2)), cx);
-                        if phase < 2 {
-                            displayed = ("A delayed reply", 2);
+                            assert!(matches!(home.query, Query::Home));
+                            deliver_page(view, home, Ok(page(displayed.0, displayed.1)), cx);
                         }
-                    }
-                    if phase == watch_at {
-                        view.playback_result(old_watch.take().unwrap(), cx);
-                        if phase == 0 {
-                            selected = "selected-a";
+                        if phase == page_at {
+                            deliver_page(
+                                view,
+                                old_page.take().unwrap(),
+                                Ok(page("A delayed reply", 2)),
+                                cx,
+                            );
+                            if phase < 2 {
+                                displayed = ("A delayed reply", 2);
+                            }
                         }
-                    }
-                    assert_eq!((view.page.title.as_str(), view.rows.len()), displayed, "{history:?}, phase {phase}");
-                    assert_eq!(view.library.queue.current().unwrap().id, selected, "{history:?}, phase {phase}");
-                    assert!(view.active_id.is_none(), "Synthetic track IDs cannot load media");
-                    if phase == 2 {
-                        assert_eq!(view.playback, Playback::Stopped);
-                        assert!(view.page_cache.is_empty());
-                        assert_eq!(view.library.queue.tracks.len(), if selected == "local" { 2 } else { 1 });
+                        if phase == watch_at {
+                            view.playback_result(old_watch.take().unwrap(), cx);
+                            if phase == 0 {
+                                selected = "selected-a";
+                            }
+                        }
                         assert_eq!(
-                            view.now_playing.as_ref().and_then(|watch| watch.current.as_ref()).map(|track| track.id.as_str()),
-                            (!sign_out).then_some("selected-b"),
+                            (view.page.title.as_str(), view.rows.len()),
+                            displayed,
+                            "{history:?}, phase {phase}"
                         );
-                        assert!(commands.is_empty(), "Late replies must not restart account work");
-                    }
-                    if phase != 1 {
-                        return None;
-                    }
-                    view.start_queue(radio("selected-b"), cx);
-                    assert!(view.playback_jobs.captured().is_empty(), "Playback must wait for B's credentials");
-                    if !sign_out {
-                        return None;
-                    }
-                    view.disconnect_account(cx);
-                    assert!(operation.is_cancelled());
-                    let account::Command::Disconnect { operation, playback } = commands.try_recv().unwrap() else {
-                        panic!("Expected sign-out to cancel activation");
-                    };
-                    Some((operation, playback.unwrap().unwrap()))
-                }).unwrap();
+                        assert_eq!(
+                            view.library.queue.current().unwrap().id,
+                            selected,
+                            "{history:?}, phase {phase}"
+                        );
+                        assert!(
+                            view.active_id.is_none(),
+                            "Synthetic track IDs cannot load media"
+                        );
+                        if phase == 2 {
+                            assert_eq!(view.playback, Playback::Stopped);
+                            assert!(view.page_cache.is_empty());
+                            assert_eq!(
+                                view.library.queue.tracks.len(),
+                                if selected == "local" { 2 } else { 1 }
+                            );
+                            assert_eq!(
+                                view.now_playing
+                                    .as_ref()
+                                    .and_then(|watch| watch.current.as_ref())
+                                    .map(|track| track.id.as_str()),
+                                (!sign_out).then_some("selected-b"),
+                            );
+                            assert!(
+                                commands.is_empty(),
+                                "Late replies must not restart account work"
+                            );
+                        }
+                        if phase != 1 {
+                            return None;
+                        }
+                        view.start_queue(playlist("selected-b"), cx);
+                        assert!(
+                            view.playback_jobs.captured().is_empty(),
+                            "Playback must wait for B's credentials"
+                        );
+                        if !sign_out {
+                            return None;
+                        }
+                        view.disconnect_account(cx);
+                        assert!(operation.is_cancelled());
+                        let account::Command::Disconnect {
+                            operation,
+                            playback,
+                        } = commands.try_recv().unwrap()
+                        else {
+                            panic!("Expected sign-out to cancel activation");
+                        };
+                        Some((operation, playback.unwrap().unwrap()))
+                    })
+                    .unwrap();
 
                 if let Some((operation, playback)) = disconnect {
                     assert!(playback.recv().await.unwrap().is_ok());

@@ -1,7 +1,7 @@
 //! Real process restarts using public collections, mixes and isolated guest data.
 
 use crate::{
-    app::{CatalogTarget, Music, Playback, PlaybackQuery, Startup},
+    app::{CatalogTarget, Music, Playback, Startup},
     catalog::{BrowseLink, Catalog},
     library::{Library, Repeat},
     queue_source::PageRequest,
@@ -89,7 +89,7 @@ fn partial_playlist_continues_after_process_restart() -> Result<()> {
                         music.library.repeat = if radio { Repeat::All } else { Repeat::Off };
                         if let Some(seed) = seed {
                             if radio {
-                                music.start_queue(PlaybackQuery::Watch { track: Box::new(seed), mode: WatchMode::Radio }, cx);
+                                music.play_track(seed.mix(), cx);
                             } else {
                                 music.play_track(seed, cx);
                             }

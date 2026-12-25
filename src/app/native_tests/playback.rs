@@ -310,11 +310,7 @@ fn removing_the_playing_row_wraps_to_the_only_playable_row_with_repeat_all() -> 
 #[test]
 #[ignore = "requires an isolated desktop; synthetic mix and queue responses"]
 fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
-    use crate::{
-        app::PlaybackQuery,
-        queue_source::{Worker, tests::watch},
-        watch::WatchMode,
-    };
+    use crate::queue_source::{Worker, tests::watch};
     use gpui::MouseButton;
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -344,13 +340,7 @@ fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
                     PageRequest::Collection("VLold".into()),
                     None,
                 );
-                view.start_queue(
-                    PlaybackQuery::Watch {
-                        track: Box::new(mix.queue[0].clone()),
-                        mode: WatchMode::Radio,
-                    },
-                    cx,
-                );
+                view.start_queue(super::playlist("mix"), cx);
                 let job = view.playback_jobs.captured().try_recv().unwrap();
                 if next {
                     view.next(false, cx);
@@ -3213,14 +3203,7 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
             view.player_open = false;
             let (jobs, pending) = async_channel::bounded(2);
             view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
-            let seed = continuation_page(0..1, None).tracks().remove(0);
-            view.start_queue(
-                PlaybackQuery::Watch {
-                    track: Box::new(seed),
-                    mode: WatchMode::Radio,
-                },
-                cx,
-            );
+            view.start_queue(super::playlist("mix"), cx);
             assert!(
                 !view.player_open && !view.header_solid(),
                 "empty-queue start_queue must not mark player_open while loading"
@@ -3237,13 +3220,7 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
 
             // Succeeding on an empty queue opens the player page once tracks arrive.
             let seed = continuation_page(0..1, None).tracks().remove(0);
-            view.start_queue(
-                PlaybackQuery::Watch {
-                    track: Box::new(seed.clone()),
-                    mode: WatchMode::Radio,
-                },
-                cx,
-            );
+            view.start_queue(super::playlist("mix"), cx);
             let job = view.playback_jobs.captured().try_recv().unwrap();
             view.playback_result(
                 job.watch_result(Ok(Watch {

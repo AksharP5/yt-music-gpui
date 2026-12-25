@@ -63,6 +63,19 @@ impl Track {
             || matches!((playlist(self), playlist(current)), (Some(a), Some(b)) if a != b)
     }
 
+    /// This song, playing the mix YouTube Music starts from it.
+    pub(crate) fn mix(&self) -> Self {
+        let mut song = self.clone();
+        song.details.watch = Some(Arc::new(WatchTarget {
+            video_id: Some(self.id.clone()),
+            playlist_id: Some(format!("RDAMVM{}", self.id)),
+            params: Some("wAEB".into()),
+            index: None,
+            music_video_type: None,
+        }));
+        song
+    }
+
     pub fn credits_id(&self) -> Option<String> {
         if self.details.episode.is_some() {
             return None;

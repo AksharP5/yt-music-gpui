@@ -218,13 +218,7 @@ impl SongMenu {
                 }
             }
             Chapters => view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx),
-            Mix => view.start_queue(
-                PlaybackQuery::Watch {
-                    track: Box::new(track.clone()),
-                    mode: WatchMode::Radio,
-                },
-                cx,
-            ),
+            Mix => view.play_track(track.mix(), cx),
             PlayNext => {
                 let kind = if track.details.episode.is_some() {
                     "Episode"
@@ -401,13 +395,18 @@ impl Music {
             .map(|action| {
                 let (id, label) = action.presentation(&menu.track, liked);
                 let route = menu.route(action);
+                let track = menu.track.clone();
                 let menu = menu.clone();
                 let item = self.menu_action(id, label, cx, move |view, window, cx| {
                     menu.choose(action, view, window, cx)
                 });
-                match route {
-                    Some(route) => div().page_link(route, cx).child(item).into_any_element(),
-                    None => item,
+                match (action, route) {
+                    (SongAction::Mix, _) => div()
+                        .play_press(Some(&track), cx)
+                        .child(item)
+                        .into_any_element(),
+                    (_, Some(route)) => div().page_link(route, cx).child(item).into_any_element(),
+                    (_, None) => item,
                 }
             })
             .collect()
