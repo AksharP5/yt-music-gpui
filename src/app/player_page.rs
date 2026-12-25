@@ -2220,7 +2220,7 @@ impl Music {
             .into_any_element()
     }
 
-    fn open_related(&mut self, item: &Item, cx: &mut Context<Self>) {
+    pub(in crate::app) fn open_related(&mut self, item: &Item, cx: &mut Context<Self>) {
         if let Some(route) = Route::of_item(item) {
             self.navigate(route, cx);
         } else if let Item::Track(track) = item {

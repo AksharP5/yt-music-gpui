@@ -3,7 +3,7 @@ use super::account::{connection, session};
 use super::keyboard::destination;
 use super::navigation::check_cache_window;
 use super::render::{capture, wait_for_presented_frame};
-use crate::app::{Music, Route};
+use crate::app::{CatalogTarget, Music, Route};
 use crate::library::Repeat;
 use crate::search::{FilterChip, Search, SearchFilter, SearchScope};
 use gpui::{
@@ -1907,6 +1907,43 @@ fn a_song_suggestions_byline_link_opens_its_page() -> anyhow::Result<()> {
         ui.update(|music, _, _| {
             assert!(matches!(destination(music), Route::Browse(link) if link.id == "UCsynthetic"));
             assert!(music.library.queue.current().is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn pressing_a_suggestion_loads_its_results_and_only_its_click_opens_them() -> anyhow::Result<()> {
+    use super::navigation::take_page_request;
+    use crate::app::Query;
+
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, _, _| {
+            music.page.continuation = None;
+            while music.catalog_requests.pending.try_recv().is_ok() {}
+            music.catalog_requests.cancel(CatalogTarget::Page);
+        });
+        type_with_suggestions(window, ui.cx).await;
+        let shown = ui.update(|music, _, _| destination(music).clone());
+
+        mouse(window, ui.cx, 420., 90., true);
+        ui.update(|music, _, _| {
+            let job = take_page_request(music);
+            let Query::Search(search) = &job.query else {
+                panic!("The press read another page")
+            };
+            assert_eq!(search.query, "first suggestion");
+            assert!(*destination(music) == shown);
+        });
+        mouse(window, ui.cx, 420., 90., false);
+        ui.frame().await;
+        assert_eq!(searched(window, ui.cx), "first suggestion");
+        ui.update(|music, _, _| {
+            assert!(
+                std::iter::from_fn(|| music.catalog_requests.pending.try_recv().ok())
+                    .all(|job| job.query.target() != CatalogTarget::Page)
+            );
         });
     })
 }

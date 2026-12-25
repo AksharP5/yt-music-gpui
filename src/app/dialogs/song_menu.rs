@@ -176,6 +176,31 @@ struct SongMenu {
 }
 
 impl SongMenu {
+    /// The page `action` opens.
+    fn route(&self, action: SongAction) -> Option<Route> {
+        let details = &self.track.details;
+        let (id, title) = match action {
+            SongAction::Episode => (
+                Some(format!("MPED{}", self.track.id)),
+                self.track.title.as_str(),
+            ),
+            SongAction::Show => (
+                details
+                    .episode
+                    .as_ref()
+                    .and_then(|episode| episode.show_id.clone()),
+                self.track.artist.as_str(),
+            ),
+            SongAction::Album => (details.album_id.clone(), "Album"),
+            SongAction::Artist => (details.artist_id.clone(), "Artist"),
+            _ => return None,
+        };
+        Some(Route::Browse(BrowseLink::new(
+            id.unwrap_or_default(),
+            title,
+        )))
+    }
+
     fn choose(
         &self,
         action: SongAction,
@@ -187,25 +212,12 @@ impl SongMenu {
         let track = &self.track;
         let details = &track.details;
         match action {
-            Episode => view.navigate(
-                Route::Browse(BrowseLink::new(
-                    format!("MPED{}", track.id),
-                    track.title.clone(),
-                )),
-                cx,
-            ),
+            Episode | Show | Album | Artist => {
+                if let Some(route) = self.route(action) {
+                    view.navigate(route, cx);
+                }
+            }
             Chapters => view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx),
-            Show => view.navigate(
-                Route::Browse(BrowseLink::new(
-                    details
-                        .episode
-                        .as_ref()
-                        .and_then(|episode| episode.show_id.clone())
-                        .unwrap_or_default(),
-                    track.artist.clone(),
-                )),
-                cx,
-            ),
             Mix => view.start_queue(
                 PlaybackQuery::Watch {
                     track: Box::new(track.clone()),
@@ -276,17 +288,6 @@ impl SongMenu {
                     Mutation::RemoveHistory {
                         token: details.remove_history.clone().unwrap_or_default(),
                     },
-                    cx,
-                );
-            }
-            Album | Artist => {
-                let (target, title) = if action == Album {
-                    (&details.album_id, "Album")
-                } else {
-                    (&details.artist_id, "Artist")
-                };
-                view.navigate(
-                    Route::Browse(BrowseLink::new(target.clone().unwrap_or_default(), title)),
                     cx,
                 );
             }
@@ -399,10 +400,15 @@ impl Music {
             .into_iter()
             .map(|action| {
                 let (id, label) = action.presentation(&menu.track, liked);
+                let route = menu.route(action);
                 let menu = menu.clone();
-                self.menu_action(id, label, cx, move |view, window, cx| {
+                let item = self.menu_action(id, label, cx, move |view, window, cx| {
                     menu.choose(action, view, window, cx)
-                })
+                });
+                match route {
+                    Some(route) => div().page_link(route, cx).child(item).into_any_element(),
+                    None => item,
+                }
             })
             .collect()
     }
