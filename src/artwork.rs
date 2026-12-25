@@ -147,6 +147,11 @@ impl RequestQueue {
         }
     }
 
+    fn len(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.items.len()
+    }
+
     /// Returns the request it dropped to make room.
     fn push(&self, request: ArtworkRequest) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -197,15 +202,6 @@ impl RequestQueue {
             .unwrap_or_else(PoisonError::into_inner)
             .items
             .pop_back()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .items
-            .len()
     }
 
     #[cfg(test)]
@@ -291,8 +287,8 @@ impl Artwork {
         )
     }
 
-    /// Spawn an artwork worker on demand up to [`WORKERS`] when no existing
-    /// worker is idle. Returns false only if no workers exist and spawning
+    /// Spawn an artwork worker on demand up to [`WORKERS`] when every idle worker
+    /// already has a queued request to wake for. Returns false only if no workers exist and spawning
     /// the first worker failed.
     fn ensure_worker(&mut self) -> bool {
         let Some(pool) = &mut self.pool else {
@@ -301,7 +297,7 @@ impl Artwork {
         if pool.spawned >= WORKERS {
             return true;
         }
-        if pool.spawned > 0 && pool.idle.load(Ordering::Acquire) > 0 {
+        if pool.idle.load(Ordering::Acquire) > self.queue.len() {
             return true;
         }
         let worker_index = pool.spawned;
@@ -2412,5 +2408,18 @@ mod tests {
             );
         }
         assert!(artwork.pool.as_ref().unwrap().spawned <= WORKERS);
+    }
+
+    #[test]
+    fn a_burst_of_covers_is_not_left_to_one_idle_worker() {
+        let (mut artwork, _loaded) = Artwork::new();
+        let pool = artwork.pool.as_mut().unwrap();
+        pool.spawned = 1;
+        pool.idle.store(1, Ordering::Release);
+
+        artwork.get("https://invalid.example/first", edge(48.));
+        assert_eq!(artwork.pool.as_ref().unwrap().spawned, 1);
+        artwork.get("https://invalid.example/second", edge(48.));
+        assert_eq!(artwork.pool.as_ref().unwrap().spawned, 2);
     }
 }
