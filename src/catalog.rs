@@ -33,5 +33,5 @@ pub(crate) use locations::{LOCATIONS, Location};
 pub(crate) use playlist::{
     playlist_metadata_visible, playlist_occurrences_visible, playlist_order_visible,
 };
-pub(crate) use podcast::{PODCAST_EPISODE, episode_context, episode_header};
+pub(crate) use podcast::{PODCAST_EPISODE, episode_context, episode_header, link_start};
 pub use types::*;

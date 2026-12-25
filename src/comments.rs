@@ -4,8 +4,8 @@
 use crate::{
     auth::Session,
     catalog::{
-        BrowseLink, Catalog, Continuation, entries, external_url, find, preformatted_text, text,
-        thumbnail,
+        BrowseLink, Catalog, Continuation, entries, external_url, find, link_start,
+        preformatted_text, text, thumbnail,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -538,15 +538,9 @@ fn comment_link(label: &str, command: &Value) -> Option<CommentLink> {
         return external_url(url).map(CommentLink::Web);
     }
     let watch = command.get("watchEndpoint")?;
-    let seconds = match watch.get("startTimeSeconds") {
-        Some(seconds) => u32::try_from(seconds.as_u64()?).ok()?,
-        None if matches!(label, "0:00" | "00:00" | "0:00:00") => 0,
-        // A link to a whole video, not a moment in this one.
-        None => return None,
-    };
     Some(CommentLink::Timestamp {
         video_id: watch["videoId"].as_str()?.to_owned(),
-        seconds,
+        seconds: link_start(watch, label)?,
     })
 }
 
