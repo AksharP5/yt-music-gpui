@@ -1280,8 +1280,8 @@ impl Music {
                         img(image)
                             .absolute()
                             .top(px(-fade))
-                            .left_0()
-                            .w_full()
+                            .left(relative(-WASH_OVERSCAN))
+                            .w(relative(1. + 2. * WASH_OVERSCAN))
                             .h(px(art + 2. * fade))
                             .object_fit(ObjectFit::Cover),
                     )
@@ -1373,6 +1373,10 @@ impl Music {
         )
     }
 }
+
+/// How far past each edge a stretched wash is drawn, as a share of its box. Its outermost
+/// half pixel, 1/128 of its width, blends with whatever sits beside it in GPUI's texture.
+pub(super) const WASH_OVERSCAN: f32 = 0.01;
 
 /// Fades a blurred image's top, left and right edges into the page over
 /// `fade`, about two blur radii, the way a CSS blur turns its box's edges

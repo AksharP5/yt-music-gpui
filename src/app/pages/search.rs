@@ -1,7 +1,7 @@
 //! Search scopes, category filters, and featured results.
 
 use super::super::*;
-use super::artist::soft_edges;
+use super::artist::{WASH_OVERSCAN, soft_edges};
 use crate::catalog::{CardAction, CreditRun};
 use crate::search::{Correction, FilterChip};
 
@@ -431,8 +431,9 @@ impl Music {
                     .child(
                         img(image)
                             .absolute()
-                            .inset_0()
-                            .size_full()
+                            .top(relative(-WASH_OVERSCAN))
+                            .left(relative(-WASH_OVERSCAN))
+                            .size(relative(1. + 2. * WASH_OVERSCAN))
                             .object_fit(ObjectFit::Cover)
                             .opacity(0.7),
                     )
