@@ -72,6 +72,9 @@ impl AssetSource for Assets {
             ))),
             "forward" => Some(Cow::Borrowed(include_bytes!("../assets/icons/forward.svg"))),
             "shuffle" => Some(Cow::Borrowed(include_bytes!("../assets/icons/shuffle.svg"))),
+            "shuffle-on" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/shuffle-on.svg"
+            ))),
             "captions" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/captions.svg"
             ))),
@@ -79,6 +82,9 @@ impl AssetSource for Assets {
                 "../assets/icons/captions-on.svg"
             ))),
             "repeat" => Some(Cow::Borrowed(include_bytes!("../assets/icons/repeat.svg"))),
+            "repeat-on" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/repeat-on.svg"
+            ))),
             "repeat-one" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/repeat-one.svg"
             ))),

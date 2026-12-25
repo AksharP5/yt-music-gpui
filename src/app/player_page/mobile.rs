@@ -3,7 +3,7 @@
 //! slides them up as a sheet under a small player bar, and the art shrinks into that bar.
 
 use super::*;
-use crate::app::player_bar::hover_fill;
+use crate::app::player_bar::{hover_fill, repeat_control, shuffle_glyph};
 
 /// The web's mobile page measures everything from the window's edges.
 const TOP_BAR: f32 = 64.;
@@ -427,8 +427,8 @@ impl Music {
                     .bg(gpui::white()),
             );
         let repeat = self.library.repeat;
-        let shuffle_active = self.shuffle_state().unwrap_or(false);
-        let repeat_active = repeat != Repeat::Off;
+        let shuffled = self.shuffle_state().unwrap_or(false);
+        let (repeat_glyph, repeat_label) = repeat_control(repeat);
         // The web sets the buttons in a row spread edge to edge. Below 340px it runs out
         // of room and narrows Previous, Play and Next in proportion to their widths.
         let buttons = div()
@@ -443,9 +443,9 @@ impl Music {
             .child(
                 mobile_toggle_button(
                     "mobile-shuffle",
-                    "shuffle",
+                    shuffle_glyph(shuffled),
                     "Shuffle",
-                    shuffle_active,
+                    shuffled,
                     theme,
                     cx,
                     Music::shuffle_queue,
@@ -479,11 +479,14 @@ impl Music {
                     .justify_center()
                     .cursor_pointer()
                     .hint(if playing { "Pause" } else { "Play" }, theme)
-                    .child(icon(
-                        if playing { "pause" } else { "play" },
-                        40.,
-                        rgb(0x212121).into(),
-                    ))
+                    .child(
+                        icon(
+                            if playing { "pause" } else { "play" },
+                            40.,
+                            rgb(0x212121).into(),
+                        )
+                        .when(!playing, |play| play.ml(px(6.))),
+                    )
                     .child(PressFeedback::default())
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_play(cx))),
             )
@@ -502,17 +505,9 @@ impl Music {
             .child(
                 mobile_toggle_button(
                     "mobile-repeat",
-                    if repeat == Repeat::One {
-                        "repeat-one"
-                    } else {
-                        "repeat"
-                    },
-                    match repeat {
-                        Repeat::Off => "Repeat off",
-                        Repeat::All => "Repeat all",
-                        Repeat::One => "Repeat one",
-                    },
-                    repeat_active,
+                    repeat_glyph,
+                    repeat_label,
+                    repeat != Repeat::Off,
                     theme,
                     cx,
                     Music::cycle_repeat,
@@ -587,7 +582,7 @@ fn mobile_toggle_insets(window_buttons: f32) -> (f32, f32) {
     }
 }
 
-/// A Shuffle or Repeat toggle: muted when off, full ink with a subtle active circle when on.
+/// A Shuffle or Repeat toggle, whose glyph alone shows that it is on.
 fn mobile_toggle_button(
     id: &'static str,
     name: &'static str,
@@ -608,16 +603,7 @@ fn mobile_toggle_button(
         .flex()
         .items_center()
         .justify_center()
-        .when(active, |button| button.bg(gpui::white().opacity(0.16)))
-        .child(icon(
-            name,
-            24.,
-            if active {
-                theme.text
-            } else {
-                gpui::white().opacity(0.55)
-            },
-        ))
+        .child(icon(name, 24., theme.text))
         .icon_keyboard_control()
         .cursor_pointer()
         .hover(|button| button.bg(hover_fill()))

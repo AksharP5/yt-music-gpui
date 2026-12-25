@@ -1183,13 +1183,15 @@ impl Music {
         let overflow = minimum > px(width);
         let back = scroll.offset().x < px(0.);
         let mut control = overflow.then(|| {
-            button(
+            icon_button(
                 "player-tabs-scroll",
-                if back { "back" } else { "forward" },
-                if back { "Previous" } else { "Next" },
+                icon(if back { "back" } else { "forward" }, 20., self.theme.text),
+                self.theme.raised,
                 self.theme,
             )
+            .hint(if back { "Previous" } else { "Next" }, self.theme)
             .size(px(48.))
+            .mx(px(4.))
             .flex_shrink_0()
             .bg(self.theme.bg)
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1373,9 +1375,17 @@ impl Music {
     ) -> AnyElement {
         Self::lyrics_pane(id, scroll, theme)
             .text_size(px(14.))
-            .line_height(px(19.6))
+            .line_height(px(20.))
+            .pt(px(15.))
             .pb(px(8.))
-            .child(text.to_owned())
+            // Lines take whole pixels, so the web's 19.6px comes from dropping some of them.
+            .children(text.lines().enumerate().map(|(index, line)| {
+                let top = |line: usize| (line as f32 * 19.6).round();
+                div()
+                    .min_h(px(20.))
+                    .mb(px(top(index + 1) - top(index) - 20.))
+                    .child(line.to_owned())
+            }))
             .when_some(source.cloned(), |body, source| {
                 body.child(div().my(px(16.)).text_color(rgb(0xaaaaaa)).child(source))
             })
@@ -1970,6 +1980,8 @@ impl Music {
                     .flex()
                     .flex_col()
                     .gap(px(if text_size >= 16. { 4. } else { 3. }))
+                    // Centered whole-pixel lines sit half a pixel above the web's.
+                    .when(text_size < 16., |text| text.pt(px(1.)))
                     .text_size(px(text_size))
                     .line_height(px(text_size * 1.2))
                     .child(full_text(
