@@ -68,7 +68,7 @@ bin/test-install
 
 Outside tests, Clippy rejects the calls that can crash the app: `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`, byte-index string slicing and unchecked `Instant`/`SystemTime` subtraction (see `[lints.clippy]` in `Cargo.toml`). Handle the failure instead. For a true invariant, put `#[expect(clippy::..., reason = "...")]` on the narrowest item that needs it.
 
-CI runs the same checks on every pull request. After a merge, `main` skips them when the pull request tested exactly the same files, unless the merge changed `Cargo.toml`, `Cargo.lock` or `.github`. A daily run on `main` covers everything. `bin/build` and `bin/test` use two jobs unless `CARGO_BUILD_JOBS` is set.
+CI runs the same checks on every pull request. Files that already passed aren't checked again. So after a merge, `main` skips the checks, unless the merge changed `Cargo.toml`, `Cargo.lock` or `.github`. To land several pull requests quickly, branch each one from the one before: their checks run at the same time, and rebasing after each merge then takes seconds to pass. A daily run on `main` covers everything. `bin/build` and `bin/test` use two jobs unless `CARGO_BUILD_JOBS` is set.
 
 In a new Git worktree, `bin/build`, `bin/test` and `bin/test-native` first copy the main checkout's compiled dependencies with `bin/seed-target`, so only the app itself compiles. On Btrfs, XFS and APFS the copy shares disk space with the original. Run `bin/seed-target` yourself before plain `cargo` commands. It does nothing once the worktree has a `target` folder.
 
