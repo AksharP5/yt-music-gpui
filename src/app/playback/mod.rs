@@ -501,6 +501,22 @@ impl Music {
         }
     }
 
+    /// A moving pointer may be about to click. Idle connections close after about 30 seconds,
+    /// so reopen them now rather than have the click wait for it.
+    pub(in crate::app) fn reconnect(&mut self, cx: &App) {
+        const KEPT_OPEN: Duration = Duration::from_secs(30);
+        if !self.startup_settled || self.reconnected.is_some_and(|at| at.elapsed() < KEPT_OPEN) {
+            return;
+        }
+        self.reconnected = Some(Instant::now());
+        if let Some(player) = &self.player {
+            player.warm_up();
+        }
+        cx.background_executor()
+            .spawn(async { crate::catalog::reachable() })
+            .detach();
+    }
+
     pub(in crate::app) fn press_song(&self, id: &str) {
         if let Some(player) = &self.player {
             // The click that follows reports what goes wrong.

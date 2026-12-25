@@ -1007,8 +1007,9 @@ impl Render for Music {
             .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
                 cx.defer_in(window, |view, _, _| view.drop_press());
             }))
-            .on_mouse_move(cx.listener(|view, _, _, _| {
+            .on_mouse_move(cx.listener(|view, _, _, cx| {
                 view.guide_takes_scroll_keys = false;
+                view.reconnect(cx);
             }))
             .child(
                 canvas(
