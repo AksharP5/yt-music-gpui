@@ -2780,7 +2780,6 @@ mod tests {
             thread
         };
 
-        // 1. Deduplication skips duplicates both within one batch and across pages/replies.
         let mut state = State::new();
         state.apply(initial, Load::Initial);
         let original_roots = state.roots.len();
@@ -2826,7 +2825,6 @@ mod tests {
         let top = state.list.logical_scroll_top();
         assert!(matches!(state.rows[top.item_ix], Row::Comment(1)));
         assert_eq!(top.offset_in_item, gpui::px(9.));
-        // Repeat the same reply IDs: no duplicates added.
         state.apply(
             super::Page {
                 comments: vec![make_thread("reply-a", "dup across pages")],
@@ -2836,7 +2834,6 @@ mod tests {
         );
         assert_eq!(state.entries[0].replies.len(), 2);
 
-        // 2. diff_rows isolates only the changed middle or tail range.
         let before = vec![Row::Header, Row::Comment(0), Row::Comment(1), Row::More];
         let appended = vec![
             Row::Header,
@@ -2864,7 +2861,6 @@ mod tests {
         );
         assert_eq!(diff_rows(&before, &before, |_| false), None);
 
-        // 3. HashSet-backed focus pruning keeps Sort/SortOption and active controls only.
         let mut focus = HashMap::from([
             (Control::Sort, 1),
             (Control::SortOption(0), 2),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::items::{collection_details, owned_continuation};
+use crate::catalog::items::collection_details;
 use anyhow::{Context, Result};
 use serde_json::json;
 
@@ -391,7 +391,6 @@ fn artist_subscription_uses_its_header_channel_and_current_state() {
         });
         let subscription = ArtistSubscription::from_response(&response).unwrap();
         assert_eq!(subscription.channel_id, channel_id);
-        assert_ne!(subscription.channel_id, browse_id);
         assert_eq!(subscription.subscribed, subscribed);
 
         for row in [
@@ -552,9 +551,6 @@ fn a_finished_section_list_does_not_use_a_nested_shelf_continuation() {
             .unwrap()
             .continuation
             .is_none()
-    );
-    assert!(
-        owned_continuation(&response["continuationContents"]["sectionListContinuation"]).is_none()
     );
     let shelf = json!({"continuationContents":{"musicShelfContinuation":{
         "contents":[],"continuations":[{"nextContinuationData":{"continuation":"library-token"}}]

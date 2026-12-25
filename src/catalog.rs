@@ -29,13 +29,8 @@ pub(crate) use json::{
 pub use json::{find, text};
 pub use links::PastedLink;
 pub(crate) use locations::{LOCATIONS, Location};
-// Keep super:: imports for catalog/credits.rs intact without touching it.
-use json::{valid_artist_id, valid_show_id};
 pub(crate) use playlist::{
     playlist_metadata_visible, playlist_occurrences_visible, playlist_order_visible,
 };
 pub(crate) use podcast::{PODCAST_EPISODE, episode_context, episode_header};
 pub use types::*;
-pub(crate) use types::{
-    ArtistSubscription, PlaybackActions, PlaylistEdits, PlaylistSuggestion, PlaylistSuggestions,
-};

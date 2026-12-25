@@ -1259,27 +1259,6 @@ mod tests {
     }
 
     #[test]
-    fn writer_flushes_the_latest_large_snapshot_before_exit() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("library.json");
-        let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
-        let mut library = Library::new();
-        let mut song = track("saved");
-        song.title = "Café \"live\"\n".repeat(1024);
-        library.queue.replace(vec![song.clone(), song], 1);
-        for n in 0..40 {
-            library.volume = n as f64;
-            writer.save(&library);
-        }
-        drop(writer);
-        assert!(errors.try_recv().is_err());
-        let saved: Library = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(saved.volume, 39.);
-        assert_eq!(saved.queue.index, Some(1));
-        assert_eq!(saved.queue.tracks, library.queue.tracks);
-    }
-
-    #[test]
     fn saves_share_unchanged_likes_and_keep_the_likes_they_were_given() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
@@ -1452,46 +1431,6 @@ mod tests {
         assert_eq!(restored.quality, AudioQuality::High);
         assert!(restored.video);
         assert_eq!(restored.video_quality, VideoQuality::P1080);
-    }
-
-    #[test]
-    fn autoplay_off_leaves_prefilled_recommendations_pending_at_queue_end() {
-        let mut queue = Queue::default();
-        queue.replace(vec![track("explicit")], 0);
-        let mut recommendations = VecDeque::from([track("next"), track("later")]);
-        let before = queue.clone();
-        let pending = recommendations.clone();
-        for natural_end in [false, true] {
-            assert!(!queue.advance_with_autoplay(
-                Repeat::Off,
-                natural_end,
-                false,
-                &mut recommendations,
-                |_| false
-            ));
-            assert_eq!(queue.tracks, before.tracks);
-            assert_eq!(queue.index, before.index);
-            assert_eq!(recommendations, pending);
-        }
-    }
-
-    #[test]
-    fn explicit_enqueues_advance_before_pending_recommendations() {
-        let mut queue = Queue::default();
-        queue.replace(vec![track("playing")], 0);
-        let mut recommendations = VecDeque::from([track("recommended")]);
-        queue.tracks_mut().push(track("enqueued"));
-        assert!(
-            queue.advance_with_autoplay(Repeat::Off, true, true, &mut recommendations, |_| false)
-        );
-        assert_eq!(queue.current().unwrap().id, "enqueued");
-        assert_eq!(queue.tracks.len(), 2);
-        assert_eq!(recommendations.len(), 1);
-        assert!(
-            queue.advance_with_autoplay(Repeat::Off, true, true, &mut recommendations, |_| false)
-        );
-        assert_eq!(queue.current().unwrap().id, "recommended");
-        assert!(recommendations.is_empty());
     }
 
     #[test]

@@ -4632,9 +4632,7 @@ fn navigation_shares_page_arc_between_cache_and_back_without_cloning() -> Result
         reply(view, large, cx);
         assert_eq!(view.rows.len(), 1000);
 
-        let started = Instant::now();
         view.navigate(Route::Explore, cx);
-        let leave_elapsed = started.elapsed();
 
         let cached = view
             .page_cache
@@ -4651,7 +4649,6 @@ fn navigation_shares_page_arc_between_cache_and_back_without_cloning() -> Result
             "page_cache and back must share the same Arc<Page> without deep-cloning"
         );
         assert_eq!(Arc::strong_count(&cached.page), 2);
-        println!("NAV_LEAVE_1000_TRACKS_US {}", leave_elapsed.as_micros());
 
         // Forward cache restore and Back restore both unpack cleanly.
         view.navigate(playlist, cx);

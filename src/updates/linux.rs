@@ -1546,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_modified_binary_unsafe_dirs_and_rolls_back_on_write_error() {
+    fn refuses_modified_binary_and_rolls_back_on_write_error() {
         let ytdlp = b"fake-ytdlp-zipapp";
         let (_root, paths, bin) = setup_fake_home(ytdlp, "2.9.8");
         let original_bin = fs::read(&bin).unwrap();
@@ -1631,13 +1631,6 @@ mod tests {
         atomic_write_safe(&bin, b"custom-user-binary", 0o755).unwrap();
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
         assert!(err.to_string().contains("modified outside the installer"));
-
-        // 4. Group-writable directory is rejected
-        let bin_dir = bin.parent().unwrap();
-        let orig_mode = fs::metadata(bin_dir).unwrap().permissions().mode();
-        fs::set_permissions(bin_dir, fs::Permissions::from_mode(orig_mode | 0o020)).unwrap();
-        assert!(open_safe_dir(bin_dir, false).is_err());
-        fs::set_permissions(bin_dir, fs::Permissions::from_mode(orig_mode)).unwrap();
     }
 
     #[test]

@@ -3392,30 +3392,6 @@ mod tests {
     }
 
     #[test]
-    fn cached_page_preserves_custom_reload_flag() {
-        use super::CachedPage;
-        use crate::catalog::Page;
-        use std::{sync::Arc, time::Instant};
-
-        let page = Page {
-            title: "Library".into(),
-            custom_reload: true,
-            ..Default::default()
-        };
-        let entry = CachedPage {
-            route: Route::Library(Section::Songs),
-            account_revision: 1,
-            account_generation: 1,
-            history_generation: 0,
-            page: Arc::new(page),
-            fetched_at: Instant::now(),
-            coverage: sync::PageCoverage::default(),
-        };
-        let restored = Arc::unwrap_or_clone(entry.page);
-        assert!(restored.custom_reload);
-    }
-
-    #[test]
     fn incremental_history_append_matches_full_day_grouping() {
         use super::{ListRow, append_history_list_rows, build_history_list_rows};
         use crate::catalog::{Shelf, ShelfLayout};

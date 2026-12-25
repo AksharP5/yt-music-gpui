@@ -1,4 +1,7 @@
-use super::{BrowseLink, Track, TrackDetails, entries, valid_artist_id, valid_show_id};
+use super::{
+    BrowseLink, Track, TrackDetails, entries,
+    json::{valid_artist_id, valid_show_id},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;

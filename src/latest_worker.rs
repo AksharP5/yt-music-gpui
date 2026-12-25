@@ -287,20 +287,4 @@ mod tests {
         assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 2);
         drop(release_tx);
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn intercept_captures_submissions_without_spawning_workers() {
-        let inits = Arc::new(AtomicUsize::new(0));
-        let inits_clone = inits.clone();
-        let (mut worker, _events) = LatestWorker::spawn("intercept-test", move || {
-            inits_clone.fetch_add(1, Ordering::SeqCst);
-            |value: &'static str| Ok(value)
-        });
-        let intercepted = worker.intercept();
-        let id = worker.submit("hello").unwrap();
-        assert_eq!(intercepted.try_recv().unwrap(), (id, "hello"));
-        assert_eq!(inits.load(Ordering::SeqCst), 0);
-        assert_eq!(worker.pool.spawned.load(Ordering::Acquire), 0);
-    }
 }

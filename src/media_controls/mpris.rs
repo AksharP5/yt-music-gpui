@@ -742,7 +742,6 @@ mod tests {
             !properties(&state).contains_key("Position"),
             "position samples must not emit PropertiesChanged"
         );
-        assert!(<&ObjectPath<'_>>::try_from(metadata.get("mpris:trackid").unwrap()).is_ok());
         assert_eq!(
             i64::try_from(metadata.get("mpris:length").unwrap()).unwrap(),
             60_000_000

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import sys
 import subprocess
 import unittest
-import urllib.error
 import urllib.request
 import urllib.response
 from email.message import Message

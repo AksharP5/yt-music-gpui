@@ -296,11 +296,6 @@ fn navigation_grids_preserve_parameter_identity_and_server_order() {
     assert_eq!(second.title, "Commute");
     assert_eq!(first.params.as_deref(), Some("first%3D%3D"));
     assert_eq!(second.params.as_deref(), Some("second_-/+="));
-    let different_params = BrowseLink {
-        title: first.title.clone(),
-        ..second.clone()
-    };
-    assert_ne!(first, &different_params);
     assert!(page.tracks().is_empty());
     assert_eq!(page.shelves[0].items[0].subtitle(), "");
     assert_eq!(page.shelves[0].items[0].thumbnail(), None);

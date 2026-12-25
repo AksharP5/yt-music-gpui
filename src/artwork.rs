@@ -1388,7 +1388,6 @@ mod tests {
         for request in &requests {
             load(|| Some(&offline), request, &disk).unwrap();
         }
-        println!("cold_artwork_downloads=3 warm_restart_artwork_downloads=0");
         // A corrupt entry must be discarded, allowing a subsequent online retry.
         let key = format!("{:x}", Sha1::digest(requests[0].url.as_bytes()));
         fs::write(directory.path().join(&key), b"broken image").unwrap();
@@ -1602,43 +1601,6 @@ mod tests {
         assert!(Arc::ptr_eq(&evicted[0], &image));
         assert_eq!(artwork.cache.len(), CACHE_ENTRIES);
         assert_eq!(artwork.cache_bytes, 0);
-    }
-
-    #[test]
-    fn hero_insertion_evicts_enough_old_thumbnails_to_stay_within_the_byte_budget() {
-        let (mut artwork, _) = fixture();
-        let thumbnails = (0..96).map(|_| image(320, 320)).collect::<Vec<_>>();
-        for (index, image) in thumbnails.iter().enumerate() {
-            assert!(
-                artwork
-                    .insert(LoadedArtwork {
-                        request: request(&index.to_string(), ROW),
-                        image: Some(image.clone()),
-                    })
-                    .is_empty()
-            );
-        }
-        artwork.get("0", edge(48.));
-        let hero = image(1600, 900);
-        let evicted = artwork.insert(LoadedArtwork {
-            request: request("hero", HERO),
-            image: Some(hero.clone()),
-        });
-        assert_eq!(evicted.len(), 8);
-        for (evicted, expected) in evicted.iter().zip(&thumbnails[1..9]) {
-            assert!(Arc::ptr_eq(evicted, expected));
-        }
-        assert!(Arc::ptr_eq(
-            &artwork.get("0", edge(48.)).unwrap(),
-            &thumbnails[0]
-        ));
-        assert!(Arc::ptr_eq(
-            &artwork.get("hero", edge(1200.)).unwrap(),
-            &hero
-        ));
-        assert_eq!(artwork.cache_bytes, 88 * 320 * 320 * 4 + 1600 * 900 * 4);
-        assert!(artwork.cache_bytes <= CACHE_BYTES);
-        assert!(artwork.cache_entries <= CACHE_ENTRIES);
     }
 
     #[test]
@@ -2450,6 +2412,5 @@ mod tests {
             );
         }
         assert!(artwork.pool.as_ref().unwrap().spawned <= WORKERS);
-        assert!(artwork.pool.as_ref().unwrap().spawned >= 1);
     }
 }

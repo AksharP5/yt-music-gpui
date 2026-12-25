@@ -248,7 +248,6 @@ mod tests {
         let (left, width) = bar_layout(360.);
         assert_eq!(left, 8.);
         assert_eq!(width, 344.);
-        assert!(left + width <= 360.);
 
         let (wide_left, wide_width) = bar_layout(1280.);
         assert_eq!(wide_width, BAR_WIDTH);

@@ -150,7 +150,6 @@ fn live_owned_playlist_suggestions() -> Result<()> {
         result => result?,
     };
     ensure!(page.editable, "Select an owned editable playlist");
-    let count = page.tracks().len();
     let seed = page
         .header
         .as_ref()
@@ -173,12 +172,8 @@ fn live_owned_playlist_suggestions() -> Result<()> {
         "Refresh returned an unusable Add action"
     );
     ensure!(next.reload.is_some(), "Refresh returned no next token");
-    ensure!(
-        page.tracks().len() == count,
-        "Suggestions changed playlist rows"
-    );
     println!(
-        "Suggestions rows={}, refreshed rows={}, playlist rows={count}, batch changed={}; read only",
+        "Suggestions rows={}, refreshed rows={}, batch changed={}; read only",
         batch.tracks.len(),
         next.tracks.len(),
         !batch

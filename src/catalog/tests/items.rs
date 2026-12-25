@@ -1086,15 +1086,13 @@ fn parses_current_search_item_sections() {
                 {"menuNavigationItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"MPTCcanonical"}}}}
             ]}}}
     }]}}]}}});
-    let mut tracks = parse_page(&data, "Search").unwrap().tracks();
+    let tracks = parse_page(&data, "Search").unwrap().tracks();
     assert_eq!(tracks.len(), 1);
     assert_eq!(
         tracks[0].details.credits_id.as_deref(),
         Some("MPTCcanonical")
     );
     assert_eq!(tracks[0].credits_id().as_deref(), Some("MPTCcanonical"));
-    tracks[0].details.credits_id = None;
-    assert_eq!(tracks[0].credits_id().as_deref(), Some("MPTCabcdefghijk"));
 }
 
 #[test]

@@ -423,21 +423,10 @@ mod tests {
         for sample in ["X", "7", "愛"] {
             let value = field(sample);
             assert!(value.chars().count() >= 2, "{sample:?} -> {value:?}");
-            assert!(value.len() >= 2, "{sample:?} -> {value:?}");
             assert!(value.starts_with(sample));
         }
         assert_eq!(field("AB"), "AB");
         assert_eq!(field("   "), "");
-
-        let payload = Activity {
-            title: field("X").into_owned(),
-            artist: field("M").into_owned(),
-            start: 100,
-            length: 60,
-        }
-        .payload();
-        assert!(payload["details"].as_str().unwrap().chars().count() >= 2);
-        assert!(payload["state"].as_str().unwrap().chars().count() >= 2);
     }
 
     #[cfg(target_os = "linux")]

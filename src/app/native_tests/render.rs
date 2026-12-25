@@ -6460,10 +6460,6 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
             arrow_offset < key_offset,
             "clicking shelf Next arrow must scroll the carousel further ({arrow_offset:?} vs {key_offset:?})"
         );
-
-        println!(
-            "VIRTUALIZE_OK lyrics_rendered={lyrics_rendered}/200 grid_rows={grid_rows}/50 lyric_chrome_delta=0 carousel_chrome_delta=0"
-        );
     })
 }
 

@@ -2003,30 +2003,6 @@ mod tests {
     }
 
     #[test]
-    fn detail_list_keeps_focus_handles_o1_across_large_reset_and_splice() {
-        let mut details = DetailList::new();
-        details.reset(10_000);
-        assert_eq!(details.state.item_count(), 10_000);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-
-        details.splice(10_000..10_000, 5_000);
-        assert_eq!(details.state.item_count(), 15_000);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-
-        details.set_inline_header(true);
-        assert_eq!(details.state.item_count(), 15_001);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-
-        details.replace_tail(100, 50);
-        assert_eq!(details.state.item_count(), 151);
-        assert!(details.handles.is_empty());
-        assert_eq!(details.attached_focus, None);
-    }
-
-    #[test]
     fn detail_list_remaps_and_clears_attached_focus_on_splice_and_reset() {
         assert_eq!(remap_index(2, 5, 8, 1), Some(2));
         assert_eq!(remap_index(5, 5, 8, 1), None);

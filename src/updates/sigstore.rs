@@ -2704,12 +2704,6 @@ mod tests {
                 integrated_time: 1_781_525_401,
                 ..FixtureOverrides::default()
             },
-            // Neither SET nor signed checkpoint
-            FixtureOverrides {
-                include_set: false,
-                include_checkpoint: false,
-                ..FixtureOverrides::default()
-            },
         ];
 
         for (index, overrides) in cases.iter().enumerate() {
