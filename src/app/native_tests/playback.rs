@@ -3361,6 +3361,85 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
 
 #[test]
 #[ignore = "requires a native window and isolated guest data; no player"]
+fn an_artists_shuffle_button_takes_focus_from_the_search_box() -> Result<()> {
+    use crate::catalog::PlaylistTarget;
+    use gpui::Focusable as _;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            window.resize(gpui::size(px(1280.), px(800.)));
+            view.route = Route::Browse(BrowseLink::new("UCshuffle", "Artist"));
+            view.page = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicImmersiveHeaderRenderer":{
+                    "title":{"simpleText":"Artist"}
+                }},"contents":[]}),
+                "Artist",
+            )
+            .unwrap();
+            let shuffle = PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchPlaylistEndpoint": {"playlistId": "RDAOshuffle", "params": "shuffle%3D"}
+            }));
+            view.page.header.as_mut().unwrap().shuffle = shuffle.map(Into::into);
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            view.rebuild_rows();
+            window.focus(&view.search.focus_handle(cx), cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let shuffle = point(px(410.), px(364.));
+        ui.hover(shuffle).await;
+        ui.click(shuffle, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(view.playback_jobs.captured().try_recv().is_ok());
+            assert!(!view.search.focus_handle(cx).is_focused(window));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; no player"]
+fn a_mix_started_while_an_account_connects_plays_under_that_account() -> Result<()> {
+    use crate::{
+        app::{PlaybackIntent, PlaybackQuery, PlaybackResume},
+        watch::WatchMode,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.account = None;
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            let watch = songs[0].mix().details.watch;
+            view.library.queue.replace(songs, 0);
+            view.finish_account_playback(
+                Some(PlaybackIntent::Track(PlaybackResume {
+                    video_id: "aaaaaaaaaaa".into(),
+                    position: None,
+                    paused: false,
+                    mode: WatchMode::Issued,
+                    watch: watch.clone(),
+                    record_history: true,
+                    advance: None,
+                })),
+                false,
+                cx,
+            );
+            assert_eq!(view.error, None);
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            let PlaybackQuery::Watch { track, mode } = &job.query else {
+                panic!("Expected the mix");
+            };
+            assert!(*mode == WatchMode::Issued && track.details.watch == watch);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data; no player"]
 fn pressing_a_song_looks_it_up_and_only_its_click_plays_it() -> Result<()> {
     use crate::catalog::ShelfLayout;
 
@@ -3412,13 +3491,16 @@ fn pressing_a_song_looks_it_up_and_only_its_click_plays_it() -> Result<()> {
             if layout == ShelfLayout::Cards {
                 let card = ui.update(|view, window, _| view.page_layout(window).card_width());
                 let menu = first.origin + point(px(card - 22.), px(26.));
+                ui.update(|view, window, cx| window.focus(&view.focus, cx));
                 ui.hover(menu).await;
                 ui.click(menu, gpui::MouseButton::Left);
                 ui.frame().await;
                 ui.update(|view, _, cx| {
+                    let overlay = view.overlay.as_ref().unwrap();
+                    assert!(overlay.kind.is_more_menu());
                     assert!(
-                        view.overlay_kind()
-                            .is_some_and(crate::app::Overlay::is_more_menu)
+                        overlay.opener.as_ref().is_some_and(|it| *it != view.focus),
+                        "closing the menu returns focus to its button"
                     );
                     view.drop_overlay(cx);
                 });
