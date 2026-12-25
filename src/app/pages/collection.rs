@@ -674,7 +674,7 @@ impl Music {
                         .child(left_to_right(stats)),
                 );
             }
-            // Roboto sets about 8% wider than the web's YouTube Sans, so the
+            // Roboto sets about 4% wider than the web's YouTube Sans, so the
             // title gets that much more room for the part Roboto draws, to wrap
             // at the same words. Both draw CJK and other scripts in the same
             // system fallback fonts, so those get none.
@@ -694,7 +694,7 @@ impl Music {
                     .aria_level(1)
                     .aria_label(title.clone())
                     .w(relative(
-                        1. + 0.08 * self.roboto_share(&title, title_size, window),
+                        1. + 0.04 * self.roboto_share(&title, title_size, window),
                     ))
                     .text_size(px(title_size))
                     .line_height(relative(1.2))
@@ -769,7 +769,7 @@ impl Music {
                 .keyboard_control(self.theme)
                 .flex_1()
                 .min_w_0()
-                .mx(px(-4.))
+                .hanging_space(text_size)
                 .text_size(px(text_size))
                 .text_color(self.theme.muted)
                 .line_height(relative(1.2))
@@ -780,7 +780,7 @@ impl Music {
                         .line_height(relative(1.4))
                 })
                 .cursor_pointer()
-                .child(ClampedText::new(description, 2))
+                .child(ClampedText::hanging(&description, 2))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let description = Overlay::Description {
                         title: podcast.then(|| view.page.title.clone()),
@@ -806,13 +806,12 @@ impl Music {
                     };
                     view.open_overlay(description, window, cx);
                 }));
-            // Extra measured width avoids GPUI wrapping a line that fits on the web.
             heading = heading.child(
                 div()
                     .w_full()
                     // The web narrows a show's description on phones.
                     .when(podcast && layout.window < 616., |text| {
-                        text.w(relative(0.85))
+                        text.w(px(layout.window * 0.85))
                     })
                     .flex()
                     .when(small && podcast, |text| text.mt(px(-1.)))
@@ -879,11 +878,8 @@ impl Music {
                 let saved = self.is_saved(collection);
                 let filled = podcast && !saved;
                 let (foreground, background, hover) = if filled {
-                    (
-                        rgb(0x0f0f0f).into(),
-                        rgb(0xf1f1f1).into(),
-                        rgb(0xd9d9d9).into(),
-                    )
+                    // Unlike the buttons beside it, the web's doesn't change under the pointer.
+                    (rgb(0x030303).into(), gpui::white(), gpui::white())
                 } else if podcast {
                     (self.theme.text, self.theme.panel, self.theme.raised)
                 } else {
@@ -901,7 +897,7 @@ impl Music {
                             "save-collection",
                             icon(
                                 if saved { "bookmark-filled" } else { "bookmark" },
-                                if podcast { 24. } else { 20. },
+                                if podcast { 24. } else { 18. },
                                 foreground,
                             ),
                             hover,
@@ -948,13 +944,13 @@ impl Music {
             let label = if saved {
                 "Remove from Episodes for Later"
             } else {
-                "Queue to Episodes for Later"
+                "Save to Episodes for Later"
             };
             // Unlike the menu beside it, the web's button doesn't lighten on hover.
             let fill = self.theme.panel;
             let button = icon_button(
                 "episode-save",
-                icon(glyph, 20., self.theme.text),
+                icon(glyph, 18., self.theme.text),
                 fill,
                 self.theme,
             )
@@ -977,7 +973,7 @@ impl Music {
                         }
                     }))
             } else {
-                // The web's "Queue to Episodes for Later" asks a guest to sign in, from under the button.
+                // The web's "Save to Episodes for Later" asks a guest to sign in, from under the button.
                 let bounds = Rc::new(Cell::new(Bounds::default()));
                 let measured = bounds.clone();
                 button

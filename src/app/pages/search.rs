@@ -571,7 +571,7 @@ fn details_chevron(id: impl Into<ElementId>, theme: Theme) -> Stateful<Div> {
         .justify_center()
         .cursor_pointer()
         .hover(|style| style.bg(gpui::white().opacity(0.1)))
-        .child(icon("forward", 18., rgb(0xf1f1f1).into()))
+        .child(icon("forward", 16., rgb(0xf1f1f1).into()))
 }
 
 impl Music {

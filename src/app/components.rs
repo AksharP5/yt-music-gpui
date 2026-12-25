@@ -1501,8 +1501,10 @@ pub(in crate::app) fn clamp_lines(
     else {
         return BrokenText::unbroken(text);
     };
+    // Centered lines all end in a space then, so none sits off to the side.
+    let space = if hanging > px(0.) { " " } else { "" };
     let text = format!(
-        "{kept}{}",
+        "{kept}{}{space}",
         end_with_ellipsis(last.trim_end(), style, room, window)
     );
     let mut text = BrokenText::unbroken(text.into());
