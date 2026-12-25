@@ -239,8 +239,8 @@ impl SavedSource {
     }
 
     /// Generated mixes and server-shuffled playlists can return a different order
-    /// when reacquired after a restart, and one new like moves every song in Liked
-    /// Music, so they deduplicate instead of checking a strict prefix.
+    /// when reacquired after a restart, and one new like or episode moves every row of
+    /// Liked Music or a show, so they deduplicate instead of checking a strict prefix.
     fn is_unordered(&self) -> bool {
         self.shuffled
             || self.target.is_generated()
@@ -262,7 +262,7 @@ impl SavedTarget {
 
     fn is_newest_first(&self) -> bool {
         match self {
-            Self::Browse(id) => matches!(id.as_str(), "VLLM" | "VLSE"),
+            Self::Browse(id) => matches!(id.as_str(), "VLLM" | "VLSE") || id.starts_with("MPSP"),
             Self::Watch(target) => target.is_newest_first(),
         }
     }
@@ -2145,7 +2145,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_podcast_show_queue_loads_more_episodes_after_a_restart() {
+    fn a_podcast_show_queue_loads_more_episodes_after_a_restart_and_a_new_episode() {
         let (mut worker, _) = Worker::spawn(|_| panic!());
         let mut queue = Queue::default();
         worker.replace_queue(
@@ -2166,13 +2166,19 @@ pub(crate) mod tests {
                 assert!(
                     matches!(&saved.target, SavedTarget::Browse(id) if id == "MPSPPLshow" && reloadable_browse(id))
                 );
-                Ok(next_page(&["episode1", "episode2", "episode3"], None))
+                Ok(next_page(
+                    &["newepisode", "episode1", "episode2", "episode3"],
+                    None,
+                ))
             })
         });
         worker.restore(&mut queue, None);
         assert!(worker.load(None, false).unwrap(), "The saved show reloads");
         worker.deliver(&events, &mut queue, None).unwrap();
-        assert_eq!(ids(&queue), ["episode1", "episode2", "episode3"]);
+        assert_eq!(
+            ids(&queue),
+            ["episode1", "episode2", "newepisode", "episode3"]
+        );
         assert_eq!(queue.index, Some(1));
         assert!(!queue.incomplete);
     }

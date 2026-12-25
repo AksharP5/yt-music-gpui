@@ -827,6 +827,16 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                 (ids[1], 40., Some(100.))
             );
 
+            // Moving the stopped episode before Play survives the song details loading.
+            view.stop_playback(cx);
+            view.position = last.seconds;
+            view.listening.restored = Some(last);
+            view.seek_current(70., cx);
+            view.toggle_play(cx);
+            assert_eq!(requests(), [(70., false)]);
+            view.resume_account_position(cx);
+            assert_eq!(view.position, 70.);
+
             view.stop_playback(cx);
             let session = super::account::session("episode-resume");
             view.account = Some(super::account::connection(session.clone()));

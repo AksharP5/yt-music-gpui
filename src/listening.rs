@@ -14,6 +14,21 @@ pub struct ResumePositions(HashMap<String, SavedPosition>);
 struct SavedPosition {
     seconds: f64,
     updated_at: u64,
+    /// The account's position when this was saved. Rows loaded earlier keep showing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<f64>,
+}
+
+impl SavedPosition {
+    /// YouTube takes a while to show new progress, and a row may predate this save.
+    fn is_newer_than(&self, account: f64, duration: Option<u64>) -> bool {
+        // Rows give progress as a whole percentage, while a playback's start gives seconds.
+        let rounding = duration.map_or(1., |duration| duration as f64 / 100.);
+        now().saturating_sub(self.updated_at) < 180
+            || self
+                .replaces
+                .is_some_and(|replaced| (replaced - account).abs() <= rounding)
+    }
 }
 
 fn now() -> u64 {
@@ -29,14 +44,12 @@ impl ResumePositions {
         if !resumable(track) && local.is_none() {
             return 0.;
         }
-        // A fresh local sample wins over the account's eventually consistent read.
-        let seconds = match local {
-            Some(local) if now().saturating_sub(local.updated_at) < 180 => local.seconds,
-            _ => track
-                .details
-                .resume_seconds
-                .or_else(|| local.map(|local| local.seconds))
-                .unwrap_or(0.),
+        let seconds = match (local, track.details.resume_seconds) {
+            (Some(local), Some(account)) if !local.is_newer_than(account, track.duration) => {
+                account
+            }
+            (Some(local), _) => local.seconds,
+            (None, account) => account.unwrap_or(0.),
         };
         normalize(seconds, track.duration.map(|duration| duration as f64))
     }
@@ -74,6 +87,7 @@ impl ResumePositions {
             SavedPosition {
                 seconds: next,
                 updated_at: now,
+                replaces: track.details.resume_seconds,
             },
         );
         true
@@ -283,6 +297,31 @@ mod tests {
         track.id = "ordinary-song".into();
         assert_eq!(restored.positions.get("account", &track), 0.);
     }
+
+    #[test]
+    fn a_row_loaded_before_listening_does_not_move_the_episode_back() {
+        let mut row: Track = serde_json::from_value(
+            json!({"id":"abcdefghijk","title":"Episode","artist":"Show","duration":9000,"details":{"episode":{}}}),
+        )
+        .unwrap();
+        // The playback's start gives the exact second, the show's row a whole percentage.
+        let mut playing = row.clone();
+        playing.details.resume_seconds = Some(3352.);
+        row.details.resume_seconds = Some(3330.);
+        let mut positions = ResumePositions::default();
+        positions.set("account", &playing, 4000., 9000., false);
+        positions
+            .0
+            .get_mut("account:abcdefghijk")
+            .unwrap()
+            .updated_at -= 600;
+        assert_eq!(positions.get("account", &row), 4000.);
+
+        // Listening on another device moved the account on.
+        row.details.resume_seconds = Some(5400.);
+        assert_eq!(positions.get("account", &row), 5400.);
+    }
+
     #[test]
     fn resumable_video_progress_is_scoped_to_the_row_and_uses_its_duration() {
         let row = json!({"lengthText":{"simpleText":"2:00:00"},"thumbnailOverlays":[{"thumbnailOverlayResumePlaybackRenderer":{"percentDurationWatched":25}}]});
@@ -329,6 +368,7 @@ mod tests {
             SavedPosition {
                 seconds: 0.,
                 updated_at: 1,
+                replaces: None,
             },
         );
         assert!(positions.set("guest", &track, 120., 600., false));

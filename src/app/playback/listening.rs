@@ -405,6 +405,16 @@ impl Music {
         };
         self.position = position;
         self.library.last_position = synced;
+        let scope = self.listening_scope();
+        if let Some(track) = self.library.queue.current() {
+            self.library.positions.set(
+                &scope,
+                track,
+                position,
+                transport::track_duration(track, self.measured_duration.as_ref()),
+                false,
+            );
+        }
         self.save_positions(false);
         true
     }
