@@ -191,6 +191,7 @@ impl Music {
         self.radio = None;
         self.radio_request = None;
         self.autoplay_seeded = false;
+        self.autoplay_playlist_asked = false;
         self.take_autoplay_advance();
         self.autoplay_tracks.clear();
         self.autoplay_chips.clear();
@@ -206,11 +207,25 @@ impl Music {
         let Some(index) = self.library.queue.index else {
             return;
         };
+        // The web lists what follows an album or playlist as soon as it plays.
+        if !self.autoplay_playlist_asked
+            && self.radio.is_none()
+            && let Some(playlist) = &self.library.queue.playlist
+        {
+            let session = self.account.as_ref().map(|account| account.session.clone());
+            self.radio = Some(WatchContinuation::after_playlist(playlist, session));
+            self.autoplay_playlist_asked = true;
+        }
+        let starts_mix = self
+            .radio
+            .as_ref()
+            .is_some_and(WatchContinuation::starts_mix);
         // Once Next or a track end has exhausted the playable queue, even a
         // long tail of disliked rows needs its first recommendation now.
-        if !self
-            .pending_advance
-            .is_some_and(PendingAdvance::is_autoplay)
+        if !starts_mix
+            && !self
+                .pending_advance
+                .is_some_and(PendingAdvance::is_autoplay)
             && self.library.queue.tracks.len().saturating_sub(index + 1) > 3
         {
             return;
@@ -559,6 +574,9 @@ impl Music {
                         // Recommendations that leave nothing to play end the radio, so a run of
                         // unavailable rows cannot keep autoplay requesting more.
                         self.radio = page.continuation.filter(|_| !page.queue.is_empty());
+                        if !page.chips.is_empty() {
+                            self.autoplay_chips = page.chips;
+                        }
                         append_recommendations(
                             &self.library.queue,
                             &mut self.autoplay_tracks,
@@ -571,6 +589,17 @@ impl Music {
                         {
                             self.extend_autoplay(cx);
                         }
+                        self.resume_autoplay(cx);
+                    }
+                    // The current song's own mix follows instead.
+                    Err(_)
+                        if self
+                            .radio
+                            .as_ref()
+                            .is_some_and(WatchContinuation::starts_mix) =>
+                    {
+                        self.radio = None;
+                        self.extend_autoplay(cx);
                         self.resume_autoplay(cx);
                     }
                     Err(error) => {
@@ -612,7 +641,11 @@ impl Music {
         self.open_player_on_queue = false;
         self.player_open = self.library.queue.current().is_some();
         if let Some(id) = browse_id.as_deref() {
-            self.library.queue.collection = self.page.header.as_ref().and_then(|header| {
+            let header = self.page.header.as_ref();
+            self.library.queue.playlist = header
+                .and_then(|header| header.collection.play.as_ref()?.playlist())
+                .map(str::to_owned);
+            self.library.queue.collection = header.and_then(|header| {
                 queue_source::CollectionPlayback::new(
                     id,
                     &header.collection,
@@ -1478,6 +1511,11 @@ pub(in crate::app) fn adopt_watch_queue(
         .ok_or("YouTube Music did not include the requested song in its playback queue")?;
     queue.replace(watch.queue.clone(), index);
     queue.playing_from = watch.source.clone();
+    queue.playlist = watch
+        .source_target
+        .as_ref()
+        .and_then(WatchTarget::playlist)
+        .map(str::to_owned);
     queue.chips = watch.chips.clone();
     Ok(true)
 }

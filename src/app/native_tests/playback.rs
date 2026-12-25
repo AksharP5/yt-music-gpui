@@ -159,6 +159,7 @@ fn check_radio_tail(view: &mut Music, cx: &mut gpui::Context<Music>) {
                             result: Ok(WatchPage {
                                 queue: vec![song.clone()],
                                 continuation: watch(&ids[..1], more, None).continuation,
+                                ..Default::default()
                             }),
                         },
                         cx,
@@ -263,8 +264,8 @@ fn radio_page_without_playable_rows_ends_autoplay() -> Result<()> {
                     id: job.id,
                     session_rejected: false,
                     result: Ok(WatchPage {
-                        queue: Vec::new(),
                         continuation: watch(&ids, Some("page-2"), None).continuation,
+                        ..Default::default()
                     }),
                 },
                 cx,
@@ -3946,5 +3947,82 @@ fn pressing_a_song_looks_it_up_and_only_its_click_plays_it() -> Result<()> {
         ui.hover(point(queue.left() + px(80.), row)).await;
         ui.press(point(queue.left() + px(80.), row)).await;
         assert_eq!(requests(), [("look up", "00000000002".to_owned())]);
+    })
+}
+
+/// Music goes on after a single, and Up next lists what follows an album as it starts.
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic album and autoplay"]
+fn autoplay_follows_an_album_with_its_own_mix() -> Result<()> {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult},
+        queue_source::tests::watch,
+        watch::WatchPage,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.startup_settled = false;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.library.autoplay = true;
+            let (jobs, pending) = async_channel::bounded(1);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            let album = [
+                "aaaaaaaaaaa",
+                "bbbbbbbbbbb",
+                "ccccccccccc",
+                "ddddddddddd",
+                "eeeeeeeeeee",
+            ];
+            let answer = |view: &mut Music, result, cx: &mut gpui::Context<Music>| {
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(matches!(&job.query, PlaybackQuery::More(more) if more.starts_mix()));
+                let id = job.id;
+                view.playback_result(
+                    PlaybackResult::More {
+                        id,
+                        session_rejected: false,
+                        result,
+                    },
+                    cx,
+                );
+            };
+            let play = |view: &mut Music, songs: &[&str], cx: &mut gpui::Context<Music>| {
+                view.stop_playback(cx);
+                let played = watch(songs, None, None);
+                view.library.queue.replace(played.queue.clone(), 0);
+                view.library.queue.playlist = Some("OLAK5uy_album".into());
+                view.now_playing = Some(played);
+                view.extend_autoplay(cx);
+            };
+
+            play(view, &album, cx);
+            let similar = watch(&["fffffffffff"], Some("page-2"), None);
+            answer(
+                view,
+                Ok(WatchPage {
+                    queue: similar.queue,
+                    continuation: similar.continuation,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert_eq!(view.autoplay_tracks.len(), 1);
+            view.extend_autoplay(cx);
+            assert!(
+                view.playback_jobs.captured().try_recv().is_err(),
+                "the next page waits for the end of the album"
+            );
+
+            play(view, &album[..1], cx);
+            assert!(view.transport().can_go_next);
+            answer(view, Err("no mix".into()), cx);
+            assert!(view.error.is_none());
+            assert!(view.radio.is_none());
+            assert!(view.playback_jobs.captured().try_recv().is_err());
+        });
     })
 }

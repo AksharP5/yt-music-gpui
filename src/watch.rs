@@ -104,6 +104,24 @@ pub struct WatchContinuation {
 }
 
 impl WatchContinuation {
+    /// The songs YouTube Music adds after an album or playlist ends.
+    pub(crate) fn after_playlist(id: &str, session: Option<Arc<Session>>) -> Self {
+        Self {
+            request: json!({
+                "playlistId": format!("RDAMPL{id}"),
+                "params": "wAEB8gECeAE%3D",
+                "enablePersistentPlaylistPanel": true,
+                "isAudioOnly": true,
+            }),
+            session,
+        }
+    }
+
+    /// Whether this asks for a mix's first songs rather than for more of them.
+    pub(crate) fn starts_mix(&self) -> bool {
+        self.request.get("continuation").is_none()
+    }
+
     pub(crate) fn token(&self) -> &str {
         self.request["continuation"].as_str().unwrap_or_default()
     }
@@ -125,8 +143,11 @@ impl WatchContinuation {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct WatchPage {
     pub queue: Vec<Track>,
+    /// A mix's filters, which only its first page lists.
+    pub chips: Vec<QueueChip>,
     pub continuation: Option<WatchContinuation>,
 }
 
@@ -306,16 +327,8 @@ fn parse_watch(
     session: Option<Arc<Session>>,
     mode: WatchMode,
 ) -> Result<Watch> {
-    let tabs = response
-        .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
-        .and_then(Value::as_array)
-        .context("YouTube Music returned no playback details")?;
-    let panel = tabs
-        .iter()
-        .find_map(|tab| {
-            tab.pointer("/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer")
-        })
-        .context("YouTube Music returned no playback queue")?;
+    let tabs = watch_tabs(response)?;
+    let panel = queue_panel(tabs)?;
     let contents = panel["contents"]
         .as_array()
         .context("YouTube Music returned an unreadable playback queue")?;
@@ -401,17 +414,35 @@ fn parse_watch(
         alternatives,
         shuffle: QueueShuffle::parse(panel),
         continuation: watch_continuation(panel, request, session),
-        chips: tabs
-            .iter()
-            .find_map(|tab| {
-                tab.pointer("/tabRenderer/content/musicQueueRenderer/subHeaderChipCloud/chipCloudRenderer/chips")
-            })
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(QueueChip::parse)
-            .collect(),
+        chips: queue_chips(tabs),
     })
+}
+
+fn watch_tabs(response: &Value) -> Result<&Vec<Value>> {
+    response
+        .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
+        .and_then(Value::as_array)
+        .context("YouTube Music returned no playback details")
+}
+
+fn queue_panel(tabs: &[Value]) -> Result<&Value> {
+    tabs.iter()
+        .find_map(|tab| {
+            tab.pointer("/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer")
+        })
+        .context("YouTube Music returned no playback queue")
+}
+
+fn queue_chips(tabs: &[Value]) -> Vec<QueueChip> {
+    tabs.iter()
+        .find_map(|tab| {
+            tab.pointer("/tabRenderer/content/musicQueueRenderer/subHeaderChipCloud/chipCloudRenderer/chips")
+        })
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(QueueChip::parse)
+        .collect()
 }
 
 fn watch_continuation(
@@ -435,9 +466,15 @@ fn watch_continuation(
 }
 
 fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<WatchPage> {
-    let panel = response
-        .pointer("/continuationContents/playlistPanelContinuation")
-        .context("YouTube Music returned no continued radio queue")?;
+    let (panel, chips) = if previous.starts_mix() {
+        let tabs = watch_tabs(response)?;
+        (queue_panel(tabs)?, queue_chips(tabs))
+    } else {
+        let panel = response
+            .pointer("/continuationContents/playlistPanelContinuation")
+            .context("YouTube Music returned no continued radio queue")?;
+        (panel, Vec::new())
+    };
     let contents = panel["contents"]
         .as_array()
         .context("YouTube Music returned an unreadable continued radio queue")?;
@@ -451,6 +488,7 @@ fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<Wa
     };
     Ok(WatchPage {
         queue,
+        chips,
         continuation,
     })
 }
@@ -1332,6 +1370,42 @@ mod tests {
         );
         let mismatch = watch_response(json!([row("lmnopqrstuv", true)]));
         assert!(parse_watch(&mismatch, Some(&seed), json!({}), None, WatchMode::Details).is_err());
+    }
+
+    #[test]
+    fn the_mix_after_a_playlist_arrives_with_its_filters_and_continues() {
+        let mut response = watch_response(json!([
+            row("abcdefghijk", false),
+            row("lmnopqrstuv", false)
+        ]));
+        let queue = &mut response["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]
+            ["watchNextTabbedResultsRenderer"]["tabs"][1]["tabRenderer"]["content"]["musicQueueRenderer"];
+        queue["content"]["playlistPanelRenderer"]["continuations"] =
+            json!([{"nextRadioContinuationData":{"continuation":"more"}}]);
+        queue["subHeaderChipCloud"] = json!({"chipCloudRenderer":{"chips":[{"chipCloudChipRenderer":{
+            "text":{"runs":[{"text":"Popular"}]},
+            "navigationEndpoint":{"queueUpdateCommand":{
+                "queueUpdateSection":"QUEUE_UPDATE_SECTION_QUEUE",
+                "fetchContentsCommand":{"watchEndpoint":{"playlistId":"RDATpPLalbum","params":"ggU4Q2hK%3D"}}
+            }}
+        }}]}});
+
+        let first = WatchContinuation::after_playlist("PLalbum", None);
+        assert_eq!(first.request["playlistId"], "RDAMPLPLalbum");
+        let page = parse_watch_more(&response, &first).unwrap();
+        let songs: Vec<_> = page.queue.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(songs, ["abcdefghijk", "lmnopqrstuv"]);
+        assert_eq!(page.chips[0].label, "Popular");
+
+        let next = page.continuation.unwrap();
+        assert_eq!(next.token(), "more");
+        let response = json!({"continuationContents":{"playlistPanelContinuation":{
+            "contents":[row("vwxyzABCDEF", false)]
+        }}});
+        assert_eq!(
+            parse_watch_more(&response, &next).unwrap().queue[0].id,
+            "vwxyzABCDEF"
+        );
     }
 
     #[test]

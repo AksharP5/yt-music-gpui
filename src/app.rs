@@ -234,6 +234,8 @@ pub struct Music {
     radio_generation: Arc<AtomicU64>,
     radio_request: Option<RadioRequest>,
     autoplay_seeded: bool,
+    /// Whether autoplay already asked for the songs that follow the queue's album or playlist.
+    autoplay_playlist_asked: bool,
     pending_advance: Option<PendingAdvance>,
     queue_source: queue_source::Worker,
     autoplay_tracks: VecDeque<Track>,

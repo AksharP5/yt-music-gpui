@@ -531,6 +531,7 @@ impl Music {
             radio_generation,
             radio_request: None,
             autoplay_seeded: false,
+            autoplay_playlist_asked: false,
             pending_advance: None,
             queue_source,
             autoplay_tracks: VecDeque::new(),
