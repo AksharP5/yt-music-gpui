@@ -237,7 +237,8 @@ pub(crate) struct SavedSource {
     loaded: Arc<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shuffled: bool,
-    /// The page was sorted or filtered, which its saved ID cannot reproduce.
+    /// The page was sorted or filtered, which its saved ID cannot reproduce, or its songs
+    /// have moved since.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reordered: bool,
 }
@@ -255,7 +256,7 @@ impl SavedSource {
     /// when reacquired after a restart, and one new like or episode moves every row of
     /// Liked Music or a show, so they deduplicate instead of checking a strict prefix.
     fn is_unordered(&self) -> bool {
-        self.is_mixed() || self.target.is_newest_first()
+        self.is_mixed() || self.reordered || self.target.is_newest_first()
     }
 
     /// YouTube already mixes these songs, and a generated mix never ends, so shuffling the
@@ -374,6 +375,8 @@ fn load_page(catalog: &Catalog, continuation: &SourceContinuation) -> Result<Que
     }
 }
 
+/// The page that follows the songs already taken from this source. A list that has changed
+/// since gives its first page that differs, or none of its songs when it got shorter.
 fn resume_prefix(
     saved: &SavedSource,
     mut page: QueuePage,
@@ -383,24 +386,25 @@ fn resume_prefix(
     let mut consumed = 0;
     loop {
         let skip = page.tracks.len().min(saved.loaded.len() - consumed);
-        ensure!(
-            page.tracks
-                .iter()
-                .take(skip)
-                .map(|track| &track.id)
-                .eq(&saved.loaded[consumed..consumed + skip]),
-            "The page this queue came from or the account changed since it was saved. Open the page again to continue."
-        );
+        let unmoved = page
+            .tracks
+            .iter()
+            .take(skip)
+            .map(|track| &track.id)
+            .eq(&saved.loaded[consumed..consumed + skip]);
+        if !unmoved {
+            page.reordered = true;
+            return Ok(page);
+        }
         consumed += skip;
         if consumed == saved.loaded.len() {
             page.tracks.drain(..skip);
             return Ok(page);
         }
-        let next = page.continuation.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "The page this queue came from is now shorter. Open it again to continue."
-            )
-        })?;
+        let Some(next) = &page.continuation else {
+            page.tracks.clear();
+            return Ok(page);
+        };
         ensure!(
             seen.insert(next.token().to_owned()),
             "YouTube Music repeated a saved queue page. Open the playlist again to continue."
@@ -412,6 +416,8 @@ fn resume_prefix(
 struct QueuePage {
     tracks: Vec<Track>,
     continuation: Option<SourceContinuation>,
+    /// Songs already taken from this source may come again, in other places.
+    reordered: bool,
 }
 
 impl QueuePage {
@@ -424,6 +430,7 @@ impl QueuePage {
                     page: page.clone(),
                     continuation,
                 }),
+            reordered: false,
         }
     }
 
@@ -431,6 +438,7 @@ impl QueuePage {
         Self {
             tracks,
             continuation: continuation.map(SourceContinuation::Watch),
+            reordered: false,
         }
     }
 }
@@ -625,14 +633,12 @@ impl Worker {
     }
 
     /// Reacquire under the current session only when playback needs more tracks.
-    /// Static collections verify their prefix; mixes append fresh recommendations.
+    /// Static collections continue after their saved songs; mixes append fresh recommendations.
     pub fn restore(&mut self, queue: &mut Queue, session: Option<&Arc<Session>>) {
         if self.source.is_none()
             && queue.incomplete
-            && let Some(saved) = &mut queue.source
+            && let Some(saved) = queue.source.clone()
         {
-            saved.shuffled |= saved.reordered;
-            let saved = saved.clone();
             self.set_source(
                 queue,
                 Some(SourceContinuation::Restore(saved)),
@@ -743,10 +749,10 @@ impl Worker {
                 false,
             ));
         }
-        let unordered = queue.source.as_ref().is_some_and(SavedSource::is_unordered);
         if let Some(saved) = &mut queue.source {
+            saved.reordered |= page.reordered;
             // Until a source starts over, a repeated song is one the playlist lists twice.
-            if saved.target.is_generated() || source.reacquired && unordered {
+            if saved.target.is_generated() || source.reacquired && saved.is_unordered() {
                 let mut seen: HashSet<_> = saved
                     .loaded
                     .iter()
@@ -1341,6 +1347,7 @@ pub(crate) mod tests {
                         .clone()
                         .renew_session(&renewed, &renewed)?;
                     Ok(QueuePage {
+                        reordered: false,
                         tracks: vec![track("b"), track("a")],
                         continuation: Some(continuation(
                             watch_source,
@@ -2308,52 +2315,51 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn changed_collection_or_account_keeps_the_cached_queue_and_blocks_autoplay() {
-        for changed in [true, false] {
-            let saved = SavedSource {
+    fn a_changed_collection_goes_on_with_the_songs_it_has_not_given_yet() {
+        type Pages = &'static [&'static [&'static str]];
+        let cases: [(Pages, &[&str]); 4] = [
+            (&[&["b", "a", "new"], &["c", "d"]], &["new", "d"]),
+            (&[&["a", "b"], &["d", "c", "new"]], &["d", "new"]),
+            (&[&["a", "b"]], &[]),
+            (&[&["b", "c"]], &[]),
+        ];
+        for (pages, rest) in cases {
+            let mut queue = Queue::default();
+            queue.replace(vec![track("a"), track("manual"), track("c")], 2);
+            queue.incomplete = true;
+            queue.source = Some(SavedSource {
                 target: SavedTarget::Browse("VLPLsynthetic".into()),
-                loaded: Arc::new(vec!["a".into(), "a".into(), "b".into()]),
+                loaded: Arc::new(vec!["a".into(), "b".into(), "c".into()]),
                 shuffled: false,
                 reordered: false,
-            };
-            let mut queue = Queue::default();
-            queue.replace(vec![track("a"), track("manual"), track("b")], 2);
-            queue.incomplete = true;
-            queue.source = Some(saved);
-            let current = account("different-account||", None);
-            let expected = current.clone();
-            let (mut worker, events) = Worker::spawn(move |request| {
-                assert!(same_session(request.session.as_ref(), Some(&expected)));
-                let SourceContinuation::Restore(saved) = &request.continuation else {
-                    panic!()
-                };
-                resume_prefix(
-                    saved,
-                    next_page(
-                        if changed {
-                            &["a", "different", "b"]
-                        } else {
-                            &["a"]
-                        },
-                        None,
-                    ),
-                    &mut request.prefix_tokens,
-                    |_| panic!(),
-                )
             });
-            worker.restore(&mut queue, Some(&current));
-            worker.load(Some(&current), false).unwrap();
-            assert!(worker.deliver(&events, &mut queue, Some(&current)).is_err());
-            assert_eq!(ids(&queue), ["a", "manual", "b"]);
+            let mut index = 0;
+            let (mut worker, events) = Worker::spawn(move |request| {
+                request.read(|_| {
+                    index += 1;
+                    let token = index.to_string();
+                    Ok(next_page(
+                        pages[index - 1],
+                        (index < pages.len()).then_some(token.as_str()),
+                    ))
+                })
+            });
+            worker.restore(&mut queue, None);
+            while queue.incomplete {
+                worker.load(None, false).unwrap();
+                worker.deliver(&events, &mut queue, None).unwrap();
+            }
+            assert_eq!(ids(&queue), [&["a", "manual", "c"], rest].concat());
             assert_eq!(queue.index, Some(2));
-            assert!(queue.incomplete);
-            assert!(!queue.advance_with_autoplay(
-                Repeat::All,
-                false,
-                true,
-                &mut VecDeque::from([track("radio")]),
-                |_| false
-            ));
+            if rest.is_empty() {
+                assert!(queue.advance_with_autoplay(
+                    Repeat::Off,
+                    true,
+                    true,
+                    &mut VecDeque::from([track("radio")]),
+                    |_| false
+                ));
+            }
         }
     }
 
@@ -2695,48 +2701,6 @@ pub(crate) mod tests {
                 ids(&queue),
                 ["track000001", "track000002", "newlikesong", "track000003"]
             );
-        }
-    }
-
-    #[test]
-    fn restarted_unshuffled_watch_playlist_still_rejects_prefix_mismatch() {
-        for endpoint in [
-            json!({"playlistId": "PLdeterministic"}),
-            json!({"playlistId": "OLAK5uy_album", "params": "wAEB"}),
-            json!({"playlistId": "PLdeterministic", "params": "wAEB8gECGAI%3D"}),
-        ] {
-            let target = WatchTarget::try_from(endpoint).unwrap();
-            assert!(target.restorable());
-            assert!(!target.is_generated());
-            let mut initial = watch(&["track000001", "track000002"], Some("old-token"), None);
-            initial.source_target = Some(target);
-            let mut queue = Queue::default();
-            queue.replace(initial.queue.clone(), 1);
-            let (mut worker, _) = Worker::spawn(|_| panic!());
-            worker.attach_watch(&mut queue, &initial, None);
-            let saved = serde_json::to_string(&queue).unwrap();
-            drop(worker);
-
-            let mut queue: Queue = serde_json::from_str(&saved).unwrap();
-            let (mut worker, events) = Worker::spawn(|request| {
-                request.read(|next| match next {
-                    SourceContinuation::Restore(_) => Ok(watch_page(
-                        &["track000002", "track000001", "track000003"],
-                        None,
-                        None,
-                    )),
-                    _ => panic!("prefix mismatch must fail on the first page"),
-                })
-            });
-            worker.restore(&mut queue, None);
-            worker.load(None, false).unwrap();
-            let error = worker.deliver(&events, &mut queue, None).unwrap_err();
-            assert!(
-                error.contains("changed since it was saved"),
-                "unexpected error: {error}"
-            );
-            assert_eq!(ids(&queue), ["track000001", "track000002"]);
-            assert!(queue.incomplete);
         }
     }
 }
