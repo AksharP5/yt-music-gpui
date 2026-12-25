@@ -41,17 +41,6 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - run: cargo build --release --locked
-      # Each package container runs this against its own libmpv.
-      - name: Build the libmpv playback test
-        run: |
-          test=$(cargo test --profile bench --locked --no-run --bin yt-music-gpui --message-format=json |
-            jq -r 'select(.profile.test == true and .executable != null) | .executable')
-          install -D -m755 "$test" player-test/yt-music-gpui-tests
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: player-test
-          path: player-test/yt-music-gpui-tests
-          if-no-files-found: error
       - name: Package the app and reviewed runtime pins
         run: |
           mkdir -p dist/stage
@@ -101,36 +90,6 @@ jobs:
           for packager in deb rpm; do tools/nfpm package --config packaging/nfpm.yaml --packager "$packager" --target dist/; done
           (cd dist && for package in *.deb *.rpm; do sha256sum "$package" > "$package.sha256"; done)
 
-      - name: Measure local guest playback
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          test -x dist/helpers/yt-dlp
-          runtime=$(mktemp -d /dev/shm/yt-music-playback.XXXXXX)
-          XDG_RUNTIME_DIR="$runtime" XDG_DATA_HOME="$RUNNER_TEMP/yt-music-playback-data" PATH="$PWD/dist/helpers:$PATH" \
-            player-test/yt-music-gpui-tests --ignored --exact \
-              player::tests::measure_local_guest_playback --nocapture | tee "$runtime/samples.log"
-          python3 - "$runtime/samples.log" <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import statistics
-          import sys
-
-          lines = Path(sys.argv[1]).read_text().splitlines()
-          prefix = "playback_samples "
-          sample, = (json.loads(line.split(prefix, 1)[1]) for line in lines if prefix in line)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              print("### Local guest playback on Linux", file=summary)
-              print("", file=summary)
-              print("| Play request to first advancing position | Samples | Median |", file=summary)
-              print("| --- | ---: | ---: |", file=summary)
-              for label, key in [("First play", "first_position_ms"), ("Warm switch", "warm_switch_ms")]:
-                  values = sample[key]
-                  print(f"| {label} | {len(values)} | {statistics.median(values):.1f} ms |", file=summary)
-              print("", file=summary)
-          PY
-
       - name: Remove package staging files
         run: rm -r dist/stage dist/helpers dist/licenses tools
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -140,39 +99,52 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - name: Compare stripped binary size with the branch base
-        if: github.event_name == 'workflow_dispatch'
+  # The package containers run this against their own libmpv.
+  player-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - name: Build the libmpv playback test
         run: |
-          base=$(git merge-base HEAD origin/main)
-          candidate=$(stat -c %s target/release/yt-music-gpui)
-          baseline=$candidate
-          if [[ "$base" != "$GITHUB_SHA" ]]; then
-            base_tree="$RUNNER_TEMP/yt-music-release-base"
-            git worktree add --detach "$base_tree" "$base"
-            trap 'git worktree remove "$base_tree"' EXIT
-            export CARGO_TARGET_DIR="$PWD/target"
-            (cd "$base_tree" && cargo rustc --release --locked --bin yt-music-gpui -- \
-              --cfg "ytm_benchmark_revision=\"$base\"")
-            baseline=$(stat -c %s target/release/yt-music-gpui)
-          fi
-          {
-            printf '### Linux x86-64 release size\n\n'
-            printf '| Stripped binary | Bytes |\n| --- | ---: |\n'
-            printf '| Base `%s` | %d |\n' "${base:0:12}" "$baseline"
-            printf '| Candidate `%s` | %d |\n' "${GITHUB_SHA:0:12}" "$candidate"
-            printf '| Change | %+d |\n\n' "$((candidate - baseline))"
-            printf '| Candidate package | Bytes |\n| --- | ---: |\n'
-            for package in dist/*.tar.gz dist/*.deb dist/*.rpm; do
-              size=$(stat -c %s "$package")
-              printf '| `%s` | %d |\n' "${package##*/}" "$size"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-          cat "$GITHUB_STEP_SUMMARY"
+          test=$(cargo test --profile bench --locked --no-run --bin yt-music-gpui --message-format=json |
+            jq -r 'select(.profile.test == true and .executable != null) | .executable')
+          install -D -m755 "$test" player-test/yt-music-gpui-tests
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: player-test
+          path: player-test/yt-music-gpui-tests
+          if-no-files-found: error
+
+  macos-libmpv:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/libmpv-macos
+      # A tarball keeps the library's symlinks, which artifacts drop.
+      - run: tar -cf libmpv.tar -C target libmpv
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: macos-libmpv
+          path: libmpv.tar
+          if-no-files-found: error
 
   # Apple Silicon app with an LGPL libmpv, yt-dlp, Python and Deno bundled.
   # The build job's tag checks gate publishing it.
   macos:
     runs-on: macos-15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -183,7 +155,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
-      - uses: ./.github/actions/libmpv-macos
+      # Only the app itself needs libmpv, so its dependencies compile while the job above builds it.
+      - name: Compile the dependencies
+        run: |
+          echo 'fn main() {}' | tee src/main.rs > build.rs
+          cargo build --release --locked --bin yt-music-gpui
+          git checkout -- src/main.rs build.rs
+      - name: Wait for libmpv
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          until gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name macos-libmpv; do sleep 10; done
+          tar -xf libmpv.tar -C target
+          echo "LIBMPV_PREFIX=$PWD/target/libmpv" >> "$GITHUB_ENV"
       - run: cargo build --release --locked
       - name: Build the .app and .dmg
         run: python packaging/macos-dmg.py dist
@@ -272,27 +257,65 @@ jobs:
           } finally {
             $env:PATH = $savedPath
           }
-      - name: Verify offline libmpv playback using the packaged DLL, and that the updater accepts the archive
-        run: |
-          clean=$(cygpath -u "$RUNNER_TEMP/yt-music-gpui-windows-verify")
-          test -f "$clean/libmpv-2.dll"
-          # Remove the setup copy so playback must load libmpv-2.dll from the extracted release archive.
-          rm -rf "$(cygpath -u "$RUNNER_TEMP")/libmpv"
-          test_exe=$(cargo test --release --locked --no-run --bin yt-music-gpui --message-format=json | \
-            python -c 'import json, sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("profile", {}).get("test") and m.get("executable")))')
-          cp "$(cygpath -u "$test_exe")" "$clean/yt-music-gpui-tests.exe"
-          "$clean/yt-music-gpui-tests.exe" --ignored --exact \
-            player::tests::plays_with_the_installed_libmpv \
-            player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness \
-            player::tests::verifies_https_with_the_installed_libmpv
-          YT_MUSIC_RELEASE_ZIP=$(cygpath -w dist/*.zip) "$clean/yt-music-gpui-tests.exe" --ignored --exact \
-            updates::windows::tests::a_packaged_release_can_update_the_app
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-x86_64
           path: dist/*
           if-no-files-found: error
           compression-level: 0
+
+  windows-player-test:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - name: Build the playback and updater tests
+        run: |
+          test=$(cargo test --profile bench --locked --no-run --bin yt-music-gpui --message-format=json |
+            jq -r 'select(.profile.test == true and .executable != null) | .executable')
+          mkdir player-test
+          cp "$(cygpath -u "$test")" player-test/yt-music-gpui-tests.exe
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-player-test
+          path: player-test/yt-music-gpui-tests.exe
+          if-no-files-found: error
+
+  windows-package:
+    needs: [windows, windows-player-test]
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-x86_64
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-player-test
+          path: player-test
+      - name: Play with the packaged libmpv, and check that the updater accepts the archive
+        run: |
+          mkdir clean
+          7z x -oclean dist/*.zip >/dev/null
+          test -f clean/libmpv-2.dll
+          cp player-test/yt-music-gpui-tests.exe clean/
+          clean/yt-music-gpui-tests.exe --ignored --exact \
+            player::tests::plays_with_the_installed_libmpv \
+            player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness \
+            player::tests::verifies_https_with_the_installed_libmpv
+          YT_MUSIC_RELEASE_ZIP=$(cygpath -w "$PWD"/dist/*.zip) clean/yt-music-gpui-tests.exe --ignored --exact \
+            updates::windows::tests::a_packaged_release_can_update_the_app
 
   compatibility:
     needs: build
@@ -328,7 +351,7 @@ jobs:
 
 
   packages:
-    needs: build
+    needs: [build, player-test]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
