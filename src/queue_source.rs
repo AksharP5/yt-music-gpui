@@ -2,7 +2,7 @@ use crate::{
     auth::{self, Session},
     catalog::{
         BrowseLink, Catalog, CollectionDetails, Continuation, Page, PlaybackActions,
-        PlaylistTarget, Track, WatchTarget,
+        PlaylistTarget, Track, WatchTarget, temporary_failure,
     },
     latest_worker::LatestWorker,
     library::Queue,
@@ -461,17 +461,6 @@ impl Event {
     }
 }
 
-fn transient_read_failure(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
-            error.status().map_or_else(
-                || !error.is_builder() && !error.is_decode(),
-                |status| status.is_server_error() || matches!(status.as_u16(), 408 | 429),
-            )
-        })
-    })
-}
-
 const ACCOUNT_CHANGED: &str = "The account changed. Open the playlist again to continue its queue.";
 
 enum State {
@@ -537,8 +526,7 @@ impl Worker {
                 Event {
                     id: request.id,
                     prefix_tokens: request.prefix_tokens,
-                    retryable: !session_rejected
-                        && result.as_ref().is_err_and(transient_read_failure),
+                    retryable: !session_rejected && result.as_ref().is_err_and(temporary_failure),
                     result: result.map_err(|error| format!("{error:#}")),
                     session_rejected,
                     session: request.session,

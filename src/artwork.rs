@@ -1,3 +1,4 @@
+use crate::catalog::temporary_failure;
 use gpui::{Pixels, RenderImage, Size};
 use image::{AnimationDecoder, ImageDecoder};
 use sha1::{Digest, Sha1};
@@ -527,7 +528,9 @@ fn load_sources<'a, 'c>(
     for (url, parsed) in sources {
         match load_source(client, url, &parsed, resolution, disk, None) {
             Ok(image) => return Some(image),
-            Err(error) if replay.is_none() && retryable(&error) => replay = Some((url, parsed)),
+            Err(error) if replay.is_none() && temporary_failure(&error) => {
+                replay = Some((url, parsed))
+            }
             Err(_) => {}
         }
     }
@@ -672,28 +675,6 @@ fn load_source<'c>(
     let image = decode(&bytes, resolution, still)?;
     disk.write(&key, &bytes);
     Ok(image)
-}
-
-fn retryable(error: &anyhow::Error) -> bool {
-    let http = error.downcast_ref::<reqwest::Error>().or_else(|| {
-        // Reading a blocking response wraps its reqwest error in an IO error.
-        error
-            .downcast_ref::<std::io::Error>()?
-            .get_ref()?
-            .downcast_ref()
-    });
-    http.is_some_and(|http| {
-        http.is_connect()
-            || http.is_timeout()
-            || http.is_body()
-            || http.status().is_some_and(|status| status.is_server_error())
-            || error.chain().any(|cause| {
-                use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
-                cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                    matches!(io.kind(), BrokenPipe | ConnectionAborted | ConnectionReset)
-                })
-            })
-    })
 }
 
 fn download(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<Vec<u8>> {
