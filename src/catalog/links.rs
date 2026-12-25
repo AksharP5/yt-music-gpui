@@ -61,7 +61,7 @@ impl PastedLink {
                     Self::Song {
                         video_id: video_id.to_owned(),
                         start: parameter("t")
-                            .and_then(|start| start.trim_end_matches('s').parse::<u32>().ok())
+                            .and_then(|start| start_seconds(&start))
                             .map(f64::from),
                     }
                 },
@@ -74,6 +74,7 @@ impl PastedLink {
             (video_id, None) if host == "youtu.be" => return play(video_id),
             _ if host == "youtu.be" => return None,
             ("watch", None) => return play(&parameter("v")?),
+            ("shorts" | "live", Some(video_id)) => return play(video_id),
             ("playlist", None) => {
                 let list = parameter("list")?;
                 if !valid_browse_id(&list) {
@@ -100,6 +101,22 @@ impl PastedLink {
         }
         Some(Self::Page(page))
     }
+}
+
+/// The start a link asks for: plain seconds, or a time such as `1h2m3s`.
+fn start_seconds(mut time: &str) -> Option<u32> {
+    let mut seconds = 0_u32;
+    for (unit, length) in [('h', 3600), ('m', 60)] {
+        if let Some((count, rest)) = time.split_once(unit) {
+            seconds = seconds.checked_add(count.parse::<u32>().ok()?.checked_mul(length)?)?;
+            time = rest;
+        }
+    }
+    let rest = time.trim_end_matches('s');
+    if rest.is_empty() {
+        return Some(seconds);
+    }
+    seconds.checked_add(rest.parse().ok()?)
 }
 
 impl Catalog {
@@ -196,7 +213,15 @@ mod tests {
                 Some(90.),
             ),
             ("https://youtu.be/kTJczUoc26U?si=x&t=90", Some(90.)),
+            ("https://youtu.be/kTJczUoc26U?t=1m30s", Some(90.)),
+            ("https://youtu.be/kTJczUoc26U?t=1h2m", Some(3720.)),
+            ("https://youtu.be/kTJczUoc26U?t=4000000000h", None),
             ("https://youtu.be/kTJczUoc26U?t=soon", None),
+            (
+                "https://www.youtube.com/shorts/kTJczUoc26U?feature=share",
+                None,
+            ),
+            ("https://www.youtube.com/live/kTJczUoc26U?t=90", Some(90.)),
             ("https://youtu.be/kTJczUoc26U?list=../account", None),
         ] {
             let song = PastedLink::Song {
@@ -229,6 +254,7 @@ mod tests {
             "https://www.youtube.com/charts",
             "https://music.youtube.com/watch?list=PLabc",
             "https://music.youtube.com/watch?v=short",
+            "https://www.youtube.com/shorts/",
             "https://youtu.be/",
             "https://youtu.be/playlist?list=PLabc",
             "https://music.youtube.com/playlist",
