@@ -30,6 +30,14 @@ impl Item {
         pin + explicit
     }
 
+    /// Blank text as wide as the marks before a card's subtitle. Like the web's text indent,
+    /// it keeps only the first line clear of them.
+    fn badge_indent(&self, text_size: f32) -> String {
+        const HAIR_SPACE_EM: f32 = 0.1021;
+        let spaces = self.badge_width() / (HAIR_SPACE_EM * text_size);
+        "\u{200a}".repeat(spaces.round() as usize)
+    }
+
     pub(super) fn pinned(&self) -> bool {
         match self {
             Self::Collection(collection) => collection.details.pinned,
@@ -65,6 +73,7 @@ impl Item {
 #[derive(IntoElement)]
 struct CardSubtitle {
     runs: Vec<CreditRun>,
+    indent: String,
     width: Pixels,
     view: WeakEntity<Music>,
 }
@@ -97,7 +106,7 @@ impl RenderOnce for CardSubtitle {
         let hovered = *hover.read(cx);
         let full: String = self.runs.iter().map(CreditRun::label).collect();
         // The mark goes in first, so the link ranges count it.
-        let mut text = ltr_mark(&full).to_owned();
+        let mut text = format!("{}{}", ltr_mark(&full), self.indent);
         let mut ranges = Vec::new();
         let mut links = Vec::new();
         for run in self.runs {
@@ -105,7 +114,13 @@ impl RenderOnce for CardSubtitle {
             match run {
                 CreditRun::Plain(label) => text.push_str(&label),
                 CreditRun::Link(link) => {
-                    text.push_str(&unbroken_link(&link.title, start == 0, self.width, window));
+                    // The web wraps links like plain text on a line that starts with marks.
+                    if self.indent.is_empty() {
+                        let label = unbroken_link(&link.title, start == 0, self.width, window);
+                        text.push_str(&label);
+                    } else {
+                        text.push_str(&link.title);
+                    }
                     ranges.push(start..text.len());
                     links.push(link);
                 }
@@ -1266,16 +1281,18 @@ impl Music {
         let spoken_name = item.spoken_name();
         let role = item.role();
         let card_size = ShelfSize::new(width, text_size, layout, &self.route);
+        let indent = item.badge_indent(text_size);
         let subtitle = match &item {
             Item::Collection(collection) if !collection.details.subtitle_runs.is_empty() => {
                 CardSubtitle {
                     runs: collection.details.subtitle_runs.clone(),
-                    width: px((width - item.badge_width()).max(1.)),
+                    indent,
+                    width: px(width),
                     view: cx.weak_entity(),
                 }
                 .into_any_element()
             }
-            _ => left_to_right(item.card_subtitle().to_owned()).into_any_element(),
+            _ => left_to_right(format!("{indent}{}", item.card_subtitle())).into_any_element(),
         };
         let track = matches!(item, Item::Track(_));
         let explicit = item.explicit();
@@ -1587,43 +1604,33 @@ impl Music {
                     .line_height(relative(1.2))
                     .text_color(self.theme.muted)
                     .when(artist, |line| line.text_center());
-                if pinned || explicit {
-                    line.flex()
-                        .items_start()
-                        .gap(px(4.))
-                        .when(pinned, |line| {
-                            line.child(
-                                div()
-                                    .h(px(text_size * 1.2))
-                                    .flex()
-                                    .items_center()
-                                    .flex_shrink_0()
-                                    .child(icon("playlist-pin", 14., self.theme.muted)),
-                            )
-                        })
-                        .when(explicit, |line| {
-                            line.child(
-                                div()
-                                    .h(px(text_size * 1.2))
-                                    .flex()
-                                    .items_center()
-                                    .flex_shrink_0()
-                                    .child(icon("explicit", 16., self.theme.muted)),
-                            )
-                        })
-                        .child(
+                let badge = |name, size| {
+                    div()
+                        .h(px(text_size * 1.2))
+                        .flex()
+                        .items_center()
+                        .child(icon(name, size, self.theme.muted))
+                };
+                line.relative()
+                    .when(pinned || explicit, |line| {
+                        line.child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .line_clamp(card_size.subtitle_lines)
-                                .text_ellipsis()
-                                .child(subtitle),
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .flex()
+                                .gap(px(4.))
+                                .when(pinned, |line| line.child(badge("playlist-pin", 14.)))
+                                .when(explicit, |line| line.child(badge("explicit", 16.))),
                         )
-                } else {
-                    line.line_clamp(card_size.subtitle_lines)
-                        .text_ellipsis()
-                        .child(subtitle)
-                }
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .line_clamp(card_size.subtitle_lines)
+                            .text_ellipsis()
+                            .child(subtitle),
+                    )
             })
             .on_mouse_down(
                 MouseButton::Right,
