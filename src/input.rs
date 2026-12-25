@@ -1701,15 +1701,26 @@ fn byte_range(text: &str, utf16: Range<usize>) -> Range<usize> {
     byte_offset(utf16.start)..byte_offset(utf16.end)
 }
 
+/// The words of a text. An emoji or a symbol such as ♫ counts as one, while spaces and
+/// punctuation only separate them.
+fn words(text: &str) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    text.split_word_bound_indices().filter(|(_, word)| {
+        word.contains(|ch: char| {
+            ch.is_alphanumeric()
+                || matches!(ch, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+        })
+    })
+}
+
 fn previous_word(text: &str, offset: usize) -> usize {
-    text.unicode_word_indices()
+    words(text)
         .rev()
         .find_map(|(start, _)| (start < offset).then_some(start))
         .unwrap_or(0)
 }
 
 fn next_word(text: &str, offset: usize) -> usize {
-    text.unicode_word_indices()
+    words(text)
         .find_map(|(start, word)| {
             let end = start + word.len();
             (end > offset).then_some(end)
@@ -2000,6 +2011,13 @@ mod tests {
         assert_eq!(next_word(text, 8), 17);
         assert_eq!(next_word(text, 17), text.len());
         assert_eq!(next_word(text, text.len()), text.len());
+
+        let text = "road trip 🎵👩‍👩‍👧 ♫";
+        let family = "road trip 🎵".len();
+        assert_eq!(previous_word(text, text.len()), text.len() - "♫".len());
+        assert_eq!(previous_word(text, text.len() - "♫".len()), family);
+        assert_eq!(previous_word(text, family), "road trip ".len());
+        assert_eq!(next_word(text, "road trip".len()), family);
     }
 
     #[test]
