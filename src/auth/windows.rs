@@ -61,9 +61,15 @@ pub(super) fn write_session_file(path: &Path, value: &[u8]) -> Result<()> {
         Err(error) => return Err(error).context("Could not check the saved account file"),
     }
     let protected = protect(value).context("Windows could not encrypt the account")?;
+    // tempfile passes both paths directly to Win32 when it replaces the file.
+    // Canonicalizing the directory gives both paths the extended-length prefix.
+    let directory = directory
+        .canonicalize()
+        .context("Could not resolve the music data directory")?;
+    let path = directory.join(path.file_name().context("Missing account file name")?);
     let mut file = tempfile::Builder::new()
         .prefix(UNFINISHED_PREFIX)
-        .tempfile_in(directory)
+        .tempfile_in(&directory)
         .context("Could not create the saved account file")?;
     file.write_all(&protected)?;
     file.as_file().sync_all()?;
