@@ -4,7 +4,7 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 
 ![YouTube Music GPUI Home in guest mode, with the guide and recommendation shelves](docs/screenshot.webp)
 
-- Native views for Home, Explore, charts, artists, albums, playlists, podcasts and search. Paste a playlist, album, artist, podcast or other page link into search to open it.
+- Native views for Home, Explore, charts, artists, albums, playlists, podcasts and search. Paste a song, playlist, album, artist, podcast or other page link into search to open it.
 - Audio and video playback with captions, a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
 - Player page with Up next, synced timed lyrics, credits, comments and related music, and Stats for nerds in the player bar's menu.
 - Sign in with your browser session to use your YouTube Music library, edit playlists, write comments and replies, like and dislike them and keep history in sync, or browse and play in guest mode.
