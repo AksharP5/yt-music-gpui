@@ -779,6 +779,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                 }
             );
             assert_eq!(view.library.installer_required_update, None);
+            assert_eq!(view.library.failed_update.take(), Some(release.version));
         });
         ui.frame().await;
 
@@ -807,6 +808,47 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                     retry: true,
                 }
             );
+            assert_eq!(view.library.failed_update, None);
+        });
+
+        // So does GitHub's limit on requests, which it reports as 403
+        let github = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", github.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = github.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let limited = release.clone();
+        ui.update(|view, _, cx| {
+            view.install_update_with(
+                limited,
+                move || {
+                    reqwest::blocking::get(url)?
+                        .error_for_status()
+                        .context("GitHub returned HTTP 403")?;
+                    Ok(())
+                },
+                cx,
+            );
+        });
+        settle(&mut ui, |view| {
+            !matches!(view.update_status, UpdateStatus::Installing(_))
+        })
+        .await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.update_status,
+                UpdateStatus::ManualRequired {
+                    release: release.clone(),
+                    reason: "GitHub returned HTTP 403".into(),
+                    retry: true,
+                }
+            );
+            assert_eq!(view.library.failed_update, None);
         });
 
         // 1b. A release whose copy never replaced the app is remembered: a later check of it,
