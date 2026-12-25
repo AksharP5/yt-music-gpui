@@ -3982,8 +3982,8 @@ fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
             (px(0.), false),
             "on open"
         );
-        // Tab passes the close button and the five apps.
-        for _ in 0..7 {
+        // Tab passes the close button and the eight apps.
+        for _ in 0..10 {
             ui.key("tab").await;
         }
         assert_eq!(

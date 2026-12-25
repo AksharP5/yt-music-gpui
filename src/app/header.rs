@@ -499,20 +499,7 @@ impl Music {
             .border_0()
             .flex_shrink_0()
             .cursor_pointer()
-            .child(
-                img(|window: &mut Window, cx: &mut App| {
-                    let scale = window.scale_factor();
-                    window.use_asset::<crate::assets::HeaderLogo>(
-                        &size(
-                            DevicePixels((71. * scale).round() as i32),
-                            DevicePixels((24. * scale).round() as i32),
-                        ),
-                        cx,
-                    )
-                })
-                .w(px(71.))
-                .h(px(24.)),
-            )
+            .child(picture("logo", 71., 24.))
             .page_link(Route::Home, cx)
             .on_click(cx.listener(|view, _, _, cx| view.navigate(Route::Home, cx)))
     }

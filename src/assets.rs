@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use gpui::{
     App, Asset, AssetSource, DevicePixels, Font, FontFallbacks, ImageCacheError, RenderImage,
     SharedString, Size, SvgSize, font,
@@ -222,6 +223,29 @@ impl AssetSource for Assets {
             "menu-down" => Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/menu-down.svg"
             ))),
+            "share-whatsapp" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-whatsapp.svg"
+            ))),
+            "share-facebook" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-facebook.svg"
+            ))),
+            "share-x" => Some(Cow::Borrowed(include_bytes!("../assets/icons/share-x.svg"))),
+            "share-messages" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-messages.svg"
+            ))),
+            "share-email" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-email.svg"
+            ))),
+            "share-reddit" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-reddit.svg"
+            ))),
+            "share-pinterest" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-pinterest.svg"
+            ))),
+            "share-linkedin" => Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/share-linkedin.svg"
+            ))),
+            "logo" => Some(Cow::Borrowed(include_bytes!("../assets/icons/logo.svg"))),
             _ => None,
         })
     }
@@ -230,20 +254,24 @@ impl AssetSource for Assets {
     }
 }
 
-/// Rasterize at device resolution to avoid resampling the logo's thin glyphs.
-pub struct HeaderLogo;
+/// An embedded SVG in its own colors, rasterized at device resolution to avoid resampling
+/// thin shapes.
+pub struct Picture;
 
-impl Asset for HeaderLogo {
-    type Source = Size<DevicePixels>;
+impl Asset for Picture {
+    type Source = (&'static str, Size<DevicePixels>);
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
     fn load(
-        size: Self::Source,
+        (name, size): Self::Source,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
         async move {
-            let svg = renderer.parse_svg(include_bytes!("../assets/icons/logo.svg"))?;
+            let bytes = Assets
+                .load(name)?
+                .with_context(|| format!("no picture named {name}"))?;
+            let svg = renderer.parse_svg(&bytes)?;
             renderer
                 .render_parsed(&svg, SvgSize::ExactSize(size))
                 .map_err(Into::into)

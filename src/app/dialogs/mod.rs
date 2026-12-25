@@ -794,6 +794,11 @@ impl Music {
             self.overlay_scroll.scroll_to_item(item);
             cx.notify();
         }
+        // The Share dialog's apps follow its close button.
+        if matches!(self.overlay_kind(), Some(Overlay::Share(_))) && next > 0 {
+            self.reveal_share_target(next - 1);
+            cx.notify();
+        }
         if picker && self.picker_focus.focused(window).is_some() {
             let index = if backward {
                 self.playlist_picker_choices().len().saturating_sub(1)

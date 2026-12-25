@@ -70,7 +70,7 @@ pub(in crate::app) struct ShelfHeight {
     widths: UnwrappedWidths,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ArrowScroll {
     visit: usize,
     started: Instant,
@@ -81,7 +81,7 @@ struct ArrowScroll {
 }
 
 /// The scroll a carousel's arrow started and that is still under way.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::app) struct CarouselMotion(Rc<Cell<Option<ArrowScroll>>>);
 
 impl CarouselMotion {

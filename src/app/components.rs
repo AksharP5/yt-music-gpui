@@ -743,6 +743,18 @@ impl Music {
 pub(crate) fn icon(name: &'static str, edge: f32, color: Hsla) -> Svg {
     svg().path(name).size(px(edge)).text_color(color)
 }
+
+/// An embedded SVG drawn in its own colors.
+pub(crate) fn picture(name: &'static str, width: f32, height: f32) -> Img {
+    img(move |window: &mut Window, cx: &mut App| {
+        let scale = window.scale_factor();
+        let edge = |length: f32| DevicePixels((length * scale).round() as i32);
+        window.use_asset::<crate::assets::Picture>(&(name, size(edge(width), edge(height))), cx)
+    })
+    .w(px(width))
+    .h(px(height))
+}
+
 /// The window bounds of the control a tooltip describes, measured as it paints.
 pub(crate) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
 
