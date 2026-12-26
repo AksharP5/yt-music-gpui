@@ -630,7 +630,7 @@ impl Music {
             self.queue_source.cancel();
             self.library
                 .queue
-                .replace_likes(&self.library.liked, selected);
+                .replace_tracks(self.library.liked.playable(), selected);
             self.library.queue.playing_from = Some(self.page.title.clone());
         } else {
             let request = match (&self.route, browse_id.as_deref()) {
@@ -1228,18 +1228,18 @@ impl Music {
     pub(in crate::app) fn add_to_queue(
         &mut self,
         place: QueuePlace,
-        tracks: Vec<Track>,
+        tracks: impl IntoIterator<Item = impl Into<Arc<Track>>>,
         cx: &mut Context<Self>,
     ) {
         if place == QueuePlace::Next {
             self.cancel_queue_drag();
         }
+        let added = self.library.queue.add(place, tracks);
         if let Some(pending) = &mut self.watch_pending
             && pending.request.replaces_queue()
         {
-            pending.added.push((place, tracks.clone()));
+            pending.added.push((place, added.to_vec()));
         }
-        self.library.queue.add(place, tracks);
         self.queue_changed(cx);
     }
 

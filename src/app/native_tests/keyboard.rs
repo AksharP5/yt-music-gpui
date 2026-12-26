@@ -2546,7 +2546,10 @@ fn guest_liked_music_menu_queues_only_local_songs() -> anyhow::Result<()> {
             ui.update(|view, _, _| {
                 if view.library.liked.iter().len() == 0 {
                     assert_eq!(view.toast.as_ref().unwrap().text, "No songs here yet.");
-                    view.library.liked = songs[2..].to_vec().into();
+                    let mut unavailable = songs[1].clone();
+                    unavailable.details.unavailable = true;
+                    view.library.liked =
+                        vec![songs[2].clone(), unavailable, songs[3].clone()].into();
                 }
                 assert_eq!(
                     view.library.queue.iter().cloned().collect::<Vec<_>>(),
@@ -2628,7 +2631,7 @@ fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow:
         );
 
         let mut library = crate::library::Library::new();
-        library.queue.enqueue(tracks);
+        library.queue.add(crate::library::QueuePlace::End, tracks);
         let path = crate::dirs::data().unwrap().join("library.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, serde_json::to_vec(&library).unwrap()).unwrap();

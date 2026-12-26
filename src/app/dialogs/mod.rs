@@ -1844,43 +1844,36 @@ impl Music {
                     Some(self.menu_queue("menu-radio", "Start mix", query, cx))
                 }
                 CollectionAction::PlayNext | CollectionAction::AddToQueue => {
-                    let next = action == CollectionAction::PlayNext;
-                    let (id, label) = if next {
-                        ("menu-next", "Play next")
+                    let (id, label, place, message) = if action == CollectionAction::PlayNext {
+                        ("menu-next", "Play next", QueuePlace::Next, "will play next")
                     } else {
-                        ("menu-enqueue", "Add to queue")
+                        (
+                            "menu-enqueue",
+                            "Add to queue",
+                            QueuePlace::End,
+                            "added to queue",
+                        )
                     };
                     let collection = collection.clone();
                     Some(self.menu_action(id, label, cx, move |view, _, cx| {
-                        let queue = move |view: &mut Self, tracks, cx: &mut Context<Self>| {
-                            if next {
-                                view.add_to_queue(QueuePlace::Next, tracks, cx);
-                                view.show_toast(format!("{kind} will play next"), cx);
-                            } else {
-                                view.add_to_queue(QueuePlace::End, tracks, cx);
-                                view.show_toast(format!("{kind} added to queue"), cx);
-                            }
-                        };
                         if local_likes {
-                            let tracks: Vec<_> = view
-                                .library
-                                .liked
-                                .iter()
-                                .filter(|track| !track.details.unavailable)
-                                .cloned()
-                                .collect();
+                            let tracks = view.library.liked.playable();
                             if tracks.is_empty() {
                                 view.show_toast("No songs here yet.", cx);
-                            } else {
-                                queue(view, tracks, cx);
+                                return;
                             }
+                            view.add_to_queue(place, tracks.iter().cloned(), cx);
+                            view.show_toast(format!("{kind} {message}"), cx);
                             return;
                         }
                         view.with_collection_tracks(
                             &collection,
                             CollectionTrackSource::ReusePage,
                             cx,
-                            move |view, tracks, _, cx| queue(view, tracks, cx),
+                            move |view, tracks, _, cx| {
+                                view.add_to_queue(place, tracks, cx);
+                                view.show_toast(format!("{kind} {message}"), cx);
+                            },
                         )
                     }))
                 }

@@ -68,6 +68,19 @@ impl LikedSongs {
             .contains(id)
     }
 
+    pub(crate) fn playable(&self) -> Arc<Vec<Arc<Track>>> {
+        if self.iter().all(|track| !track.details.unavailable) {
+            return self.tracks.clone();
+        }
+        Arc::new(
+            self.tracks
+                .iter()
+                .filter(|track| !track.details.unavailable)
+                .cloned()
+                .collect(),
+        )
+    }
+
     /// Returns the stored song on a like, or None on an unlike.
     pub fn toggle(&mut self, track: &Track) -> Option<&Track> {
         let liked = self.contains(&track.id);
@@ -335,23 +348,7 @@ impl Queue {
         );
     }
 
-    pub(crate) fn replace_likes(&mut self, likes: &LikedSongs, selected: usize) {
-        let playable = if likes.iter().any(|track| track.details.unavailable) {
-            Arc::new(
-                likes
-                    .tracks
-                    .iter()
-                    .filter(|track| !track.details.unavailable)
-                    .cloned()
-                    .collect(),
-            )
-        } else {
-            likes.tracks.clone()
-        };
-        self.replace_tracks(playable, selected);
-    }
-
-    fn replace_tracks(&mut self, tracks: Arc<Vec<Arc<Track>>>, selected: usize) {
+    pub(crate) fn replace_tracks(&mut self, tracks: Arc<Vec<Arc<Track>>>, selected: usize) {
         self.tracks = tracks;
         self.index = (selected < self.tracks.len()).then_some(selected);
         self.arrangement += 1;
@@ -517,26 +514,32 @@ impl Queue {
         self.placed = (self.placed - usize::from(from < self.placed)).max(to) + 1;
         true
     }
-    /// Insert songs after the current one, as Play next does.
-    pub fn add(&mut self, place: QueuePlace, tracks: Vec<Track>) {
+
+    /// Return the inserted songs so a pending replacement queue can keep the same additions.
+    pub fn add(
+        &mut self,
+        place: QueuePlace,
+        tracks: impl IntoIterator<Item = impl Into<Arc<Track>>>,
+    ) -> &[Arc<Track>] {
+        let tracks = tracks.into_iter().map(Into::into);
+        let before = self.tracks.len();
         match place {
-            QueuePlace::Next => self.play_next(tracks),
-            QueuePlace::End => self.enqueue(tracks),
+            QueuePlace::Next => {
+                let at = self.index.map_or(0, |i| i + 1);
+                self.tracks_mut().splice(at..at, tracks);
+                let count = self.tracks.len() - before;
+                self.arrangement += 1;
+                self.placed = self.placed.max(at) + count;
+                &self.tracks[at..at + count]
+            }
+            QueuePlace::End => {
+                self.tracks_mut().extend(tracks);
+                self.placed = self.tracks.len();
+                &self.tracks[before..]
+            }
         }
     }
 
-    pub fn play_next(&mut self, tracks: Vec<Track>) {
-        let at = self.index.map_or(0, |i| i + 1);
-        let count = tracks.len();
-        self.tracks_mut()
-            .splice(at..at, tracks.into_iter().map(Arc::new));
-        self.arrangement += 1;
-        self.placed = self.placed.max(at) + count;
-    }
-    pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) {
-        self.tracks_mut().extend(tracks.into_iter().map(Arc::new));
-        self.placed = self.tracks.len();
-    }
     /// Reshuffles every upcoming song, including the ones the user placed.
     pub fn shuffle_upcoming(&mut self) {
         self.shuffled = true;
@@ -1081,7 +1084,7 @@ mod tests {
         assert!(saved.queue.incomplete);
         assert_eq!(serde_json::to_value(saved.queue.source).unwrap(), source);
         let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
-        library.queue.enqueue([track("new-tail")]);
+        library.queue.add(QueuePlace::End, [track("new-tail")]);
         writer.save(&library);
         for n in 0..100 {
             library.volume = n as f64;
@@ -1110,7 +1113,7 @@ mod tests {
         for snapshot in [false, true] {
             let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
             if snapshot {
-                library.queue.enqueue([track("queued")]);
+                library.queue.add(QueuePlace::End, [track("queued")]);
                 writer.save(&library);
             }
             for seconds in 100..200 {
@@ -1319,7 +1322,7 @@ mod tests {
             writer.save_preferences(&library);
             assert_eq!(next_save(), (volume, vec!["first".into(), "second".into()]));
         }
-        library.queue.enqueue([track("third")]);
+        library.queue.add(QueuePlace::End, [track("third")]);
         writer.save(&library);
         assert_eq!(next_save().1, ["first", "second", "third"]);
         library.queue.track_mut(0).title = "Edited without a save".into();
@@ -1994,7 +1997,7 @@ mod tests {
     fn continuation_pages_keep_songs_the_user_placed_in_a_shuffled_queue() {
         for _ in 0..50 {
             let mut queue = shuffled_page_queue();
-            queue.play_next(vec![track("next-a"), track("next-b")]);
+            queue.add(QueuePlace::Next, vec![track("next-a"), track("next-b")]);
             queue.append_source(page());
             assert_eq!(&ids(&queue)[1..3], ["next-a", "next-b"]);
 
@@ -2005,7 +2008,7 @@ mod tests {
             assert_eq!(queue.tracks[..4], placed);
 
             let mut queue = shuffled_page_queue();
-            queue.enqueue(vec![track("queued")]);
+            queue.add(QueuePlace::End, vec![track("queued")]);
             let loaded = queue.tracks.to_vec();
             queue.append_source(page());
             assert_eq!(queue.tracks[..loaded.len()], loaded);
@@ -2021,7 +2024,7 @@ mod tests {
     fn continuation_pages_still_shuffle_into_songs_after_the_placed_ones() {
         let landed_early = (0..50).any(|_| {
             let mut queue = shuffled_page_queue();
-            queue.play_next(vec![track("next")]);
+            queue.add(QueuePlace::Next, vec![track("next")]);
             let before = queue.tracks.len();
             queue.append_source(page());
             assert_eq!(ids(&queue)[1], "next");
