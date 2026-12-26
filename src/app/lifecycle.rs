@@ -498,6 +498,7 @@ impl Music {
         self.player_page.media_hovered = false;
         self.media_clicked = false;
         self.video_fullscreen = VideoFullscreen::Off;
+        self.fullscreen_controls = None;
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
         }

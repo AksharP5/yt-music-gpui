@@ -5,6 +5,9 @@ use super::*;
 use crate::library::RadioShuffle;
 use gpui::SharedString;
 
+/// The seek slider's hit area extends this far above the player bar.
+pub(super) const SEEK_OVERHANG: f32 = 15.;
+
 /// Quantized seek-bar hover target: updates only when the preview label's pixel
 /// anchor or displayed whole second changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -790,7 +793,7 @@ impl Music {
                 )
                 .track_focus(&sliders.seek.handle)
                 .absolute()
-                .top(px(-15.))
+                .top(px(-SEEK_OVERHANG))
                 .left_0()
                 .right_0()
                 .h(px(32.))

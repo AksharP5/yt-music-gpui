@@ -770,19 +770,26 @@ impl Render for Music {
         // Below 616px the open page covers the player bar, so the bar goes once it settles.
         let has_player = self.library.queue.current().is_some()
             && !(mobile && page_open && self.player_slide.is_none());
-        self.player_bar_shown = has_player;
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
-        let player_height = if has_player {
-            player_bar_height(width, fullscreen_overlay)
-        } else {
-            0.
-        };
         let fullscreen = has_player && self.is_player_fullscreen(window);
         let (banner, banner_moving) = self.network.shown(Instant::now());
         if banner == 0. && !banner_moving && matches!(self.network, Network::BackOnline(_)) {
             self.network = Network::Online;
         }
         let banner_height = Network::HEIGHT * banner;
+        let bar_height = player_bar_height(width, fullscreen_overlay);
+        let opacity = self.fullscreen_controls_opacity(
+            fullscreen,
+            height - bar_height - banner_height,
+            window,
+            cx,
+        );
+        self.player_bar_shown = has_player && opacity > 0.;
+        let player_height = if self.player_bar_shown {
+            bar_height
+        } else {
+            0.
+        };
         let reserved_player_height = if fullscreen {
             fullscreen_video_inset(player_height, banner_height, fullscreen_overlay)
         } else {
@@ -910,8 +917,9 @@ impl Render for Music {
         });
         let (slide_under_bar, slide_over_bar) = if mobile { (None, slide) } else { (slide, None) };
         // The web darkens the bottom quarter of what fills the screen, behind the player bar.
-        let bar_shade = fullscreen_overlay.then(|| {
+        let bar_shade = (fullscreen_overlay && self.player_bar_shown).then(|| {
             div()
+                .opacity(opacity)
                 .absolute()
                 .left_0()
                 .right_0()
@@ -924,8 +932,9 @@ impl Render for Music {
                 ))
         });
         // Like the web, the network banner lifts the player bar as it slides in.
-        let player = has_player.then(|| {
+        let player = self.player_bar_shown.then(|| {
             div()
+                .opacity(opacity)
                 .when(fullscreen, |view| {
                     view.absolute().left_0().right_0().bottom(px(banner_height))
                 })
@@ -1013,10 +1022,12 @@ impl Render for Music {
                 // A press whose release never reached the window ends here.
                 view.drop_press();
             }))
-            .capture_any_mouse_up(cx.listener(|_, _, window, cx| {
+            .capture_any_mouse_up(cx.listener(|view, _, window, cx| {
+                view.reveal_fullscreen_controls(cx);
                 Self::end_press(window, cx);
             }))
             .on_mouse_move(cx.listener(|view, _, _, cx| {
+                view.reveal_fullscreen_controls(cx);
                 view.guide_takes_scroll_keys = false;
                 view.reconnect(cx);
             }))

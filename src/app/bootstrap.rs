@@ -563,6 +563,7 @@ impl Music {
             playlist_find: None,
             selected_songs: Vec::new(),
             video_fullscreen: VideoFullscreen::Off,
+            fullscreen_controls: None,
             video_transparent: false,
             window_title: "YouTube Music".into(),
             window_buttons: 0.,

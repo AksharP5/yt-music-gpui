@@ -2,7 +2,88 @@
 
 use super::*;
 
+pub(super) struct FullscreenControls {
+    hide_at: Instant,
+    wake: Option<Task<()>>,
+}
+
+const HIDE_AFTER: Duration = Duration::from_secs(2);
+
+impl FullscreenControls {
+    fn reveal(&mut self, now: Instant) -> bool {
+        let fading_or_hidden = now >= self.hide_at;
+        self.hide_at = now + HIDE_AFTER;
+        fading_or_hidden
+    }
+
+    fn opacity(&self, now: Instant, in_use: bool) -> f32 {
+        if in_use || now < self.hide_at {
+            return 1.;
+        }
+        let progress = now.duration_since(self.hide_at).as_secs_f32() / 0.3;
+        if progress >= 1. {
+            return 0.;
+        }
+        1. - cubic_bezier(0.2, 0., 0.6, 1., progress)
+    }
+}
+
 impl Music {
+    pub(super) fn reveal_fullscreen_controls(&mut self, cx: &mut Context<Self>) {
+        if let Some(controls) = &mut self.fullscreen_controls
+            && controls.reveal(Instant::now())
+        {
+            cx.notify();
+        }
+    }
+
+    /// Let the picture fill the screen during playback. A move extends the deadline
+    /// without starting a timer or redrawing the window on every pointer event.
+    pub(super) fn fullscreen_controls_opacity(
+        &mut self,
+        fullscreen: bool,
+        bar_top: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> f32 {
+        if !fullscreen
+            || !matches!(self.playback, Playback::Loaded { paused: false, .. })
+            || self.overlay.is_some()
+            || window.is_a11y_active()
+        {
+            self.fullscreen_controls = None;
+            return 1.;
+        }
+        let now = Instant::now();
+        let controls = self
+            .fullscreen_controls
+            .get_or_insert_with(|| FullscreenControls {
+                hide_at: now + HIDE_AFTER,
+                wake: None,
+            });
+        if now < controls.hide_at && controls.wake.is_none() {
+            let timer = cx.background_executor().timer(controls.hide_at - now);
+            controls.wake = Some(cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(controls) = &mut view.fullscreen_controls {
+                        controls.wake = None;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        // The seek target extends 15 px above the bar.
+        let in_use = window.mouse_position().y >= px(bar_top - player_bar::SEEK_OVERHANG)
+            || self.drag.is_some()
+            || (window.last_input_was_keyboard() && !self.focus.is_focused(window));
+        let opacity = controls.opacity(now, in_use);
+        if opacity > 0. && now >= controls.hide_at && !in_use {
+            window.request_animation_frame();
+        }
+        opacity
+    }
+
     /// Whether the player bar lies over what fills the screen: always over a cover, but over a
     /// video only on Wayland, where it plays below the window.
     pub(super) fn fullscreen_video_overlay(&self, window: &Window) -> bool {
@@ -224,7 +305,8 @@ impl Music {
         let view = cx.entity().downgrade();
         let paint_view = view.clone();
         let hole = self.player_page.video_bounds.clone();
-        let hovered = self.player_page.media_hovered && !thumb;
+        let hovered =
+            self.player_page.media_hovered && !thumb && !self.is_player_fullscreen(window);
         let mut viewport = div()
             .id("video-viewport")
             .relative()
@@ -360,4 +442,31 @@ fn media_buttons(video: Bounds<Pixels>) -> Bounds<Pixels> {
         video.top() + px(MEDIA_BUTTON_INSET),
     );
     Bounds::new(origin, extent).dilate(px(8.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FullscreenControls, HIDE_AFTER};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn moving_during_the_fullscreen_fade_restores_a_full_idle_interval() {
+        let start = Instant::now();
+        let mut controls = FullscreenControls {
+            hide_at: start + HIDE_AFTER,
+            wake: None,
+        };
+        let moving = start + Duration::from_millis(2150);
+        let faded = controls.opacity(moving, false);
+        assert!(faded > 0. && faded < 1.);
+        assert!(controls.reveal(moving));
+        assert_eq!(controls.opacity(start + Duration::from_secs(4), false), 1.);
+        let idle = start + Duration::from_secs(5);
+        assert_eq!(controls.opacity(idle, false), 0.);
+        assert_eq!(
+            controls.opacity(idle, true),
+            1.,
+            "Never hide controls in use"
+        );
+    }
 }
