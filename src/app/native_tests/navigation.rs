@@ -883,6 +883,25 @@ fn header_play_pauses_the_playlist_already_playing() -> Result<()> {
             Some("VLPLother"),
             "Another playlist's Play starts that playlist"
         );
+
+        let of_playlist = |id: &str| {
+            Some(std::sync::Arc::new(
+                crate::catalog::WatchTarget::try_from(
+                    serde_json::json!({"videoId": "aaaaaaaaaaa", "playlistId": id}),
+                )
+                .unwrap(),
+            ))
+        };
+        let queue = std::sync::Arc::make_mut(&mut view.library.queue.tracks);
+        queue[0].details.watch = of_playlist("PLother");
+        queue[1].details.watch = of_playlist("RDAMPLPLother");
+        assert!(view.queue_plays("VLPLother", Some("PLother")));
+        assert!(!view.queue_plays("VLPLplaying", Some("PLplaying")));
+        view.library.queue.index = Some(1);
+        assert!(
+            !view.queue_plays("VLPLother", Some("PLother")),
+            "Autoplay's songs after the playlist aren't the playlist"
+        );
     })
 }
 

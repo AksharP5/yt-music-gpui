@@ -149,6 +149,111 @@ impl Music {
         }
     }
 
+    fn guide_entry(
+        &self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        pinned: bool,
+        route: Route,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let title = title.into();
+        let active = match &route {
+            Route::Browse(link) => {
+                self.route.collection_browse_id(self.account.is_some()) == Some(link.id.as_str())
+            }
+            route => self.route.same_page(route),
+        };
+        div()
+            .id(id)
+            .group("guide-entry")
+            .role(Role::Link)
+            .aria_label(title.clone())
+            .guide_keyboard_control(self.theme)
+            .h(px(56.))
+            .px(px(16.))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .when(active, |d| d.bg(self.theme.selection))
+            .when(!active, |d| {
+                d.hover(|d| d.bg(gpui::white().opacity(0.2)))
+                    .active(|d| d.bg(gpui::white().opacity(0.1)))
+            })
+            .child(entry_lines(title, subtitle, pinned, self.theme))
+            .page_link(route.clone(), cx)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                window.focus(&view.focus, cx);
+                view.navigate(route.clone(), cx);
+            }))
+    }
+
+    /// `None` when the player doesn't hold this playlist, else whether it plays.
+    fn guide_playing(&self, id: &str, playlist: Option<&str>) -> Option<bool> {
+        (self.active_id.is_some() && self.queue_plays(id, playlist))
+            .then(|| self.transport().status == media_controls::PlaybackStatus::Playing)
+    }
+
+    /// A guide playlist's play button, which takes its room at the entry's end while the
+    /// entry is hovered or the playlist plays.
+    fn guide_play_button(
+        &self,
+        id: impl Into<ElementId>,
+        title: &str,
+        play: PlaybackQuery,
+        playing: Option<bool>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let sounding = playing == Some(true);
+        let button = div()
+            .id(id)
+            .group("guide-play")
+            .role(Role::Button)
+            .aria_label(format!(
+                "{} {title}",
+                if sounding { "Pause" } else { "Play" }
+            ))
+            .size(px(24.))
+            .flex_shrink_0()
+            .rounded_full()
+            .when(!sounding, |button| button.bg(gpui::white()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer();
+        let button = if playing.is_some() {
+            let ink = if sounding {
+                self.theme.text
+            } else {
+                self.theme.bg
+            };
+            self.toggle_play_target(
+                button.children(self.active_glyphs("guide-play", 16., ink)),
+                cx,
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        } else {
+            button
+                .child(icon("play", 16., self.theme.bg))
+                .queue_press(play.clone(), cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&view.focus, cx);
+                    view.start_queue(play.clone(), cx);
+                }))
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .justify_end()
+            .w(px(if sounding { 34. } else { 0. }))
+            .when(!sounding, |slot| slot.invisible())
+            .group_hover("guide-entry", |slot| slot.w(px(34.)).visible())
+            .child(button)
+    }
+
     pub(in crate::app) fn sidebar(
         &self,
         compact: bool,
@@ -329,73 +434,47 @@ impl Music {
                     })),
             )
         };
-        for (id, title, subtitle, route) in [
-            ("liked-nav", "Liked Music", "Auto playlist", Route::Liked),
-            ("recent-nav", "History", "Recently played", Route::Recent),
-        ]
-        .into_iter()
-        .filter(|(id, _, _, _)| self.account.is_none() || *id != "recent-nav")
-        {
-            let active = self.route.same_page(&route);
-            sidebar = sidebar.child(
-                div()
-                    .id(id)
-                    .role(Role::Link)
-                    .aria_label(title)
-                    .guide_keyboard_control(self.theme)
-                    .h(px(56.))
-                    .px(px(16.))
-                    .rounded(px(8.))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(self.theme.selection))
-                    .when(!active, |d| {
-                        d.hover(|d| d.bg(gpui::white().opacity(0.2)))
-                            .active(|d| d.bg(gpui::white().opacity(0.1)))
-                    })
-                    .child(entry_lines(title, subtitle, id == "liked-nav", self.theme))
-                    .page_link(route.clone(), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        window.focus(&view.focus, cx);
-                        view.navigate(route.clone(), cx);
-                    })),
-            );
+        let liked = self.guide_entry(
+            "liked-nav",
+            "Liked Music",
+            "Auto playlist",
+            true,
+            Route::Liked,
+            cx,
+        );
+        let play = (!guest)
+            .then(|| queue_source::CollectionPlayback::from_page(LIKED_MUSIC_ID))
+            .flatten()
+            .map(PlaybackQuery::Collection);
+        sidebar = sidebar.child(match play {
+            Some(play) => liked.child(self.guide_play_button(
+                "liked-play",
+                "Liked Music",
+                play,
+                self.guide_playing(LIKED_MUSIC_ID, Some("LM")),
+                cx,
+            )),
+            None => liked,
+        });
+        if guest {
+            sidebar = sidebar.child(self.guide_entry(
+                "recent-nav",
+                "History",
+                "Recently played",
+                false,
+                Route::Recent,
+                cx,
+            ));
         }
-        if self.account.is_some() && self.sync.has_saved_episodes {
-            let episodes_route = Route::Library(Section::Episodes);
-            let active = self.route.same_page(&episodes_route);
-            sidebar = sidebar.child(
-                div()
-                    .id("saved-episodes-nav")
-                    .role(Role::Link)
-                    .aria_label("Episodes for Later")
-                    .guide_keyboard_control(self.theme)
-                    .h(px(56.))
-                    .px(px(16.))
-                    .rounded(px(8.))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(self.theme.selection))
-                    .when(!active, |d| {
-                        d.hover(|d| d.bg(gpui::white().opacity(0.2)))
-                            .active(|d| d.bg(gpui::white().opacity(0.1)))
-                    })
-                    .child(entry_lines(
-                        "Episodes for Later",
-                        "Auto playlist",
-                        false,
-                        self.theme,
-                    ))
-                    .page_link(episodes_route.clone(), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        window.focus(&view.focus, cx);
-                        view.navigate(episodes_route.clone(), cx);
-                    })),
-            );
+        if !guest && self.sync.has_saved_episodes {
+            sidebar = sidebar.child(self.guide_entry(
+                "saved-episodes-nav",
+                "Episodes for Later",
+                "Auto playlist",
+                false,
+                Route::Library(Section::Episodes),
+                cx,
+            ));
         }
         sidebar = sidebar.child(
             uniform_list(
@@ -412,50 +491,52 @@ impl Music {
                     }
                     view.sidebar_focus
                         .retain(range.clone(), window, |index| index);
+                    let focus: Vec<_> = range
+                        .clone()
+                        .map(|index| view.sidebar_focus.handle(index, cx))
+                        .collect();
+                    let view = &*view;
                     let mut local = guest_collections(&view.library.saved).skip(range.start);
                     range
-                        .filter_map(|index| {
+                        .zip(focus)
+                        .filter_map(|(index, focus)| {
                             let playlist = if view.account.is_some() {
                                 view.sidebar_playlists.get(index)?
                             } else {
                                 local.next()?
                             };
-                            Some((index, playlist))
+                            Some((index, focus, playlist))
                         })
-                        .map(|(index, playlist)| {
+                        .map(|(index, focus, playlist)| {
                             let link = BrowseLink::new(playlist.id.clone(), playlist.title.clone());
-                            let active = view.route.collection_browse_id(view.account.is_some())
-                                == Some(playlist.id.as_str());
-                            div()
-                                .id(("sidebar-playlist", index))
-                                .role(Role::Link)
-                                .aria_label(playlist.title.clone())
-                                .guide_keyboard_control(view.theme)
-                                .track_focus(&view.sidebar_focus.handle(index, cx))
-                                .w_full()
-                                .h(px(56.))
-                                .px(px(16.))
-                                .rounded(px(8.))
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(active, |d| d.bg(view.theme.selection))
-                                .when(!active, |d| {
-                                    d.hover(|d| d.bg(gpui::white().opacity(0.2)))
-                                        .active(|d| d.bg(gpui::white().opacity(0.1)))
-                                })
-                                .child(entry_lines(
+                            let entry = view
+                                .guide_entry(
+                                    ("sidebar-playlist", index),
                                     playlist.title.clone(),
                                     sidebar_subtitle(&playlist.subtitle).to_owned(),
                                     playlist.details.pinned,
-                                    view.theme,
+                                    Route::Browse(link),
+                                    cx,
+                                )
+                                .track_focus(&focus)
+                                .w_full();
+                            let play = PlaybackQuery::collection(playlist, PlaybackOrder::Original)
+                                .or_else(|| {
+                                    queue_source::CollectionPlayback::from_page(&playlist.id)
+                                        .map(PlaybackQuery::Collection)
+                                });
+                            let Some(play) = play else {
+                                return entry.into_any_element();
+                            };
+                            let playlist_id = playlist.details.playlist_id.as_deref();
+                            entry
+                                .child(view.guide_play_button(
+                                    ("sidebar-play", index),
+                                    &playlist.title,
+                                    play,
+                                    view.guide_playing(&playlist.id, playlist_id),
+                                    cx,
                                 ))
-                                .page_link(Route::Browse(link.clone()), cx)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.navigate(Route::Browse(link.clone()), cx);
-                                }))
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>()
@@ -552,6 +633,8 @@ fn entry_lines(
         subtitle_text.into_any_element()
     };
     div()
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(px(2.))

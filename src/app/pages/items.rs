@@ -530,6 +530,84 @@ impl Music {
             .child(icon("play", glyph, self.theme.text))
     }
 
+    /// Whether the player holds this song or collection, so its play button controls the player.
+    pub(in crate::app) fn item_active(&self, item: &Item) -> bool {
+        match item {
+            Item::Track(track) => {
+                self.active_id.is_some()
+                    && self
+                        .library
+                        .queue
+                        .current()
+                        .is_some_and(|current| track.matches_playback(current))
+            }
+            Item::Collection(collection) => {
+                (self.active_id.is_some() || self.pending_playback_query().is_some())
+                    && self.queue_plays(&collection.id, collection.details.playlist_id.as_deref())
+            }
+            Item::Navigation(_) => false,
+        }
+    }
+
+    /// The glyph on the play button of what the player holds: a speaker while it plays,
+    /// which turns into Pause while `group` is hovered.
+    pub(in crate::app) fn active_glyphs(
+        &self,
+        group: &'static str,
+        edge: f32,
+        color: Hsla,
+    ) -> Vec<Svg> {
+        let glyph = |name| icon(name, edge, color).absolute();
+        if self.transport().status != media_controls::PlaybackStatus::Playing {
+            return vec![glyph("play")];
+        }
+        vec![
+            glyph("volume").group_hover(group, |glyph| glyph.invisible()),
+            glyph("pause")
+                .invisible()
+                .group_hover(group, |glyph| glyph.visible()),
+        ]
+    }
+
+    /// The round play button in the corner of a card's picture.
+    pub(in crate::app) fn card_play_button(
+        &self,
+        id: impl Into<ElementId>,
+        item: &str,
+        active: bool,
+    ) -> Stateful<Div> {
+        let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
+        div()
+            .id(id)
+            .group("card-play")
+            .role(Role::Button)
+            .aria_label(format!("{} {item}", if playing { "Pause" } else { "Play" }))
+            .absolute()
+            .right(px(12.))
+            .bottom(px(12.))
+            .size(px(40.))
+            .rounded_full()
+            .bg(rgba(0x00000099))
+            .hover(|style| {
+                style
+                    .right(px(8.))
+                    .bottom(px(8.))
+                    .size(px(48.))
+                    .bg(gpui::black())
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .map(|button| {
+                if active {
+                    button.children(self.active_glyphs("card-play", 24., self.theme.text))
+                } else {
+                    button.child(icon("play", 24., self.theme.text))
+                }
+            })
+    }
+
     /// A chart row's thumbnail followed by its movement arrow and position.
     fn ranked(&self, art: AnyElement, rank: Option<&ChartRank>, text_size: f32) -> AnyElement {
         let Some(rank) = rank else {
@@ -913,10 +991,10 @@ impl Music {
         &self,
         art: AnyElement,
         scrim: bool,
+        glyph: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let playing = self.transport().status == media_controls::PlaybackStatus::Playing;
-        let glyph = |name| icon(name, 24., self.theme.text).absolute();
         let overlay = div()
             .absolute()
             .inset_0()
@@ -926,18 +1004,8 @@ impl Music {
             .when(scrim, |d| {
                 d.rounded(px(THUMBNAIL_SCRIM_RADIUS))
                     .bg(rgba(THUMBNAIL_SCRIM))
-            });
-        let overlay = if playing {
-            overlay
-                .child(glyph("volume").group_hover("current-song", |d| d.invisible()))
-                .child(
-                    glyph("pause")
-                        .invisible()
-                        .group_hover("current-song", |d| d.visible()),
-                )
-        } else {
-            overlay.child(glyph("play"))
-        };
+            })
+            .children(self.active_glyphs("current-song", glyph, self.theme.text));
         div()
             .id("current-song")
             .group("current-song")
@@ -947,12 +1015,37 @@ impl Music {
             .cursor_pointer()
             .child(art)
             .child(overlay)
-            .on_click(cx.listener(|view, _, window, cx| {
-                cx.stop_propagation();
-                window.focus(&view.focus, cx);
-                view.toggle_play(cx);
-            }))
+            .map(|button| self.toggle_play_target(button, cx))
             .into_any_element()
+    }
+
+    /// The play button of what the player holds, as large as its glyph.
+    pub(in crate::app) fn active_button(&self, group: &'static str, edge: f32) -> Stateful<Div> {
+        let playing = self.transport().status == media_controls::PlaybackStatus::Playing;
+        div()
+            .id(group)
+            .group(group)
+            .role(Role::Button)
+            .aria_label(if playing { "Pause" } else { "Play" })
+            .size(px(edge))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .children(self.active_glyphs(group, edge, self.theme.text))
+    }
+
+    /// Makes `button` pause and resume the player.
+    pub(in crate::app) fn toggle_play_target(
+        &self,
+        button: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button.on_click(cx.listener(|view, _, window, cx| {
+            cx.stop_propagation();
+            window.focus(&view.focus, cx);
+            view.toggle_play(cx);
+        }))
     }
 
     pub(super) fn item_row_menu(
@@ -1329,14 +1422,7 @@ impl Music {
             };
             let has_play = !unavailable && (ranked_collection.is_none() || play.is_some());
             let song = item.track().is_some() && !unavailable;
-            let active = song
-                && self.active_id.is_some()
-                && item.track().is_some_and(|track| {
-                    self.library
-                        .queue
-                        .current()
-                        .is_some_and(|current| track.matches_playback(current))
-                });
+            let active = (song || play.is_some()) && self.item_active(&item);
             let art = if unavailable {
                 unavailable_art(art_edge)
             } else {
@@ -1350,7 +1436,7 @@ impl Music {
                 )
             };
             let art = if active {
-                self.current_song_button(art, true, cx)
+                self.current_song_button(art, true, 24., cx)
             } else if song {
                 self.song_play_target("song-art", id, art, cx)
                     .role(Role::Button)
@@ -1455,6 +1541,7 @@ impl Music {
             }
             _ => None,
         };
+        let active = (track || play.is_some()) && self.item_active(&item);
         let link_route = Route::of_item(&item);
         let collection = match item {
             Item::Collection(collection) => Some(Arc::new(collection)),
@@ -1519,9 +1606,14 @@ impl Music {
                 art.child(icon("music", 32., self.theme.muted))
             })
             .picture(image, radius, self.theme.raised);
+        let scrim = linear_gradient(
+            180.,
+            linear_color_stop(rgba(0x00000080), 0.),
+            linear_color_stop(rgba(0x00000000), 0.5),
+        );
         // One hover layer holds the web's top scrim and play button.
         let mut hover = div()
-            .when(!keyboard_focus, |layer| {
+            .when(!keyboard_focus && !active, |layer| {
                 if controls.is_some() {
                     layer.opacity(0.)
                 } else {
@@ -1533,38 +1625,16 @@ impl Music {
                 if artist {
                     return style;
                 }
-                style.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgba(0x00000080), 0.),
-                    linear_color_stop(rgba(0x00000000), 0.5),
-                ))
+                style.bg(scrim)
             })
+            .when(active, |layer| layer.bg(scrim))
             .absolute()
             .inset_0()
             .rounded(px(radius));
         if let (Some(query), Some((play_focus, _))) = (play, &controls) {
-            let play_button = div()
-                .id(("card-play", id))
+            let button = self
+                .card_play_button(("card-play", id), &title, active)
                 .track_focus(play_focus)
-                .role(Role::Button)
-                .aria_label(format!("Play {title}"))
-                .absolute()
-                .right(px(12.))
-                .bottom(px(12.))
-                .size(px(40.))
-                .rounded_full()
-                .bg(rgba(0x00000099))
-                .hover(|style| {
-                    style
-                        .right(px(8.))
-                        .bottom(px(8.))
-                        .size(px(48.))
-                        .bg(gpui::black())
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
                 .when(play_focused, |button| {
                     button.child(
                         div()
@@ -1581,17 +1651,19 @@ impl Music {
                                     .inset(),
                             ]),
                     )
-                })
-                .child(icon("play", 24., self.theme.text));
-            hover = hover.child(
-                play_button
-                    .queue_press(query.clone(), cx)
-                    .on_click(cx.listener(move |view, _, window, cx| {
+                });
+            hover = hover.child(if active {
+                self.toggle_play_target(button, cx)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            } else {
+                button.queue_press(query.clone(), cx).on_click(cx.listener(
+                    move |view, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);
                         view.start_queue(query.clone(), cx);
-                    })),
-            );
+                    },
+                ))
+            });
         }
         if track {
             art = art.child(
@@ -1599,12 +1671,18 @@ impl Music {
                     .absolute()
                     .inset_0()
                     .rounded(px(radius))
+                    .when(active, |layer| layer.bg(rgba(0x00000080)))
                     .group_hover("music-card", |layer| layer.bg(rgba(0x00000080)))
                     .play_press(self.row_item(id).and_then(Item::track), cx)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("play", 48., self.theme.text)),
+                    .child(if active {
+                        self.toggle_play_target(self.active_button("card-play", 48.), cx)
+                            .into_any_element()
+                    } else {
+                        icon("play", 48., self.theme.text).into_any_element()
+                    }),
             );
         } else if controls.is_some() || !artist {
             art = art.child(hover);
@@ -1862,13 +1940,6 @@ impl Music {
             RowStyle::List
         };
         let track = item.track();
-        let active = self.active_id.is_some()
-            && self.library.queue.current().is_some_and(|current| {
-                track.map_or_else(
-                    || current.id == item.id(),
-                    |row| row.matches_playback(current),
-                )
-            });
         let explicit = item.explicit();
         let wide = item.wide_thumbnail();
         // A greyed-out song uses its own hover group so it never shows a play
@@ -1902,6 +1973,7 @@ impl Music {
             }
             _ => None,
         };
+        let active = (track.is_some() || play.is_some()) && self.item_active(&item);
         let art = if style == RowStyle::Album {
             div()
                 // Below 616px the web narrows the track number column to 32px.
@@ -1951,13 +2023,13 @@ impl Music {
                 )
             }
         };
-        let art = if let Some(play) = play {
+        let art = if active {
+            self.current_song_button(art, style != RowStyle::Album, 24., cx)
+        } else if let Some(play) = play {
             self.collection_play_target(("row-play", index), item.title(), play, art, cx)
                 .into_any_element()
-        } else if !song || (selecting && !active) {
+        } else if !song || selecting {
             art
-        } else if active {
-            self.current_song_button(art, style != RowStyle::Album, cx)
         } else {
             let id = if style == RowStyle::Album {
                 "song-number"

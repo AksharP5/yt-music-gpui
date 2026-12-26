@@ -1873,12 +1873,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
-        let active = self.active_id.is_some()
-            && matches!(item, Item::Track(track) if self
-                .library
-                .queue
-                .current()
-                .is_some_and(|current| track.matches_playback(current)));
+        let active = matches!(item, Item::Track(_)) && self.item_active(item);
         let art = self.row_thumbnail(
             item.thumbnail(),
             48.,
@@ -1895,7 +1890,7 @@ impl Music {
             .page_link(Route::of_item(item), cx)
         };
         let art = if active {
-            self.current_song_button(art, true, cx)
+            self.current_song_button(art, true, 24., cx)
         } else {
             play("related-song-art", art)
                 .role(Role::Button)
@@ -2039,8 +2034,9 @@ impl Music {
             })
             .picture(image, radius, self.theme.raised);
         let mut art = div().relative().size(px(width)).child(frame);
+        let active = playable && self.item_active(item);
         let mut hover = div()
-            .invisible()
+            .when(!active, |layer| layer.invisible())
             .group_hover("related-card", |style| style.visible())
             .absolute()
             .inset_0()
@@ -2060,33 +2056,21 @@ impl Music {
                 None => view.open_related(&play_target, cx),
             });
             let assisted = press.clone();
-            hover = hover.child(
-                div()
-                    .id(("related-card-play", card_id))
-                    .role(Role::Button)
-                    .aria_label(format!("Play {}", item.title()))
+            let button =
+                self.card_play_button(("related-card-play", card_id), item.title(), active);
+            hover = hover.child(if active {
+                self.toggle_play_target(button, cx)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_a11y_action(
+                        AccessibleAction::Click,
+                        assistive_press(cx, |view, _, cx| view.toggle_play(cx)),
+                    )
+            } else {
+                button
                     .on_a11y_action(
                         AccessibleAction::Click,
                         assistive_press(cx, move |view, _, cx| assisted(view, cx)),
                     )
-                    .absolute()
-                    .right(px(12.))
-                    .bottom(px(12.))
-                    .size(px(40.))
-                    .rounded_full()
-                    .bg(rgba(0x00000099))
-                    .hover(|style| {
-                        style
-                            .right(px(8.))
-                            .bottom(px(8.))
-                            .size(px(48.))
-                            .bg(gpui::black())
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon("play", 24., self.theme.text))
                     .map(|button| match queue {
                         Some(query) => button.queue_press(query, cx),
                         None => button.play_press(item.track(), cx),
@@ -2095,8 +2079,8 @@ impl Music {
                         cx.stop_propagation();
                         window.focus(&view.focus, cx);
                         press(view, cx);
-                    })),
-            );
+                    }))
+            });
         }
         if playable || !artist {
             art = art.child(hover);

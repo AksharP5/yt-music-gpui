@@ -1309,11 +1309,28 @@ impl Music {
         cx.notify();
     }
 
-    /// Whether the queue was started from this album or playlist page, in either order.
+    /// Whether the queue was started from this page's album or playlist, in either order.
     fn queue_from_page(&self) -> bool {
-        let Some(id) = self.route.collection_browse_id(self.account.is_some()) else {
-            return false;
-        };
+        self.route
+            .collection_browse_id(self.account.is_some())
+            .is_some_and(|id| {
+                let header = self.page.header.as_ref();
+                let playlist = header.and_then(|header| header.collection.playlist_id.as_deref());
+                self.queue_plays(id, playlist)
+            })
+    }
+
+    /// Whether the song in the player, or the queue about to replace it, belongs to the
+    /// album or playlist `id`, whose songs play as `playlist`. Autoplay's songs don't.
+    pub(in crate::app) fn queue_plays(&self, id: &str, playlist: Option<&str>) -> bool {
+        let pending = self
+            .pending_playback_query()
+            .is_some_and(PlaybackQuery::replaces_queue);
+        let current = (self.library.queue.current())
+            .and_then(|track| track.details.watch.as_ref()?.playlist_id());
+        if let (false, Some(playlist), Some(current)) = (pending, playlist, current) {
+            return playlist == current;
+        }
         self.collection_playback()
             .is_some_and(|playing| playing.id() == id)
             || self
