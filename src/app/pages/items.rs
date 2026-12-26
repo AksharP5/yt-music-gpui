@@ -12,10 +12,7 @@ pub(in crate::app) const THUMBNAIL_SCRIM_RADIUS: f32 = 2.;
 
 impl Item {
     pub(in crate::app) fn track(&self) -> Option<&Track> {
-        match self {
-            Self::Track(track) => Some(track),
-            _ => None,
-        }
+        Row::from(self).track()
     }
 
     pub(in crate::app) fn explicit(&self) -> bool {
@@ -930,7 +927,7 @@ impl Music {
         content: impl IntoElement,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let track = self.row_item(index).and_then(Item::track);
+        let track = self.row_item(index).and_then(Row::track);
         self.play_target(id, content, track, cx, move |view, cx| {
             view.play_item(index, cx)
         })
@@ -1719,7 +1716,7 @@ impl Music {
                     .rounded(px(radius))
                     .when(active, |layer| layer.bg(rgba(0x00000080)))
                     .group_hover("music-card", |layer| layer.bg(rgba(0x00000080)))
-                    .play_press(self.row_item(id).and_then(Item::track), cx)
+                    .play_press(self.row_item(id).and_then(Row::track), cx)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1768,7 +1765,7 @@ impl Music {
                 }))
         };
         let heading = press(card_title(&title, text_size, artist).id(("card-title", id)))
-            .play_press(self.row_item(id).and_then(Item::track), cx)
+            .play_press(self.row_item(id).and_then(Row::track), cx)
             .hover(|title| title.underline())
             .when(controls.is_some(), |heading| {
                 heading
@@ -1955,7 +1952,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let item = self.row_at(index).clone();
+        let item = self.row_at(index).into_item();
         if let Item::Navigation(link) = item {
             return self
                 .navigation(link, ("browse-link", index), cx)
@@ -2008,7 +2005,7 @@ impl Music {
         };
         // Guest likes move when a song is inserted or removed above them. The list
         // moves its handle with the song, including a focused row outside the viewport.
-        let guest_likes = self.route == Route::Liked && self.account.is_none();
+        let guest_likes = self.guest_likes();
         let key = if guest_likes {
             ElementId::from(&self.detail_list.handle(index, cx))
         } else {

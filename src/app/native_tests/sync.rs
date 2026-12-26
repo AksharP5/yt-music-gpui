@@ -294,7 +294,7 @@ impl PlaylistModel {
     fn check_rows(&self, view: &Music, step: impl std::fmt::Debug) {
         assert_eq!(view.rows.len(), self.rows.len(), "{step:?}: row count");
         for (index, (&row, item)) in self.rows.iter().zip(view.row_items()).enumerate() {
-            let crate::catalog::Item::Track(track) = item else {
+            let crate::catalog::Row::Track(track) = item else {
                 panic!("{step:?}: expected a track at row {index}");
             };
             let occurrence = format!("occurrence-{row}");
@@ -1350,7 +1350,12 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
                     let reload = if reflects_move { fresh.clone() } else { server };
                     deliver(view, page_read, Ok(reload), cx);
                     assert_eq!(
-                        row_ids(&view.row_items().cloned().collect::<Vec<_>>()),
+                        row_ids(
+                            &view
+                                .row_items()
+                                .map(|row| row.into_item())
+                                .collect::<Vec<_>>()
+                        ),
                         row_ids(&fresh.shelves[0].items),
                         "Reload lost the confirmed order or a server row in {id}"
                     );
@@ -2214,7 +2219,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 view.key_down(&event,window,cx);
                 let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).collect::<Vec<_>>().into_iter().find(|job| job.query.target()==CatalogTarget::Page).unwrap();
                 let mut fresh = response(&[("Songs",(50..500).rev().collect())],None,true);
-                fresh.shelves[0].items.insert(0,view.row_at(0).clone());
+                fresh.shelves[0].items.insert(0,view.row_at(0).into_item());
                 view.catalog_result(CatalogResult::fixture(job, Ok(fresh)), cx);
                 assert_eq!(view.rows.len(),451);
                 assert_eq!(view.row_at(50).id(),format!("{:011}",450));

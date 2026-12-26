@@ -811,37 +811,81 @@ pub struct BrowseChoice {
     pub target: BrowseLink,
 }
 
-#[derive(Clone, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Song lists dominate; keep tracks inline to avoid an allocation per row."
-)]
-pub enum Item {
-    Track(Track),
-    Collection(Collection),
-    Navigation(BrowseLink),
+#[derive(Clone, Copy, Debug)]
+pub enum PageItem<T, C, L> {
+    Track(T),
+    Collection(C),
+    Navigation(L),
 }
 
-impl Item {
-    pub fn playable_track(&self) -> Option<&Track> {
-        match self {
-            Self::Track(track) if !track.details.unavailable => Some(track),
-            _ => None,
+pub type Item = PageItem<Track, Collection, BrowseLink>;
+/// A visible row can borrow a song directly from the guest library.
+pub(crate) type Row<'a> = PageItem<&'a Track, &'a Collection, &'a BrowseLink>;
+
+impl<'a> From<&'a Item> for Row<'a> {
+    fn from(item: &'a Item) -> Self {
+        match item {
+            Item::Track(track) => Self::Track(track),
+            Item::Collection(collection) => Self::Collection(collection),
+            Item::Navigation(link) => Self::Navigation(link),
         }
     }
-    pub fn id(&self) -> &str {
+}
+
+impl<'a> Row<'a> {
+    /// Queue position for a row, excluding navigation tiles and unavailable songs.
+    pub(crate) fn track_index(mut rows: impl Iterator<Item = Self>, index: usize) -> Option<usize> {
+        let preceding = rows
+            .by_ref()
+            .take(index)
+            .filter_map(Self::playable_track)
+            .count();
+        rows.next()?.playable_track().map(|_| preceding)
+    }
+
+    pub fn playable_track(self) -> Option<&'a Track> {
+        self.track().filter(|track| !track.details.unavailable)
+    }
+    pub fn id(self) -> &'a str {
         match self {
             Self::Track(t) => &t.id,
             Self::Collection(c) => &c.id,
             Self::Navigation(link) => &link.id,
         }
     }
-    pub fn title(&self) -> &str {
+    pub fn title(self) -> &'a str {
         match self {
             Self::Track(t) => &t.title,
             Self::Collection(c) => &c.title,
             Self::Navigation(link) => &link.title,
         }
+    }
+
+    pub(crate) fn into_item(self) -> Item {
+        match self {
+            Self::Track(t) => Item::Track(t.clone()),
+            Self::Collection(c) => Item::Collection(c.clone()),
+            Self::Navigation(l) => Item::Navigation(l.clone()),
+        }
+    }
+
+    pub(crate) fn track(self) -> Option<&'a Track> {
+        match self {
+            Self::Track(track) => Some(track),
+            _ => None,
+        }
+    }
+}
+
+impl Item {
+    pub fn playable_track(&self) -> Option<&Track> {
+        Row::from(self).playable_track()
+    }
+    pub fn id(&self) -> &str {
+        Row::from(self).id()
+    }
+    pub fn title(&self) -> &str {
+        Row::from(self).title()
     }
     pub fn dismissals(&self) -> &[Dismissal] {
         match self {
@@ -1321,15 +1365,12 @@ impl Page {
         }
     }
 
-    /// The position in `tracks()` of the playable song at this item.
+    #[cfg(test)]
     pub fn track_index(&self, item_index: usize) -> Option<usize> {
-        let mut items = self.shelves.iter().flat_map(|shelf| &shelf.items);
-        let preceding = items
-            .by_ref()
-            .take(item_index)
-            .filter(|item| item.playable_track().is_some())
-            .count();
-        items.next()?.playable_track().map(|_| preceding)
+        Row::track_index(
+            self.shelves.iter().flat_map(|s| &s.items).map(Row::from),
+            item_index,
+        )
     }
 
     /// The songs a queue built from this page plays, without greyed-out ones.

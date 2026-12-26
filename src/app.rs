@@ -7,7 +7,7 @@ use crate::{
     auth::{self, Operation, Session, SharedSession},
     catalog::{
         BrowseLink, Catalog, Collection, ContentSettings, Continuation, HeaderArtist, Item,
-        LOCATIONS, Location, Page, PastedLink, PlaylistTarget, Rating, Shelf, ShelfLayout,
+        LOCATIONS, Location, Page, PastedLink, PlaylistTarget, Rating, Row, Shelf, ShelfLayout,
         ShelfMore, Track, WatchTarget,
     },
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},

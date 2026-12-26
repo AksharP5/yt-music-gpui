@@ -78,7 +78,7 @@ impl Music {
         // Below 480px the web shrinks the art to 56px and runs the actions full width under it.
         let phone = layout.window < 480.;
         let art_size = if phone { 56. } else { 100. };
-        let item = self.row_at(index).clone();
+        let item = self.row_at(index).into_item();
         let artist =
             matches!(&item, Item::Collection(collection) if collection.id.starts_with("UC"));
         // The web's play button covers the picture while the pointer is on it or on the title.
@@ -126,7 +126,7 @@ impl Music {
         let mut related = Vec::new();
         for offset in 1..self.page.shelves[shelf].items.len().min(4) {
             let id = index + offset;
-            let item = self.row_at(id).clone();
+            let item = self.row_at(id).into_item();
             let track = item.track();
             let song = track.is_some_and(|track| !track.details.unavailable);
             let active = song && self.item_active(&item);

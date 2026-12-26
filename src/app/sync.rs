@@ -235,17 +235,17 @@ pub(super) fn needs_refresh(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= FOCUS_REFRESH_AGE)
 }
 
-fn item_key(item: &Item) -> (&str, Option<&str>, u8) {
-    match item {
-        Item::Track(track) => (&track.id, track.details.set_video_id.as_deref(), 0),
-        Item::Collection(collection) => (&collection.id, None, 1),
-        Item::Navigation(link) => (&link.id, None, 2),
+fn item_key<'a>(item: impl Into<Row<'a>>) -> (&'a str, Option<&'a str>, u8) {
+    match item.into() {
+        Row::Track(track) => (&track.id, track.details.set_video_id.as_deref(), 0),
+        Row::Collection(collection) => (&collection.id, None, 1),
+        Row::Navigation(link) => (&link.id, None, 2),
     }
 }
 
 type ItemKey = (String, Option<String>, u8);
 
-fn owned_item_key(item: &Item) -> ItemKey {
+fn owned_item_key(item: Row<'_>) -> ItemKey {
     let (id, occurrence, kind) = item_key(item);
     (id.to_owned(), occurrence.map(str::to_owned), kind)
 }

@@ -626,7 +626,7 @@ impl Music {
             .route
             .collection_browse_id(self.account.is_some())
             .map(str::to_owned);
-        if self.route == Route::Liked && self.account.is_none() {
+        if self.guest_likes() {
             self.queue_source.cancel();
             self.library
                 .queue
@@ -945,7 +945,7 @@ impl Music {
             self.navigate(route, cx);
             return;
         }
-        let Some(Item::Track(track)) = self.row_item(index).cloned() else {
+        let Some(Row::Track(track)) = self.row_item(index) else {
             return;
         };
         if track.details.unavailable {
@@ -959,12 +959,12 @@ impl Music {
             _ => false,
         };
         if page_queue {
-            if let Some(selected) = self.page.track_index(index) {
+            if let Some(selected) = Row::track_index(self.row_items(), index) {
                 self.replace_page_queue(selected, cx);
             }
             return;
         }
-        self.play_track(track, cx);
+        self.play_track(track.clone(), cx);
     }
 
     /// Play one track as a new queue, keeping its issued playlist when it has one.

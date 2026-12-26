@@ -315,6 +315,13 @@ impl Music {
     }
 
     fn page_displays_artwork(&self, url: &str) -> bool {
+        if self.guest_likes() {
+            return self
+                .library
+                .liked
+                .iter()
+                .any(|track| track.thumbnail.as_deref() == Some(url));
+        }
         page_contains_artwork(&self.page, url)
             || self.suggestions.as_ref().is_some_and(|suggestions| {
                 suggestions
