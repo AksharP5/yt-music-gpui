@@ -17,7 +17,8 @@ prefix=$(mkdir -p "$1" && cd "$1" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
 downloads="$root/target/macos-downloads"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# After an error, FFmpeg's configure below can still be writing here.
+trap 'wait; rm -rf "$work"' EXIT
 
 # Deno, also in the app, already needs macOS 12.
 export MACOSX_DEPLOYMENT_TARGET=12.0
@@ -71,6 +72,20 @@ fetch dav1d 1.5.5 BSD-2-Clause \
     afc5378daba30eafd11d7b4f0ec863270d7b175f38393a2e1e0ff76f3a45c8b9 COPYING
 meson_install dav1d static -Denable_tools=false -Denable_examples=false -Denable_tests=false
 
+fetch ffmpeg 9.0.2 LGPL-2.1-or-later \
+    https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
+    8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e COPYING.LGPLv2.1 LICENSE.md
+# Decoding, demuxing and https only. Nothing is detected implicitly; without
+# --enable-gpl, --enable-version3 or --enable-nonfree FFmpeg stays LGPL 2.1. This needs only
+# dav1d and takes most of a minute on one core, so the font libraries build meanwhile.
+(cd "$work/ffmpeg" && ./configure --prefix="$prefix" --pkg-config-flags=--static \
+    --enable-static --disable-shared --enable-pic --disable-programs --disable-doc \
+    --disable-debug --disable-avdevice --disable-encoders --disable-muxers \
+    --disable-autodetect --enable-pthreads --enable-zlib --enable-securetransport \
+    --enable-videotoolbox --enable-audiotoolbox --enable-libdav1d \
+    --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET") &
+configuring=$!
+
 fetch freetype 2.15.0 FTL \
     https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz \
     93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5 LICENSE.TXT docs/FTL.TXT
@@ -95,17 +110,7 @@ fetch libass 0.17.5 ISC \
     2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc COPYING
 meson_install libass static -Dfontconfig=disabled -Dcoretext=enabled -Dlibunibreak=disabled
 
-fetch ffmpeg 9.0.2 LGPL-2.1-or-later \
-    https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
-    8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e COPYING.LGPLv2.1 LICENSE.md
-# Decoding, demuxing and https only. Nothing is detected implicitly; without
-# --enable-gpl, --enable-version3 or --enable-nonfree FFmpeg stays LGPL 2.1.
-(cd "$work/ffmpeg" && ./configure --prefix="$prefix" --pkg-config-flags=--static \
-    --enable-static --disable-shared --enable-pic --disable-programs --disable-doc \
-    --disable-debug --disable-avdevice --disable-encoders --disable-muxers \
-    --disable-autodetect --enable-pthreads --enable-zlib --enable-securetransport \
-    --enable-videotoolbox --enable-audiotoolbox --enable-libdav1d \
-    --extra-cflags="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
+wait "$configuring"
 grep -qx '#define FFMPEG_LICENSE "LGPL version 2.1 or later"' "$work/ffmpeg/config.h"
 for gpl in CONFIG_GPL CONFIG_VERSION3 CONFIG_NONFREE; do
     grep -qx "#define $gpl 0" "$work/ffmpeg/config.h"
