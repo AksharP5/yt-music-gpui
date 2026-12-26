@@ -930,7 +930,6 @@ impl Music {
             PlayerTab::UpNext => self
                 .library
                 .queue
-                .tracks
                 .iter()
                 .chain(&self.autoplay_tracks)
                 .any(|track| track.thumbnail.as_deref() == Some(url)),

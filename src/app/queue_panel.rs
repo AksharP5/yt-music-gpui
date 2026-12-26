@@ -403,7 +403,7 @@ impl Music {
                                     }
                                     return;
                                 }
-                                let tracks = view.library.queue.tracks.to_vec();
+                                let tracks = view.library.queue.iter().cloned().collect();
                                 view.playlist_picker(tracks, window, cx);
                             })),
                     ),
@@ -589,7 +589,7 @@ impl Music {
         if dragged {
             return div().h(px(self.up_next_row_height())).into_any_element();
         }
-        let Some(mut track) = self.library.queue.tracks.get(index).cloned() else {
+        let Some(mut track) = self.library.queue.track(index).cloned() else {
             return div().h(px(self.up_next_row_height())).into_any_element();
         };
         let active = self.library.queue.index == Some(index);
@@ -681,7 +681,7 @@ impl Music {
             .player_page
             .reorder
             .filter(|_| self.player_page.press.is_none())?;
-        let mut track = self.library.queue.tracks.get(reorder.from)?.clone();
+        let mut track = self.library.queue.track(reorder.from)?.clone();
         let active = self.library.queue.index == Some(reorder.from);
         if active && track.duration.is_none() {
             track.duration = self
@@ -740,7 +740,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(track) = self.library.queue.tracks.get(index).cloned() else {
+        let Some(track) = self.library.queue.track(index).cloned() else {
             return;
         };
         self.open_track_menu(track, None, window, cx);
@@ -1263,6 +1263,7 @@ mod tests {
                             thumbnail: None,
                             details: Default::default(),
                         })
+                        .map(std::sync::Arc::new)
                         .collect::<Vec<_>>()
                         .into(),
                     ..Default::default()

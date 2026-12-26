@@ -261,7 +261,7 @@ impl Music {
                             {
                                 pending.replay_library_edit(&mut track);
                                 apply_track_details(
-                                    view.library.queue.tracks_mut(),
+                                    &mut view.library.queue,
                                     &mut view.ratings,
                                     &track,
                                     !view.sync.rating_edits.contains_key(&track.id),

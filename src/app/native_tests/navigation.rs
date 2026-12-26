@@ -892,9 +892,8 @@ fn header_play_pauses_the_playlist_already_playing() -> Result<()> {
                 .unwrap(),
             ))
         };
-        let queue = std::sync::Arc::make_mut(&mut view.library.queue.tracks);
-        queue[0].details.watch = of_playlist("PLother");
-        queue[1].details.watch = of_playlist("RDAMPLPLother");
+        view.library.queue.track_mut(0).details.watch = of_playlist("PLother");
+        view.library.queue.track_mut(1).details.watch = of_playlist("RDAMPLPLother");
         assert!(view.queue_plays("VLPLother", Some("PLother")));
         assert!(!view.queue_plays("VLPLplaying", Some("PLplaying")));
         view.library.queue.index = Some(1);
@@ -3871,11 +3870,10 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
             confirmed.shelves[0].items = view
                 .library
                 .queue
-                .tracks
                 .iter()
+                .cloned()
                 .enumerate()
-                .map(|(index, track)| {
-                    let mut track = track.clone();
+                .map(|(index, mut track)| {
                     track.details.set_video_id = Some(format!("created-occurrence-{index}"));
                     crate::catalog::Item::Track(track)
                 })
@@ -4527,7 +4525,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                 track.title = format!("Queue song {index}");
             }
             view.library.queue.replace(tracks.clone(), 0);
-            view.playlist_picker(view.library.queue.tracks.to_vec(), window, cx);
+            view.playlist_picker(view.library.queue.iter().cloned().collect(), window, cx);
             let _ = playlist_choices_job(view);
             tracks
         });
