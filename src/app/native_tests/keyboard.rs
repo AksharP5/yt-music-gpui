@@ -4007,6 +4007,54 @@ async fn walk_rows(
     panic!("{key_name} never reached item {item}");
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn guest_like_edits_keep_keyboard_focus_on_the_same_song() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let song = ui.update(|view, _, cx| {
+            view.account = None;
+            view.clear_account_state(cx);
+            let mut songs = crate::app::sync::tests::page(60, false).tracks();
+            let song = songs.pop().unwrap();
+            view.library.liked = songs.into();
+            view.navigate(Route::Liked, cx);
+            song
+        });
+        ui.frame().await;
+        for _ in 0..100 {
+            ui.key("tab").await;
+            if ui
+                .update(|view, window, cx| view.detail_list.focused_item(window, cx))
+                .is_some()
+            {
+                break;
+            }
+        }
+        let focused = ui.update(|view, window, cx| {
+            assert_eq!(view.detail_list.focused_item(window, cx), Some(0));
+            window.focused(cx).unwrap()
+        });
+        ui.update(|view, _, cx| view.toggle_like(&song, cx));
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert_eq!(view.detail_list.focused_item(window, cx), Some(1));
+            assert!(focused.is_focused(window));
+            view.detail_list.state.scroll_to_reveal_item(50);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert_eq!(view.detail_list.hidden_focus(window, cx), Some(1));
+            view.toggle_like(&song, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert_eq!(view.detail_list.hidden_focus(window, cx), Some(0));
+            assert!(focused.is_focused(window));
+        });
+    })
+}
+
 /// The Library's grid of cards and a plain list of songs are long pages too: Tab carries
 /// on past the cards and songs on screen, and Shift+Tab back.
 #[test]

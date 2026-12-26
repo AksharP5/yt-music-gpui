@@ -1291,14 +1291,14 @@ impl Music {
     fn rating_buttons(
         &self,
         track: &Track,
-        index: usize,
+        id: u64,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, Stateful<Div>) {
         let liked = self.is_liked(track);
         let like_track = track.clone();
         let assisted_like = track.clone();
         let like = tinted_button(
-            ("like", index),
+            ("like", id),
             if liked { "thumb-up-filled" } else { "thumb-up" },
             if liked {
                 "Remove from liked music"
@@ -1339,7 +1339,7 @@ impl Music {
         });
         let assisted_dislike = press_dislike.clone();
         let dislike = tinted_button(
-            ("dislike", index),
+            ("dislike", id),
             if disliked {
                 "thumb-down-filled"
             } else {
@@ -1386,7 +1386,7 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
-        let (like, dislike) = self.rating_buttons(track, id, cx);
+        let (like, dislike) = self.rating_buttons(track, id as u64, cx);
         div()
             .id(("quick-controls", id))
             .flex_shrink_0()
@@ -2006,9 +2006,22 @@ impl Music {
         } else {
             "music-row"
         };
-        let focus = window.use_keyed_state(("song-focus", index), cx, |_, cx| {
+        // Guest likes move when a song is inserted or removed above them. The list
+        // moves its handle with the song, including a focused row outside the viewport.
+        let guest_likes = self.route == Route::Liked && self.account.is_none();
+        let key = if guest_likes {
+            ElementId::from(&self.detail_list.handle(index, cx))
+        } else {
+            ("song-focus", index).into()
+        };
+        let focus = window.use_keyed_state(key, cx, |_, cx| {
             cx.focus_handle().tab_index(0).tab_stop(true)
         });
+        let row_id = if guest_likes {
+            focus.entity_id().as_u64()
+        } else {
+            index as u64
+        };
         let focus = focus.read(cx);
         let row_focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         let keyboard_controls = !unavailable && !selecting && row_focused;
@@ -2138,7 +2151,7 @@ impl Music {
         let mut row = self
             .item_row(
                 div()
-                    .id(("song", index))
+                    .id(("song", row_id))
                     .aria_label(item.spoken_name())
                     .track_focus(focus),
                 group,
@@ -2446,13 +2459,13 @@ impl Music {
             TrackControls::MenuOnly => {
                 let menu_track = track.clone();
                 let menu = self
-                    .row_menu_button(("track-menu", index), cx, move |view, window, cx| {
+                    .row_menu_button(("track-menu", row_id), cx, move |view, window, cx| {
                         view.open_track_menu(menu_track.clone(), Some(index), window, cx);
                     })
                     .size(px(36.));
                 let width = if reserve { CONTROLS_WIDTH } else { MENU_WIDTH };
                 let controls = div()
-                    .id(("track-controls", index))
+                    .id(("track-controls", row_id))
                     .h(px(36.))
                     .overflow_hidden()
                     .flex()
@@ -2476,7 +2489,7 @@ impl Music {
             }
             TrackControls::Full => {
                 let like_focus = window
-                    .use_keyed_state(("song-like-focus", index), cx, |_, cx| {
+                    .use_keyed_state(("song-like-focus", row_id), cx, |_, cx| {
                         cx.focus_handle().tab_index(0).tab_stop(true)
                     })
                     .read(cx)
@@ -2484,19 +2497,19 @@ impl Music {
                 let menu_track = track.clone();
                 let menu_like = like_focus.clone();
                 let menu = self
-                    .row_menu_button(("track-menu", index), cx, move |view, window, cx| {
+                    .row_menu_button(("track-menu", row_id), cx, move |view, window, cx| {
                         view.open_track_menu(menu_track.clone(), Some(index), window, cx);
                         if let Some(overlay) = &mut view.overlay {
                             overlay.menu_tab_target = Some(menu_like.clone());
                         }
                     })
                     .size(px(36.));
-                let (like, dislike) = self.rating_buttons(track, index, cx);
+                let (like, dislike) = self.rating_buttons(track, row_id, cx);
                 let like = like.track_focus(&like_focus);
                 if artist_table && !song_table {
                     // The table leaves the controls their own space at the row's end.
                     let controls = div()
-                        .id(("track-controls", index))
+                        .id(("track-controls", row_id))
                         .flex()
                         .items_center()
                         .pr(px(8.))
@@ -2513,7 +2526,7 @@ impl Music {
                     row = row.child(controls.absolute().right_0().top_0().h_full());
                 } else {
                     let controls = div()
-                        .id(("track-controls", index))
+                        .id(("track-controls", row_id))
                         .h(px(36.))
                         .overflow_hidden()
                         .w(px(if keyboard_controls || reserve {
