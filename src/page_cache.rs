@@ -1,5 +1,5 @@
 //! Stale-while-revalidate disk cache for Home, Explore, sidebar playlists, Library, Liked
-//! Music, and the most recently visited browse pages (playlists, albums, artists and charts).
+//! Music, and the most recently visited browse pages (playlists, albums, artists, charts and podcasts).
 //!
 //! Only public display fields are persisted. Session cookies, credentials, visitor IDs,
 //! continuations, and server mutation tokens are never written to disk.
