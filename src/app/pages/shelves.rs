@@ -1064,7 +1064,7 @@ impl Music {
         self.detail_list.viewport_snapshot.item_bounds = item_bounds;
     }
 
-    pub(in crate::app) fn shelf_list_item(&self, shelf_index: usize) -> Option<usize> {
+    fn shelf_list_item(&self, shelf_index: usize) -> Option<usize> {
         if self.route.is_home() || matches!(self.route, Route::Explore) {
             return Some(shelf_index + 1);
         }

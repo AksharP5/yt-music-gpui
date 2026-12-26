@@ -36,10 +36,8 @@ pub(super) fn cards(count: usize) -> Shelf {
 }
 
 fn albums_height(view: &Music) -> gpui::Pixels {
-    let row = view.shelf_list_item(0).expect("Albums shelf");
-    view.detail_list
-        .state
-        .bounds_for_item(row)
+    view.shelf_scroll[&0]
+        .bounds_for_item(0)
         .unwrap()
         .size
         .height
@@ -122,6 +120,21 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             });
 
             ui.update(|view, _, cx| {
+                let scroll = &view.shelf_scroll[&0];
+                scroll.set_offset(point(-scroll.max_offset().x, px(0.)));
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, window, cx| {
+                let scroll = &view.shelf_scroll[&0];
+                assert_eq!(scroll.offset().x, -scroll.max_offset().x);
+                assert_eq!(albums_height(view), height, "The last card must fit");
+                capture(window, &format!("carousel-{count}-end"));
+                scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, _, cx| {
                 let Item::Collection(last) = view.page.shelves[0].items.last_mut().unwrap() else {
                     panic!("Fixture must end with an album")
                 };
@@ -144,10 +157,10 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             });
             ui.frame().await;
             ui.update(|view, window, cx| {
-                assert_ne!(
-                    albums_height(view),
-                    edited_height,
-                    "Responsive card widths must remeasure carousel height"
+                // At 1000px the layout switches to wider, fixed-size cards.
+                assert!(
+                    albums_height(view) > edited_height,
+                    "The carousel must grow with the album covers"
                 );
                 capture(window, &format!("carousel-{count}-narrow"));
                 window.resize(size(px(1280.), px(800.)));
