@@ -1470,7 +1470,7 @@ mod tests {
     };
     use crate::{
         app::Route,
-        catalog::{BrowseLink, Collection, Item, Shelf, ShelfLayout},
+        catalog::{BrowseLink, Collection, CollectionDetails, Item, Shelf, ShelfLayout},
     };
 
     #[test]
@@ -1506,12 +1506,16 @@ mod tests {
                 title: "Album".into(),
                 subtitle: "One very long artist name".into(),
                 thumbnail: None,
-                details: Default::default(),
+                details: CollectionDetails {
+                    explicit: true,
+                    ..Default::default()
+                },
             })],
             ..Default::default()
         };
         let mut widths = UnwrappedWidths::default();
-        for (width, lines) in [(420., 2.), (160., 3.), (420., 2.)] {
+        // The 200px credit fits beside the 20px badge at 240px, but wraps at 210px.
+        for (width, lines) in [(420., 2.), (240., 2.), (210., 3.), (420., 2.)] {
             let height = measure_shelf_height_with(
                 &shelf,
                 ShelfSize::square(width, 16.),
