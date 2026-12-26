@@ -25,12 +25,15 @@ env:
 # for a long time. The LINUX_RUNNER variable names a runner to use instead. Main uses it too, because
 # a build cache only works on the kind of machine that saved it. Forks and releases stay on GitHub.
 jobs:
-  # Skips everything when these exact files already passed, which required checks count as a pass.
-  # Main then runs again only when the merge could change the build caches. A pull request stacked on
-  # another is tested with it, so after the first merges, rebasing the second changes no files. If
-  # GitHub can't be asked, everything runs.
+  # Skips everything when the files it depends on already passed, which required checks count as a
+  # pass. Main then runs again only when the merge could change the build caches. A pull request
+  # stacked on another is tested with it, so after the first merges, rebasing the second changes no
+  # files. Editing the guides changes none either. Other new pull requests don't wait for this job,
+  # as they always change some. If GitHub can't be asked, everything runs.
   tested:
-    if: github.event_name == 'push' || github.event.action == 'synchronize'
+    if: >-
+      ${{ github.event_name == 'push' || github.event.action == 'synchronize' ||
+      github.event_name == 'pull_request' && startsWith(github.event.pull_request.title, 'docs') }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -39,24 +42,27 @@ jobs:
     outputs:
       skip: ${{ steps.compare.outputs.skip }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - id: compare
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: repos/${{ github.repository }}
         run: |
           tested() {
-            tree=$(gh api "$REPO/git/commits/$GITHUB_SHA" --jq .tree.sha) &&
+            files=$(.github/files-hash HEAD) &&
               # Forks can upload any file under any name, so only this repository's runs count.
-              run=$(gh api "$REPO/actions/artifacts?name=tested-$tree" --jq '
+              run=$(gh api "$REPO/actions/artifacts?name=tested-$files" --jq '
                 [.artifacts[] | select(.expired == false and
                   .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty') &&
               [[ -n "$run" ]] || return
             [[ $GITHUB_EVENT_NAME == pull_request ]] && return
-            files=$(gh api "$REPO/commits/$GITHUB_SHA" --paginate --jq '.files[].filename') &&
-              ! grep -E '^(Cargo\.(toml|lock)$|\.github/)' <<< "$files"
+            changed=$(gh api "$REPO/commits/$GITHUB_SHA" --paginate --jq '.files[].filename') &&
+              ! grep -E '^(Cargo\.(toml|lock)$|\.github/)' <<< "$changed"
           }
           if tested; then
-            echo "Run $run tested these exact files."
+            echo "Run $run tested these files."
             echo 'skip=true' >> "$GITHUB_OUTPUT"
           fi
 
@@ -225,12 +231,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Names a build by what went into it: the tracked files, the compiler and the build script.
+          # Names a build by what went into it: the checked files, the compiler and the build script.
           name() {
-            { git ls-tree -r "$1"; rustc -vV; cat bin/check-performance; } | sha256sum |
+            files=$(.github/files-hash "$1") || return
+            { echo "$files"; rustc -vV; cat bin/check-performance; } | sha256sum |
               sed "s/^\(.\{32\}\).*/performance-$MEASURE-\1/"
           }
-          echo "candidate=$(name HEAD)" >> "$GITHUB_OUTPUT"
+          candidate=$(name HEAD)
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
           base=$(name "$BASE")
           # Forks can upload any file under any name, so only this repository's runs count.
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$base" --jq '
@@ -306,15 +314,17 @@ jobs:
       needs.native.result == 'success' }}
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     steps:
-      - id: tree
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: files
         run: |
-          echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)" >> "$GITHUB_OUTPUT"
+          sha=$(.github/files-hash HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$GITHUB_SHA" > tested
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: tested-${{ steps.tree.outputs.sha }}
+          name: tested-${{ steps.files.outputs.sha }}
           path: tested
           overwrite: true
           retention-days: 14
