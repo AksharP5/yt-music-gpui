@@ -854,7 +854,7 @@ impl Music {
     /// Whether the guide stands beside the page, rather than collapsed to its rail.
     fn guide_shown(&self, window: &Window) -> bool {
         !self.sidebar_compact(f32::from(window.viewport_size().width))
-            && !(self.player_open && self.library.video && window.is_fullscreen())
+            && !self.is_player_fullscreen(window)
     }
 
     /// The cached content publishes the visible tab's scroller during prepaint, after layout.

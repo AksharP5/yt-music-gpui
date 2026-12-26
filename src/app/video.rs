@@ -3,24 +3,25 @@
 use super::*;
 
 impl Music {
+    /// Whether the player bar lies over what fills the screen: always over a cover, but over a
+    /// video only on Wayland, where it plays below the window.
     pub(super) fn fullscreen_video_overlay(&self, window: &Window) -> bool {
+        if !self.is_player_fullscreen(window)
+            || self.player_slide.is_some()
+            || f32::from(window.viewport_size().width) < MOBILE_BELOW
+        {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-            self.player_open
-                && self.player_slide.is_none()
-                && self.library.video
-                && f32::from(window.viewport_size().width) >= MOBILE_BELOW
-                && window.is_fullscreen()
-                && HasWindowHandle::window_handle(window)
+            !self.library.video
+                || HasWindowHandle::window_handle(window)
                     .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
         }
         #[cfg(not(target_os = "linux"))]
-        {
-            let _ = window;
-            false
-        }
+        !self.library.video
     }
 
     /// Collects the bounds of the children of the element it is attached to: a dialog or
@@ -57,6 +58,146 @@ impl Music {
         video.set_cutouts(&cutouts, dimmed, window);
     }
 
+    /// Whether the player's video or cover fills the screen. A window the listener made full
+    /// screen in another way keeps the player page around a cover.
+    pub(in crate::app) fn is_player_fullscreen(&self, window: &Window) -> bool {
+        self.player_open
+            && window.is_fullscreen()
+            && (self.library.video || self.video_fullscreen.is_active())
+    }
+
+    /// Lets the player's video or cover pause and resume when clicked and fill the screen when
+    /// double-clicked, and shows its buttons while the pointer is over it.
+    pub(in crate::app) fn media_controls(
+        &self,
+        media: Stateful<Div>,
+        radius: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        // Above the raised mobile sheet the media is the bar's thumbnail, without controls.
+        let thumb = self.media_in_sheet_bar();
+        let media = media
+            .group("player-media")
+            .relative()
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                view.player_page.media_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                window.focus(&view.focus, cx);
+                let clicked = std::mem::take(&mut view.media_clicked);
+                if thumb {
+                    cx.stop_propagation();
+                    view.set_sheet(false, cx);
+                    return;
+                }
+                let count = event.click_count();
+                // The first click may have been on the page that this player covered.
+                if count != 1 && !(count == 2 && clicked) {
+                    return;
+                }
+                view.toggle_play(cx);
+                if count == 2 {
+                    view.toggle_video_fullscreen(window, cx);
+                    return;
+                }
+                view.media_clicked = true;
+                let glyph = if view.playback.is_paused() {
+                    "pause"
+                } else {
+                    "play"
+                };
+                view.player_page.pulse = Some((Instant::now(), glyph));
+            }));
+        if thumb {
+            return media;
+        }
+        let media_button = |id: &'static str, glyph, label| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .size(px(MEDIA_BUTTON))
+                .cursor_pointer()
+                .child(icon(glyph, 24., gpui::white()))
+                .hint(label, self.theme)
+        };
+        // On hover the web darkens the top quarter and shows bare 24 px icons in the corner.
+        // Hidden otherwise, they are not Tab stops: the player bar and `f` do the same.
+        let buttons = (!self.is_player_fullscreen(window)).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .invisible()
+                .group_hover("player-media", |overlay| overlay.visible())
+                .rounded(px(radius))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(gpui::black().opacity(0.6), 0.),
+                    linear_color_stop(gpui::black().opacity(0.), 0.25),
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(MEDIA_BUTTON_INSET))
+                        .right(px(MEDIA_BUTTON_INSET))
+                        .flex()
+                        .gap(px(MEDIA_BUTTON_GAP))
+                        .child(
+                            media_button("media-mini-player", "mini-player", "Open mini player")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    mini_player::toggle(cx.entity(), cx);
+                                })),
+                        )
+                        .child(
+                            media_button("media-fullscreen", "fullscreen", "Enter full screen")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
+                                    view.toggle_video_fullscreen(window, cx);
+                                })),
+                        ),
+                )
+        });
+        media.children(buttons).children(self.media_pulse())
+    }
+
+    /// What a click just did, as an icon that grows and fades out in the middle.
+    fn media_pulse(&self) -> Option<AnyElement> {
+        const LENGTH: Duration = Duration::from_millis(500);
+        let (_, glyph) = self
+            .player_page
+            .pulse
+            .filter(|(clicked, _)| clicked.elapsed() < LENGTH)?;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .with_animation(
+                    ("media-pulse", (glyph == "play") as usize),
+                    Animation::new(LENGTH),
+                    move |layer, delta| {
+                        let scale = 1. + delta;
+                        layer.opacity(1. - delta).child(
+                            div()
+                                .size(px(52. * scale))
+                                .rounded_full()
+                                .bg(gpui::black().opacity(0.3))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(glyph, 36. * scale, gpui::white())),
+                        )
+                    },
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The video surface. libmpv draws into its bounds, through the transparent window or
     /// over it.
     pub(in crate::app) fn video_viewport(
@@ -64,7 +205,6 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let fullscreen = window.is_fullscreen();
         let current = self.library.queue.current();
         let sliding = self.player_slide.is_some();
         // Above the raised mobile sheet the video is the bar's thumbnail, without controls.
@@ -84,10 +224,9 @@ impl Music {
         let view = cx.entity().downgrade();
         let paint_view = view.clone();
         let hole = self.player_page.video_bounds.clone();
-        let hovered = self.player_page.video_hovered && !thumb;
+        let hovered = self.player_page.media_hovered && !thumb;
         let mut viewport = div()
             .id("video-viewport")
-            .group("video-viewport")
             .relative()
             .when(!ready || !crate::video::SHOWS_THROUGH_WINDOW, |viewport| {
                 viewport.bg(gpui::black())
@@ -98,7 +237,7 @@ impl Music {
                         hole.set(Some(bounds));
                         // X11 and Windows draw the video above the window, so they cut these
                         // out of it: what the stacked page has scrolled under the header or
-                        // the player bar, and the fullscreen button while it shows.
+                        // the player bar, and the buttons on it while they show.
                         let shown = window.content_mask().bounds;
                         let clip = [
                             Bounds::from_corners(
@@ -111,7 +250,7 @@ impl Music {
                             ),
                         ]
                         .into_iter()
-                        .chain(hovered.then(|| fullscreen_button(bounds)))
+                        .chain(hovered.then(|| media_buttons(bounds)))
                         .filter(|part| part.size.height > px(0.))
                         .collect();
                         let (ready, deferred) = view
@@ -159,103 +298,8 @@ impl Music {
                 .absolute()
                 .size_full(),
             )
-            .children(self.stats_picture())
-            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                view.player_page.video_hovered = *hovered;
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                window.focus(&view.focus, cx);
-                let click = view.video_click.take();
-                if thumb {
-                    cx.stop_propagation();
-                    view.set_sheet(false, cx);
-                    return;
-                }
-                if event.click_count() == 2 {
-                    // The first click may have been on the page that this player covered.
-                    if click.is_some() {
-                        view.toggle_video_fullscreen(window, cx);
-                    }
-                    return;
-                }
-                if event.click_count() != 1 {
-                    return;
-                }
-                let active = view.active_id;
-                let paused = view.playback.is_paused();
-                view.video_click = Some(cx.spawn(async move |view, cx| {
-                    cx.background_executor()
-                        .timer(double_click_interval())
-                        .await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.video_click = None;
-                        if view.player_open
-                            && view.overlay.is_none()
-                            && view.active_id == active
-                            && view.playback.is_paused() == paused
-                        {
-                            view.toggle_play(cx);
-                        }
-                    });
-                }));
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, event: &MouseDownEvent, _, _| {
-                    if event.click_count >= 2 && view.video_click.is_some() {
-                        view.video_click = Some(Task::ready(()));
-                    }
-                }),
-            );
-        // On hover the web darkens the video's top quarter and shows its
-        // controls as bare 24 px icons, 24 px in from the corner.
-        if !thumb {
-            viewport = viewport.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .invisible()
-                    .group_hover("video-viewport", |overlay| overlay.visible())
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(gpui::black().opacity(0.6), 0.),
-                        linear_color_stop(gpui::black().opacity(0.), 0.25),
-                    ))
-                    .child(
-                        div()
-                            .id("video-fullscreen")
-                            .role(Role::Button)
-                            .keyboard_control(self.theme)
-                            .absolute()
-                            .top(FULLSCREEN_INSET)
-                            .right(FULLSCREEN_INSET)
-                            .size(FULLSCREEN_SIZE)
-                            .cursor_pointer()
-                            .child(icon(
-                                if fullscreen {
-                                    "exit-fullscreen"
-                                } else {
-                                    "fullscreen"
-                                },
-                                24.,
-                                gpui::white(),
-                            ))
-                            .hint(
-                                if fullscreen {
-                                    "Exit full screen"
-                                } else {
-                                    "Enter full screen"
-                                },
-                                self.theme,
-                            )
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                cx.stop_propagation();
-                                view.toggle_video_fullscreen(window, cx)
-                            })),
-                    ),
-            );
-        }
+            .children(self.stats_picture());
+        viewport = self.media_controls(viewport, 0., window, cx);
         if !native && !sliding && !thumb {
             let message = self.video_error.clone().unwrap_or_else(|| {
                 if current.is_some() {
@@ -304,35 +348,16 @@ impl Music {
     }
 }
 
-const FULLSCREEN_INSET: Pixels = px(24.);
-const FULLSCREEN_SIZE: Pixels = px(24.);
+const MEDIA_BUTTON_INSET: f32 = 24.;
+const MEDIA_BUTTON: f32 = 24.;
+const MEDIA_BUTTON_GAP: f32 = 16.;
 
-/// The fullscreen button in the corner of the video, with some room around the icon.
-fn fullscreen_button(video: Bounds<Pixels>) -> Bounds<Pixels> {
+/// The buttons in the corner of the video, with some room around their icons.
+fn media_buttons(video: Bounds<Pixels>) -> Bounds<Pixels> {
+    let extent = size(px(2. * MEDIA_BUTTON + MEDIA_BUTTON_GAP), px(MEDIA_BUTTON));
     let origin = point(
-        video.right() - FULLSCREEN_INSET - FULLSCREEN_SIZE,
-        video.top() + FULLSCREEN_INSET,
+        video.right() - px(MEDIA_BUTTON_INSET) - extent.width,
+        video.top() + px(MEDIA_BUTTON_INSET),
     );
-    Bounds::new(origin, size(FULLSCREEN_SIZE, FULLSCREEN_SIZE)).dilate(px(8.))
-}
-
-/// How long a click on the video waits to see whether it starts a double-click.
-fn double_click_interval() -> Duration {
-    // The user's setting, which AppKit counts double-clicks with.
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(interval) =
-            Duration::try_from_secs_f64(objc2_app_kit::NSEvent::doubleClickInterval())
-        {
-            return interval;
-        }
-    }
-    // SAFETY: the call takes no arguments and only reads the user's setting.
-    #[cfg(windows)]
-    let milliseconds =
-        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
-    // GPUI's Linux backends recognize double-clicks within 400 ms.
-    #[cfg(not(windows))]
-    let milliseconds = 400_u32;
-    Duration::from_millis(milliseconds.into())
+    Bounds::new(origin, extent).dilate(px(8.))
 }

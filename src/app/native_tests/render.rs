@@ -3033,6 +3033,8 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     after_wheel, before_wheel,
                     "A wheel tick outside a scroller must not redraw playback"
                 );
+                // Off the cover, whose buttons hide once a key is pressed.
+                ui.hover(point(px(5.), px(400.))).await;
                 for tab in [PlayerTab::Lyrics, PlayerTab::Comments, PlayerTab::Related] {
                     ui.update(|music, window, cx| {
                         if tab == PlayerTab::Comments {

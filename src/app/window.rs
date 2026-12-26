@@ -555,7 +555,7 @@ impl Music {
         let player_page = self.player_open
             && self.library.queue.current().is_some()
             && self.player_slide.is_none();
-        let fullscreen = player_page && self.library.video && window.is_fullscreen();
+        let fullscreen = player_page && self.is_player_fullscreen(window);
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
@@ -687,7 +687,7 @@ impl Render for Music {
         }
         if self.video_fullscreen != VideoFullscreen::Off {
             let (fullscreen_state, sync) = self.video_fullscreen.sync(
-                self.player_open && self.library.video,
+                self.player_open && self.library.queue.current().is_some(),
                 window.is_fullscreen(),
                 Instant::now(),
             );
@@ -727,11 +727,8 @@ impl Render for Music {
             && self.active_id.is_some()
             && self.playback != Playback::Stopped
             && self.video_error.is_none();
-        if !native_video {
-            self.player_page.video_hovered = false;
-            if let Some(video) = &self.video {
-                video.detach();
-            }
+        if !native_video && let Some(video) = &self.video {
+            video.detach();
         }
         let transparent = native_video && crate::video::SHOWS_THROUGH_WINDOW;
         if self.video_transparent != transparent {
@@ -780,8 +777,7 @@ impl Render for Music {
         } else {
             0.
         };
-        let fullscreen =
-            has_player && self.player_open && self.library.video && window.is_fullscreen();
+        let fullscreen = has_player && self.is_player_fullscreen(window);
         let (banner, banner_moving) = self.network.shown(Instant::now());
         if banner == 0. && !banner_moving && matches!(self.network, Network::BackOnline(_)) {
             self.network = Network::Online;
@@ -796,8 +792,8 @@ impl Render for Music {
         let player_page = self.player_open
             && self.library.queue.current().is_some()
             && self.player_slide.is_none();
-        let hide_chrome = (player_page && self.library.video && window.is_fullscreen())
-            || (player_page && mobile);
+        let hide_chrome =
+            (player_page && self.is_player_fullscreen(window)) || (player_page && mobile);
         let content = if hide_chrome {
             embed(
                 self.content_view.clone(),
@@ -913,6 +909,20 @@ impl Render for Music {
                 .child(self.player_slide_view.clone())
         });
         let (slide_under_bar, slide_over_bar) = if mobile { (None, slide) } else { (slide, None) };
+        // The web darkens the bottom quarter of what fills the screen, behind the player bar.
+        let bar_shade = fullscreen_overlay.then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(relative(0.25))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(gpui::black().opacity(0.), 0.),
+                    linear_color_stop(gpui::black().opacity(0.6), 1.),
+                ))
+        });
         // Like the web, the network banner lifts the player bar as it slides in.
         let player = has_player.then(|| {
             div()
@@ -1052,6 +1062,7 @@ impl Render for Music {
                 view.child(self.page_progress.clone())
             })
             .children(slide_under_bar)
+            .children(bar_shade)
             .children(player)
             .children(slide_over_bar)
             .when(show_network_banner, |view| {

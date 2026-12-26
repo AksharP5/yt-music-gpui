@@ -495,8 +495,8 @@ impl Music {
         self.player_page.drag_pointer = Point::default();
         self.player_page.grab = Point::default();
         self.player_page.autoscrolling = false;
-        self.player_page.video_hovered = false;
-        self.video_click = None;
+        self.player_page.media_hovered = false;
+        self.media_clicked = false;
         self.video_fullscreen = VideoFullscreen::Off;
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
