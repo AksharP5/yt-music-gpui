@@ -2,7 +2,7 @@
 
 use super::navigation::check_cache_window;
 use super::render::capture;
-use crate::app::Route;
+use crate::app::{Music, Route};
 use crate::catalog::{BrowseLink, Item, Shelf, ShelfLayout};
 use gpui::{AppContext, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
 use std::time::Duration;
@@ -35,6 +35,16 @@ pub(super) fn cards(count: usize) -> Shelf {
     }
 }
 
+fn albums_height(view: &Music) -> gpui::Pixels {
+    let row = view.shelf_list_item(0).expect("Albums shelf");
+    view.detail_list
+        .state
+        .bounds_for_item(row)
+        .unwrap()
+        .size
+        .height
+}
+
 #[test]
 #[ignore = "requires native X11 desktop and private runtime; run --release for timings"]
 fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Result<()> {
@@ -54,13 +64,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             });
             ui.frame().await;
             let height = ui.update(|view, window, _| {
-                let height = view
-                    .detail_list
-                    .state
-                    .bounds_for_item(0)
-                    .unwrap()
-                    .size
-                    .height;
+                let height = albums_height(view);
                 capture(window, &format!("carousel-{count}-start"));
                 let cold = std::mem::take(&mut view.shelf_render_times);
                 println!(
@@ -80,7 +84,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
                 ui.frame().await;
             }
             ui.update(|view, _, _| {
-                    assert_eq!(view.detail_list.state.bounds_for_item(0).unwrap().size.height, height,
+                    assert_eq!(albums_height(view), height,
                         "An offscreen wrapped title must keep carousel height stable");
                     let mut samples = std::mem::take(&mut view.shelf_render_times);
                     assert!(samples.len() >= 40, "Measure real shelf renders across presented frames");
@@ -113,15 +117,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
                     view.shelf_scroll[&0].offset().x < px(0.),
                     "Horizontal wheel input must move the carousel"
                 );
-                assert_eq!(
-                    view.detail_list
-                        .state
-                        .bounds_for_item(0)
-                        .unwrap()
-                        .size
-                        .height,
-                    height
-                );
+                assert_eq!(albums_height(view), height);
                 capture(window, &format!("carousel-{count}-scrolled"));
             });
 
@@ -135,13 +131,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             });
             ui.frame().await;
             let edited_height = ui.update(|view, _, _| {
-                let edited = view
-                    .detail_list
-                    .state
-                    .bounds_for_item(0)
-                    .unwrap()
-                    .size
-                    .height;
+                let edited = albums_height(view);
                 assert!(
                     edited < height,
                     "Updated offscreen text must resize the shelf"
@@ -155,12 +145,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             ui.frame().await;
             ui.update(|view, window, cx| {
                 assert_ne!(
-                    view.detail_list
-                        .state
-                        .bounds_for_item(0)
-                        .unwrap()
-                        .size
-                        .height,
+                    albums_height(view),
                     edited_height,
                     "Responsive card widths must remeasure carousel height"
                 );
@@ -171,12 +156,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
             ui.frame().await;
             ui.update(|view, _, _| {
                 assert_eq!(
-                    view.detail_list
-                        .state
-                        .bounds_for_item(0)
-                        .unwrap()
-                        .size
-                        .height,
+                    albums_height(view),
                     edited_height,
                     "Returning to the original width must restore its exact height"
                 );
