@@ -6341,6 +6341,47 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn queue_ends_above_the_player_bar_while_offline() -> Result<()> {
+    use crate::app::window::Network;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1200., 750.), |music, _, _| {
+            let tracks = crate::app::sync::tests::page(30, false).tracks();
+            music.library.queue.replace(tracks, 0);
+            music.library.autoplay = false;
+            music.player_open = true;
+            music.network = Network::Online;
+        });
+        ui.frame().await;
+        let past = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        for (network, bottom) in [
+            (Network::Online, 678.),
+            (Network::Offline(past), 650.),
+            (Network::BackOnline(past), 678.),
+        ] {
+            ui.update(|music, _, cx| {
+                music.network = network;
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.key("end").await;
+            ui.frame().await;
+            ui.update(|music, window, _| {
+                if matches!(network, Network::Offline(_)) {
+                    capture(window, "queue-offline");
+                }
+                assert_eq!(
+                    music.player_page.queue_bounds.get().bottom(),
+                    px(bottom),
+                    "The last row must be reachable above the player bar"
+                );
+            });
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated native window; synthetic overlays only"]
 fn toast_and_selection_bar_lift_above_offline_banner() -> Result<()> {
     use crate::app::window::Network;
