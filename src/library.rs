@@ -68,7 +68,8 @@ impl LikedSongs {
             .contains(id)
     }
 
-    pub fn toggle(&mut self, track: &Track) {
+    /// Returns the stored song on a like, or None on an unlike.
+    pub fn toggle(&mut self, track: &Track) -> Option<&Track> {
         let liked = self.contains(&track.id);
         let tracks = Arc::make_mut(&mut self.tracks);
         if liked {
@@ -76,6 +77,7 @@ impl LikedSongs {
             if let Some(ids) = self.ids.get_mut() {
                 ids.remove(&track.id);
             }
+            None
         } else {
             if let Some(ids) = self.ids.get_mut() {
                 ids.insert(track.id.clone());
@@ -84,6 +86,7 @@ impl LikedSongs {
             let mut track = track.clone();
             track.details.set_video_id = None;
             tracks.insert(0, Arc::new(track));
+            tracks.first().map(Arc::as_ref)
         }
     }
 

@@ -1716,6 +1716,37 @@ impl Music {
         start
     }
 
+    pub(super) fn toggle_guest_like(&mut self, track: &Track) {
+        let added = self.library.liked.toggle(track);
+        if self.route != Route::Liked {
+            return;
+        }
+        let [shelf] = self.page.shelves.as_mut_slice() else {
+            return self.refresh_local();
+        };
+        let list = &mut self.detail_list;
+        if let Some(song) = added {
+            shelf.items.insert(0, Item::Track(song.clone()));
+            let top = list.state.logical_scroll_top();
+            list.splice(0..0, 1);
+            // Show the new like at the top. Farther down, keep the same song in view.
+            if top.item_ix == 0 && top.offset_in_item == px(0.) {
+                list.state.scroll_to(top);
+            }
+        } else {
+            let mut row = 0;
+            shelf.items.retain(|item| {
+                if item.id() == track.id {
+                    list.splice(row..row + 1, 0);
+                    return false;
+                }
+                row += 1;
+                true
+            });
+        }
+        self.rebuild_row_indices();
+    }
+
     pub(in crate::app) fn refresh_local(&mut self) {
         let (title, rows, library) = match self.route {
             Route::Liked => (

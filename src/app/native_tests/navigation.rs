@@ -1005,6 +1005,45 @@ fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn guest_like_edits_keep_the_same_song_in_view() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        let songs = page("Songs", "tail").tracks();
+        let new_like = &songs[0];
+        view.library.liked = songs[1..].to_vec().into();
+        view.navigate(Route::Liked, cx);
+        view.detail_list.state.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(12.),
+        });
+        let visible = view.row_at(0).id().to_owned();
+        for expected in [100, 99] {
+            view.toggle_like(new_like, cx);
+            let top = view.detail_list.state.logical_scroll_top();
+            assert_eq!(view.row_at(top.item_ix).id(), visible);
+            assert_eq!(top.offset_in_item, px(12.));
+            assert_eq!(view.detail_list.state.item_count(), expected);
+            assert!(
+                view.row_items().map(|row| row.id()).eq(view
+                    .library
+                    .liked
+                    .iter()
+                    .map(|song| song.id.as_str()))
+            );
+        }
+
+        view.detail_list.state.scroll_to(Default::default());
+        view.toggle_like(new_like, cx);
+        assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 0);
+        let first = view.row_at(0).playable_track().unwrap();
+        assert_eq!(first.id, new_like.id);
+        assert!(first.details.set_video_id.is_none());
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;
