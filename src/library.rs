@@ -29,11 +29,17 @@ impl Repeat {
     }
 }
 
+pub(crate) type SharedTracks = Arc<Vec<Arc<Track>>>;
+
+pub(crate) fn shared_tracks(tracks: impl IntoIterator<Item = Track>) -> SharedTracks {
+    Arc::new(tracks.into_iter().map(Arc::new).collect())
+}
+
 /// Guest likes keep newest-first order on disk. Only the UI needs the membership index.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct LikedSongs {
-    tracks: Arc<Vec<Arc<Track>>>,
+    tracks: SharedTracks,
     #[serde(skip)]
     ids: OnceLock<HashSet<String>>,
 }
@@ -51,7 +57,7 @@ impl Clone for LikedSongs {
 impl From<Vec<Track>> for LikedSongs {
     fn from(tracks: Vec<Track>) -> Self {
         Self {
-            tracks: Arc::new(tracks.into_iter().map(Arc::new).collect()),
+            tracks: shared_tracks(tracks),
             ids: OnceLock::new(),
         }
     }
@@ -62,7 +68,7 @@ impl LikedSongs {
         self.tracks.iter().map(Arc::as_ref)
     }
 
-    pub(crate) fn snapshot(&self) -> Arc<Vec<Arc<Track>>> {
+    pub(crate) fn snapshot(&self) -> SharedTracks {
         self.tracks.clone()
     }
 
@@ -72,7 +78,7 @@ impl LikedSongs {
             .contains(id)
     }
 
-    pub(crate) fn playable(&self) -> Arc<Vec<Arc<Track>>> {
+    pub(crate) fn playable(&self) -> SharedTracks {
         if self.iter().all(|track| !track.details.unavailable) {
             return self.snapshot();
         }
@@ -121,7 +127,7 @@ impl LikedSongs {
     }
 }
 
-fn clear_track_accounts(tracks: &mut Arc<Vec<Arc<Track>>>) {
+pub(crate) fn clear_track_accounts(tracks: &mut SharedTracks) {
     if tracks.iter().any(|t| t.details.has_account_state()) {
         for track in Arc::make_mut(tracks) {
             if track.details.has_account_state() {
@@ -298,7 +304,7 @@ pub enum QueuePlace {
 #[serde(default)]
 pub struct Queue {
     /// Saves share the order. Editing one song copies only that row and the list of pointers.
-    pub tracks: Arc<Vec<Arc<Track>>>,
+    pub tracks: SharedTracks,
     pub index: Option<usize>,
     /// More explicit tracks exist. Restored partial queues must not enter autoplay.
     pub incomplete: bool,
@@ -355,13 +361,10 @@ impl Queue {
         Arc::make_mut(&mut self.tracks_mut()[index])
     }
     pub fn replace(&mut self, tracks: impl IntoIterator<Item = Track>, selected: usize) {
-        self.replace_tracks(
-            Arc::new(tracks.into_iter().map(Arc::new).collect()),
-            selected,
-        );
+        self.replace_tracks(shared_tracks(tracks), selected);
     }
 
-    pub(crate) fn replace_tracks(&mut self, tracks: Arc<Vec<Arc<Track>>>, selected: usize) {
+    pub(crate) fn replace_tracks(&mut self, tracks: SharedTracks, selected: usize) {
         self.tracks = tracks;
         self.index = (selected < self.tracks.len()).then_some(selected);
         self.arrangement += 1;

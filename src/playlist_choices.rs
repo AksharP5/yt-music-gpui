@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 pub(crate) const LIKED_MUSIC_ART: &str =
     "https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-songs-delhi-192.png";
@@ -46,7 +46,7 @@ pub(crate) enum ChoiceList<'a> {
     Server(&'a Choices),
     Library {
         playlists: &'a [Collection],
-        tracks: &'a [Track],
+        tracks: &'a [Arc<Track>],
         recent_ids: &'a [String],
     },
 }
@@ -188,14 +188,14 @@ impl Choices {
 }
 
 impl Catalog {
-    pub(crate) fn playlist_choices(&self, video_ids: &[String]) -> Result<Choices> {
+    pub(crate) fn playlist_choices(&self, video_ids: &[&str]) -> Result<Choices> {
         ensure!(self.session.is_some(), "Sign in to load your playlists");
         let response = self.request("playlist/get_add_to_playlist", request_body(video_ids)?)?;
         parse(&response, video_ids)
     }
 }
 
-fn request_body(video_ids: &[String]) -> Result<Value> {
+fn request_body(video_ids: &[&str]) -> Result<Value> {
     ensure!(
         !video_ids.is_empty() && video_ids.iter().all(|id| valid_video_id(id)),
         "Refresh the songs before choosing a playlist"
@@ -243,7 +243,7 @@ impl From<ProvisionalChoice<'_>> for Choice {
 
 fn provisional<'a>(
     playlists: &'a [Collection],
-    tracks: &[Track],
+    tracks: &[Arc<Track>],
 ) -> impl Iterator<Item = ProvisionalChoice<'a>> + use<'a> {
     let liked = matches!(tracks, [track] if track.details.episode.is_none())
         .then_some(ProvisionalChoice::LikedMusic);
@@ -258,7 +258,7 @@ fn provisional<'a>(
     )
 }
 
-fn parse_option(row: &Value, video_ids: &[String]) -> Result<Choice> {
+fn parse_option(row: &Value, video_ids: &[&str]) -> Result<Choice> {
     let row = row["playlistAddToOptionRenderer"]
         .as_object()
         .context("YouTube Music returned an unreadable playlist")?;
@@ -276,8 +276,7 @@ fn parse_option(row: &Value, video_ids: &[String]) -> Result<Choice> {
             .unwrap_or(&Value::Null)["likeEndpoint"];
         ensure!(
             like["status"] == "LIKE"
-                && like.pointer("/target/videoId").and_then(Value::as_str)
-                    == Some(video_id.as_str()),
+                && like.pointer("/target/videoId").and_then(Value::as_str) == Some(*video_id),
             "YouTube Music returned a mismatched Liked Music action"
         );
         Destination::LikedMusic
@@ -311,7 +310,7 @@ fn parse_option(row: &Value, video_ids: &[String]) -> Result<Choice> {
     })
 }
 
-fn parse_recent_item(item: &Value, video_ids: &[String]) -> Option<Choice> {
+fn parse_recent_item(item: &Value, video_ids: &[&str]) -> Option<Choice> {
     if item.get("playlistAddToOptionRenderer").is_some() {
         return parse_option(item, video_ids).ok();
     }
@@ -332,7 +331,7 @@ fn parse_recent_item(item: &Value, video_ids: &[String]) -> Option<Choice> {
             return None;
         };
         if like["status"] != "LIKE"
-            || like.pointer("/target/videoId").and_then(Value::as_str) != Some(video_id.as_str())
+            || like.pointer("/target/videoId").and_then(Value::as_str) != Some(*video_id)
         {
             return None;
         }
@@ -359,7 +358,7 @@ fn parse_recent_item(item: &Value, video_ids: &[String]) -> Option<Choice> {
     })
 }
 
-fn parse_recent_shelf(renderer: &Value, video_ids: &[String]) -> (Option<String>, Vec<Choice>) {
+fn parse_recent_shelf(renderer: &Value, video_ids: &[&str]) -> (Option<String>, Vec<Choice>) {
     let Some(shelf) = renderer
         .get("topShelf")
         .and_then(|top| find(top, "musicCarouselShelfRenderer"))
@@ -382,7 +381,7 @@ fn parse_recent_shelf(renderer: &Value, video_ids: &[String]) -> (Option<String>
     (title, recent)
 }
 
-pub(crate) fn parse(response: &Value, video_ids: &[String]) -> Result<Choices> {
+pub(crate) fn parse(response: &Value, video_ids: &[&str]) -> Result<Choices> {
     let renderer = find(response, "addToPlaylistRenderer")
         .or_else(|| {
             (response.get("playlists").is_some() || response.get("topShelf").is_some())
@@ -441,7 +440,7 @@ mod tests {
 
     #[test]
     fn requests_preserve_the_selected_songs_and_include_watch_later() {
-        let ids = ["abcdefghijk", "lmnopqrstuv", "abcdefghijk"].map(str::to_owned);
+        let ids = ["abcdefghijk", "lmnopqrstuv", "abcdefghijk"];
         assert_eq!(
             request_body(&ids).unwrap(),
             json!({
@@ -449,16 +448,21 @@ mod tests {
             })
         );
         assert!(request_body(&[]).is_err());
-        assert!(request_body(&["abcdefghijk".into(), "invalid".into()]).is_err());
+        assert!(request_body(&["abcdefghijk", "invalid"]).is_err());
     }
 
     #[test]
     fn provisional_liked_music_is_only_for_one_song_and_has_no_invented_count() {
-        let mut song: Track = serde_json::from_value(json!({
+        let song: Track = serde_json::from_value(json!({
             "id":"abcdefghijk", "title":"A song", "artist":"An artist"
         }))
         .unwrap();
-        let choice = Choice::from(provisional(&[], &[song.clone()]).next().unwrap());
+        let mut song = Arc::new(song);
+        let choice = Choice::from(
+            provisional(&[], std::slice::from_ref(&song))
+                .next()
+                .unwrap(),
+        );
         assert_eq!(choice.target, Destination::LikedMusic);
         assert!(choice.byline.is_empty());
         assert!(!choice.pinned);
@@ -467,7 +471,7 @@ mod tests {
                 .next()
                 .is_none()
         );
-        song.details.episode = Some(Box::default());
+        Arc::make_mut(&mut song).details.episode = Some(Box::default());
         assert!(provisional(&[], &[song]).next().is_none());
     }
 
@@ -506,7 +510,7 @@ mod tests {
 
     #[test]
     fn parses_recent_top_shelf_and_promotes_local_saves_ahead_of_stale_replies() {
-        let ids = ["abcdefghijk".into()];
+        let ids = ["abcdefghijk"];
         let mut response = response();
         response["contents"][0]["addToPlaylistRenderer"]["topShelf"] = json!({
             "musicCarouselShelfRenderer": {
@@ -561,7 +565,7 @@ mod tests {
 
     #[test]
     fn parses_liked_music_and_typed_playlists_without_storing_endpoints() {
-        let ids = ["abcdefghijk".into()];
+        let ids = ["abcdefghijk"];
         let mut response = response();
         response["contents"][0]["addToPlaylistRenderer"]["playlists"]
             .as_array_mut().unwrap().push(json!({"playlistAddToOptionRenderer":{
@@ -612,10 +616,10 @@ mod tests {
             let mut response = response();
             response["contents"][0]["addToPlaylistRenderer"]["playlists"][0]["playlistAddToOptionRenderer"]
                 ["addToPlaylistServiceEndpoint"] = endpoint;
-            assert!(parse(&response, &["abcdefghijk".into()]).is_err());
+            assert!(parse(&response, &["abcdefghijk"]).is_err());
         }
-        assert!(parse(&response(), &["abcdefghijk".into(), "lmnopqrstuv".into()]).is_err());
-        assert!(parse(&json!({}), &["abcdefghijk".into()]).is_err());
-        assert!(parse(&json!({"playlists":[{}]}), &["abcdefghijk".into()]).is_err());
+        assert!(parse(&response(), &["abcdefghijk", "lmnopqrstuv"]).is_err());
+        assert!(parse(&json!({}), &["abcdefghijk"]).is_err());
+        assert!(parse(&json!({"playlists":[{}]}), &["abcdefghijk"]).is_err());
     }
 }

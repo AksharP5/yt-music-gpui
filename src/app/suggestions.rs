@@ -266,7 +266,7 @@ impl Music {
         self.mutate(
             Mutation::AddToPlaylist {
                 id: suggestions.playlist.id.trim_start_matches("VL").to_owned(),
-                tracks: vec![track],
+                tracks: crate::library::shared_tracks([track]),
                 duplicates: false,
             },
             cx,

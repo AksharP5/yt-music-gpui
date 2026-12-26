@@ -2117,7 +2117,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                 .find(|job| matches!(job.query, Query::PlaylistChoices(_)))
                 .expect("Reconnect must retry the open picker's destination read");
             assert!(Arc::ptr_eq(fresh.session.as_ref().unwrap(), &renewed));
-            assert!(matches!(&fresh.query, Query::PlaylistChoices(ids) if ids == &["00000000000"]));
+            assert!(matches!(&fresh.query, Query::PlaylistChoices(songs) if matches!(songs.as_slice(), [track] if track.id == "00000000000")));
             view.playlist_choices_result(
                 CatalogResult::fixture(rejected, Err("Late result from the old session".into())),
                 Some(window),
