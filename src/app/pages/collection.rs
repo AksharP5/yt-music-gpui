@@ -1149,23 +1149,14 @@ impl Music {
         // The web darkens the whole 48px square around the 16:9 thumbnail on hover.
         let play = div()
             .id(("show-episode-play", index))
-            .role(Role::Button)
-            .aria_label(format!("Play {}", track.title))
             .keyboard_control(self.theme)
             .track_focus(&play_focus)
-            .relative()
             .size(px(48.))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .cursor_pointer()
-            .child(art)
-            .child(self.play_scrim(group, 24.))
-            .play_press(Some(track), cx)
-            .on_click(cx.listener(move |view, _, _, cx| {
-                cx.stop_propagation();
-                view.play_item(index, cx);
-            }));
+            .child(art);
+        let play = self.episode_play_button(play, track, index, group, cx);
         let link = BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
         let title = div()
             .id(("show-episode-title", index))

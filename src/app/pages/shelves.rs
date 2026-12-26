@@ -1313,20 +1313,11 @@ impl Music {
             .id(("episode-row-play", id))
             .track_focus(&focus)
             .keyboard_control(self.theme)
-            .role(Role::Button)
-            .aria_label(format!("Play {}", track.title))
-            .cursor_pointer()
-            .relative()
             .w(frame.width)
             .h(frame.height)
             .flex_shrink_0()
-            .picture(image, 4., self.theme.raised)
-            .child(self.play_scrim("episode-row", 24.))
-            .play_press(Some(&track), cx)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                window.focus(&view.focus, cx);
-                view.play_item(id, cx);
-            }));
+            .picture(image, 4., self.theme.raised);
+        let play = self.episode_play_button(play, &track, id, "episode-row", cx);
         let title = div()
             .font_weight(FontWeight::MEDIUM)
             .hanging_space(page.text_size())
