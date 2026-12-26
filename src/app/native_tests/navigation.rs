@@ -1014,10 +1014,10 @@ fn guest_like_edits_keep_the_same_song_in_view() -> Result<()> {
         view.library.liked = songs[1..].to_vec().into();
         view.navigate(Route::Liked, cx);
         view.detail_list.state.scroll_to(gpui::ListOffset {
-            item_ix: 30,
+            item_ix: 0,
             offset_in_item: px(12.),
         });
-        let visible = view.row_at(30).id().to_owned();
+        let visible = view.row_at(0).id().to_owned();
         for expected in [100, 99] {
             view.toggle_like(new_like, cx);
             let top = view.detail_list.state.logical_scroll_top();

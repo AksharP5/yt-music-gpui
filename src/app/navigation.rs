@@ -1730,7 +1730,7 @@ impl Music {
             let top = list.state.logical_scroll_top();
             list.splice(0..0, 1);
             // Show the new like at the top. Farther down, keep the same song in view.
-            if top.item_ix == 0 {
+            if top.item_ix == 0 && top.offset_in_item == px(0.) {
                 list.state.scroll_to(top);
             }
         } else {
