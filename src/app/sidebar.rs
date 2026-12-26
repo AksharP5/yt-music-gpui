@@ -309,31 +309,38 @@ impl Music {
             // The web's rail offers Sign in below a divider.
             return sidebar
                 .when(guest, |sidebar| {
-                    sidebar.child(
-                        div()
-                            .id("guide-sign-in")
-                            .role(Role::Button)
-                            .aria_label("Sign in")
-                            .keyboard_control(self.theme)
-                            .mx(px(-8.))
-                            .pt(px(12.))
-                            .pb(px(12.))
-                            .border_t_1()
-                            .border_color(gpui::white().opacity(0.15))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_size(px(10.))
-                            .line_height(px(16.))
-                            .text_color(self.theme.text)
-                            .cursor_pointer()
-                            .child(icon("sign-in", 24., self.theme.text))
-                            .child("Sign in")
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
-                            ),
-                    )
+                    sidebar
+                        .child(
+                            div()
+                                .h(px(1.))
+                                .flex_shrink_0()
+                                .mx(px(-8.))
+                                .bg(gpui::white().opacity(0.15)),
+                        )
+                        .child(
+                            div()
+                                .id("guide-sign-in")
+                                .role(Role::Button)
+                                .aria_label("Sign in")
+                                .keyboard_control(self.theme)
+                                .py(px(12.))
+                                .rounded(px(8.))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(10.))
+                                .line_height(px(16.))
+                                .text_color(self.theme.text)
+                                .cursor_pointer()
+                                .hover(|d| d.bg(gpui::white().opacity(0.2)))
+                                .active(|d| d.bg(gpui::white().opacity(0.1)))
+                                .child(icon("sign-in", 24., self.theme.text))
+                                .child("Sign in")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.connect_account(window, cx)
+                                })),
+                        )
                 })
                 .into_any_element();
         }
@@ -422,7 +429,8 @@ impl Music {
                     .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .hover(|d| d.bg(gpui::white().opacity(0.1)))
+                    .hover(|d| d.bg(gpui::white().opacity(0.2)))
+                    .active(|d| d.bg(gpui::white().opacity(0.28)))
                     .child(icon("plus", 20., self.theme.text))
                     .child("New playlist")
                     .on_click(cx.listener(|view, _, window, cx| {
