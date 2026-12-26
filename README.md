@@ -240,11 +240,11 @@ We measured from mouse release to the next frame sent to Wayland. Extra memory i
 
 ### Saving a queue
 
-The [playlist picker](https://github.com/AksharP5/yt-music-gpui/pull/1253) keeps the queue as it was when you clicked Save. You can change songs while you choose a playlist. We timed the work the UI thread does to open the picker and submit the edit in a GPUI window on Wayland with a test account.
+The [playlist picker](https://github.com/AksharP5/yt-music-gpui/pull/1253) keeps the queue as it was when you clicked Save. In a GPUI window on Wayland with a test account, we timed the UI work to open the picker and confirm the selection.
 
-The second timing covers [matching the reply to the queue](https://github.com/AksharP5/yt-music-gpui/pull/1251) in the background. The table uses a reply in queue order. When we sorted the reply by video ID in descending order, the median fell from 33.12&nbsp;ms to **4.02&nbsp;ms**. We checked the title, video ID and playlist entry ID of every song.
+The [reply test](https://github.com/AksharP5/yt-music-gpui/pull/1251) starts with a parsed response and ends when the background worker has matched each song to its playlist entry. The table uses a reply in queue order. When we sorted the reply by video ID in descending order, the median fell from 33.12&nbsp;ms to **4.02&nbsp;ms**. We checked every title, video ID and playlist entry ID.
 
-Both comparisons use 5,000 songs with 10% repeats. We ran each version 18 times offline on Linux and report the median. We compiled the app at Rust optimization level 2 for these tests. The timings exclude drawing, the time you spend choosing a playlist and network requests.
+Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 timed iterations after warm-up on Linux. We used Cargo's test profile and passed `-Copt-level=2` only to the app crate. Dependencies kept their test settings. The timings exclude drawing, time spent choosing a playlist and network requests.
 
 ### Local operations
 
