@@ -6351,33 +6351,46 @@ fn queue_ends_above_the_player_bar_while_offline() -> Result<()> {
             music.library.queue.replace(tracks, 0);
             music.library.autoplay = false;
             music.player_open = true;
-            music.network = Network::Online;
+            music.network =
+                Network::Offline(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
         });
         ui.frame().await;
-        let past = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
-        for (network, bottom) in [
-            (Network::Online, 678.),
-            (Network::Offline(past), 650.),
-            (Network::BackOnline(past), 678.),
-        ] {
-            ui.update(|music, _, cx| {
-                music.network = network;
-                cx.notify();
-            });
-            ui.frame().await;
-            ui.key("end").await;
-            ui.frame().await;
-            ui.update(|music, window, _| {
-                if matches!(network, Network::Offline(_)) {
-                    capture(window, "queue-offline");
-                }
+        ui.key("end").await;
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert_eq!(
+                music.player_page.queue_bounds.get().bottom(),
+                px(650.),
+                "The last row must be reachable above the lifted player bar"
+            );
+            music.back_online(cx);
+        });
+
+        // Stay idle. A key press or a requested frame could hide a missed redraw.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while ui
+            .window
+            .read_with(ui.cx, |music, _| music.network != Network::Online)
+            .unwrap()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "The connection banner never settled"
+            );
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+        ui.window
+            .read_with(ui.cx, |music, _| {
                 assert_eq!(
                     music.player_page.queue_bounds.get().bottom(),
-                    px(bottom),
-                    "The last row must be reachable above the player bar"
+                    px(678.),
+                    "The queue must reclaim the space without further input"
                 );
-            });
-        }
+            })
+            .unwrap();
     })
 }
 

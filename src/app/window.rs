@@ -1358,12 +1358,12 @@ impl Render for NetworkBanner {
         }
         let now = Instant::now();
         let (shown, moving) = network.shown(now);
-        if moving {
+        // If the slide finished since Music laid out the page, give it one
+        // last frame to reclaim the banner's space before the window idles.
+        if moving || shown == 0. {
             self.wake = None;
             window.request_animation_frame();
-        } else if let Network::BackOnline(at) = network
-            && shown > 0.
-        {
+        } else if let Network::BackOnline(at) = network {
             // Wake for the slide away without drawing every frame of the wait.
             let deadline = at + Network::BACK_ONLINE;
             if self.wake.as_ref().is_none_or(|(due, _)| *due != deadline) {
@@ -1383,14 +1383,6 @@ impl Render for NetworkBanner {
             self.wake = None;
         }
         if shown == 0. {
-            if !moving && matches!(network, Network::BackOnline(_)) {
-                music.update(cx, |music, cx| {
-                    if matches!(music.network, Network::BackOnline(_)) {
-                        music.network = Network::Online;
-                        cx.notify();
-                    }
-                });
-            }
             return div();
         }
         let (label, background) = match network {
