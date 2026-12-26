@@ -588,17 +588,20 @@ impl Music {
         self.live_track.is_some() && self.live_track == self.active_id
     }
 
+    pub(in crate::app) fn deferred_track(&mut self) -> Option<&mut PlaybackResume> {
+        match self.account_operation.as_mut()?.pending_playback()? {
+            Some(PlaybackIntent::Track(resume)) => Some(resume),
+            _ => None,
+        }
+    }
+
     pub(in crate::app) fn seek_current(&mut self, seconds: f64, cx: &mut Context<Self>) {
         if self.plays_live() {
             return;
         }
         self.report_listening(false);
         self.listening_discontinuity();
-        if let Some(Some(PlaybackIntent::Track(resume))) = self
-            .account_operation
-            .as_mut()
-            .and_then(AccountOperation::pending_playback)
-        {
+        if let Some(resume) = self.deferred_track() {
             let position = seconds.max(0.);
             resume.position = Some(position);
             resume.advance = None;
@@ -863,7 +866,9 @@ impl Music {
             is_disliked(&self.ratings, track)
         });
         match index {
-            Some(index) if Some(index) != queue.index => queue.switch_version(index, video),
+            Some(index) if Some(index) != queue.index => {
+                queue.switch_version(index, video);
+            }
             Some(_) => {}
             None => {
                 if let Some(track) = self.autoplay_tracks.iter_mut().find(|track| track.id == id) {

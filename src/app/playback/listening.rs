@@ -41,25 +41,31 @@ impl ListeningState {
         position
     }
 
-    /// Builds the stopped position record for `track`, or `None` at the start.
-    pub(in crate::app) fn last_position_for(
+    fn position_for(
         track: &Track,
         position: f64,
         measured_duration: Option<&(String, f64)>,
-    ) -> Option<LastPosition> {
+    ) -> LastPosition {
         let seconds = if position.is_finite() {
             position.max(0.)
         } else {
             0.
         };
-        (seconds > 0.).then(|| {
-            let duration = transport::track_duration(track, measured_duration);
-            LastPosition {
-                track_id: track.id.clone(),
-                seconds,
-                duration: (duration > 0.).then_some(duration),
-            }
-        })
+        let duration = transport::track_duration(track, measured_duration);
+        LastPosition {
+            track_id: track.id.clone(),
+            seconds,
+            duration: (duration > 0.).then_some(duration),
+        }
+    }
+
+    pub(super) fn last_position_for(
+        track: &Track,
+        position: f64,
+        measured_duration: Option<&(String, f64)>,
+    ) -> Option<LastPosition> {
+        let last = Self::position_for(track, position, measured_duration);
+        (last.seconds > 0.).then_some(last)
     }
 
     /// Re-keys and clamps the stopped position after switching to `track`.
@@ -75,24 +81,18 @@ impl ListeningState {
         (clamped, restored)
     }
 
-    /// Moves the restored position while stopped, returning the new position and
-    /// the `LastPosition` to mirror in `library.last_position`.
-    pub(in crate::app) fn seek_restored_to(
+    /// An explicit rewind overrides an episode bookmark even at 0:00, where we
+    /// don't persist a queue checkpoint.
+    fn seek_restored_to(
         &mut self,
-        current: Option<&Track>,
+        track: &Track,
         seconds: f64,
-    ) -> Option<(f64, Option<LastPosition>)> {
-        let restored = self
-            .restored
-            .as_mut()
-            .filter(|last| current.is_some_and(|track| track.id == last.track_id))?;
-        restored.seconds = if seconds.is_finite() {
-            seconds.max(0.)
-        } else {
-            0.
-        };
-        let synced = (restored.seconds > 0.).then(|| restored.clone());
-        Some((restored.seconds, synced))
+        measured_duration: Option<&(String, f64)>,
+    ) -> (f64, Option<LastPosition>) {
+        let restored = Self::position_for(track, seconds, measured_duration);
+        let position = restored.seconds;
+        self.restored = Some(restored.clone());
+        (position, (position > 0.).then_some(restored))
     }
 
     /// Starts or stops listening-time reports once YouTube answers whether it saved the start
@@ -206,7 +206,7 @@ impl ActiveListening {
 }
 
 impl Music {
-    pub(super) fn listening_scope(&self) -> String {
+    pub(in crate::app) fn listening_scope(&self) -> String {
         self.account
             .as_ref()
             .map_or_else(|| "guest".into(), |account| account.session.resume_scope())
@@ -218,12 +218,15 @@ impl Music {
         mode: WatchMode,
         cx: &mut Context<Self>,
     ) {
-        let start = self.listening.take_restored(self.library.queue.current());
-        if start.is_none()
-            && mode == WatchMode::Details
-            && let Some(index) = self.library.queue.index
+        let queue = &mut self.library.queue;
+        let mut start = self.listening.take_restored(queue.current());
+        if mode == WatchMode::Details
+            && let Some(index) = queue.index
         {
-            self.library.queue.switch_version(index, self.library.video);
+            let switched = queue.switch_version(index, self.library.video);
+            if switched && let Some(track) = queue.current() {
+                start = start.map(|at| super::clamped_switch_position(at, track.duration));
+            }
         }
         self.play_current_at(start, paused, mode, cx);
         if self.active_id.is_some() {
@@ -409,24 +412,38 @@ impl Music {
 
     /// Moves the restored position while nothing is loaded, so a seek before Play sticks.
     pub(in crate::app) fn seek_restored(&mut self, seconds: f64) -> bool {
-        let Some((position, synced)) = self
-            .listening
-            .seek_restored_to(self.library.queue.current(), seconds)
-        else {
+        if self.playback != Playback::Stopped
+            || self.pending_advance.is_some()
+            || matches!(
+                self.account_operation,
+                Some(
+                    AccountOperation::Restoring(_)
+                        | AccountOperation::Activating { .. }
+                        | AccountOperation::Refreshing {
+                            resume: Some(_),
+                            ..
+                        }
+                        | AccountOperation::RefreshFailed { resume: Some(_) }
+                )
+            )
+        {
+            return false;
+        }
+        let Some(track) = self.library.queue.current() else {
             return false;
         };
+        let (position, synced) =
+            self.listening
+                .seek_restored_to(track, seconds, self.measured_duration.as_ref());
         self.position = position;
         self.library.last_position = synced;
-        let scope = self.listening_scope();
-        if let Some(track) = self.library.queue.current() {
-            self.library.positions.set(
-                &scope,
-                track,
-                position,
-                transport::track_duration(track, self.measured_duration.as_ref()),
-                false,
-            );
-        }
+        self.library.positions.set(
+            &self.listening_scope(),
+            track,
+            position,
+            transport::track_duration(track, self.measured_duration.as_ref()),
+            false,
+        );
         self.save_positions();
         true
     }
@@ -572,9 +589,7 @@ mod tests {
         assert_eq!(last, Some(expected));
 
         // Seeking while stopped works against the new track ID and keeps last_position in sync.
-        let (sought, synced) = listening
-            .seek_restored_to(Some(&shorter_song), 90.)
-            .expect("re-keyed restored position must accept seeks");
+        let (sought, synced) = listening.seek_restored_to(&shorter_song, 90., None);
         assert_eq!(sought, 90.);
         assert_eq!(
             synced,
@@ -652,9 +667,7 @@ mod tests {
 
         listening.restored = ListeningState::last_position_for(&song, 65., None);
         // User seeks while stopped after the failure; library.last_position follows the seek.
-        let (position, synced) = listening
-            .seek_restored_to(library.queue.current(), 20.)
-            .expect("post-failure restored position must be seekable");
+        let (position, synced) = listening.seek_restored_to(&song, 20., None);
         assert_eq!(position, 20.);
         library.last_position = synced;
         assert_eq!(
@@ -680,9 +693,7 @@ mod tests {
         );
 
         // Seeking back to 0 clears library.last_position while keeping restored seekable.
-        let (position, synced) = listening
-            .seek_restored_to(library.queue.current(), 0.)
-            .unwrap();
+        let (position, synced) = listening.seek_restored_to(&song, 0., None);
         assert_eq!(position, 0.);
         assert!(synced.is_none());
         assert_eq!(listening.restored_position(Some(&song)), Some(0.));

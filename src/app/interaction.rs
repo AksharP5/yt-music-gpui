@@ -220,7 +220,19 @@ impl Music {
         if duration <= 0. {
             return;
         }
-        let target = (self.playback_position() + seconds).min(duration).max(0.);
+        // Play resumes an episode unless an explicit seek (including 0:00) overrides it.
+        let mut position = self.playback_position();
+        if self.playback == Playback::Stopped
+            && position == 0.
+            && self
+                .deferred_track()
+                .is_none_or(|track| track.position.is_none())
+            && let Some(track) = self.library.queue.current()
+            && self.listening.restored_position(Some(track)).is_none()
+        {
+            position = self.library.positions.get(&self.listening_scope(), track);
+        }
+        let target = (position + seconds).min(duration).max(0.);
         self.seek_current(target, cx);
     }
 

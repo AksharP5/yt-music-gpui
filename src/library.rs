@@ -269,12 +269,14 @@ impl Queue {
         Arc::make_mut(&mut self.tracks)
     }
     /// Makes a row the song or the video, where YouTube Music offers both.
-    pub(crate) fn switch_version(&mut self, index: usize, video: bool) {
+    pub(crate) fn switch_version(&mut self, index: usize, video: bool) -> bool {
         let differs = |track: &Track| track.version(video).id != track.id;
-        if self.tracks.get(index).is_some_and(differs) {
-            self.tracks_mut()[index].switch_version(video);
-            self.arrangement += 1;
+        if !self.tracks.get(index).is_some_and(differs) {
+            return false;
         }
+        self.tracks_mut()[index].switch_version(video);
+        self.arrangement += 1;
+        true
     }
     /// Keep saved snapshots shared until a track actually needs editing.
     pub(crate) fn update_tracks(
