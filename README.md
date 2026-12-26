@@ -204,7 +204,7 @@ From the [Liked Music menu in Library](https://github.com/AksharP5/yt-music-gpui
 
 Across both commands, median extra memory fell from 6.57&nbsp;MiB to 0.15&nbsp;MiB.
 
-For each run, we launched the app in guest mode with 10,000 liked songs and two songs in the queue. We opened [Liked Music](https://github.com/AksharP5/yt-music-gpui/pull/1244) from the sidebar and measured the change in app PSS from just before the click to about 0.6 seconds later.
+For each run, we launched the app in guest mode with 10,000 liked songs without artwork and two songs in the queue. We timed the first frame sent to Wayland after opening [Liked Music](https://github.com/AksharP5/yt-music-gpui/pull/1244) from the sidebar. Extra memory is the change in app PSS from just before the click to about 0.6 seconds later.
 
 | Median over 8 launches per build | v0.2.87 | v0.2.88 |
 | --- | ---: | ---: |
