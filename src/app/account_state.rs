@@ -143,11 +143,7 @@ impl Music {
         self.now_playing = None;
         self.media_pair = None;
         self.drop_overlay(cx);
-        for collection in &mut self.library.saved {
-            collection.details.play = None;
-            collection.details.shuffle = None;
-            collection.details.mix = None;
-        }
+        self.library.clear_saved_actions();
         self.library.queue.clear_account_state();
         for track in &mut self.library.recent {
             track.details.clear_account_state();
