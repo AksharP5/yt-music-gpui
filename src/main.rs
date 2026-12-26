@@ -65,8 +65,13 @@ fn help(account_login: bool) -> String {
             "YouTube Music GPUI\n\nUsage: yt-music-gpui\n\nSign-in on this system is coming soon.\n{shortcuts}"
         );
     }
+    let browsers = if cfg!(windows) {
+        "Firefox, Zen, Chromium and Helium"
+    } else {
+        "Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia"
+    };
     format!(
-        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nBrowser connection supports Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia. Cookie files are unsupported.\n{shortcuts}"
+        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
     )
 }
 
@@ -300,6 +305,8 @@ mod tests {
         let signed_in = super::help(true);
         assert!(signed_in.contains("--connect"));
         assert!(signed_in.contains("Firefox"));
+        assert!(signed_in.contains("Helium"));
+        assert_eq!(signed_in.contains("Google Chrome"), !cfg!(windows));
         let coming_soon = super::help(false);
         assert!(!coming_soon.contains("--connect"));
         assert!(!coming_soon.contains("--guest"));
