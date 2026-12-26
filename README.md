@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.89](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.89).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.90](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.90).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -17,6 +17,11 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Extra memory to open Liked Music (10,000 songs) | 10.62&nbsp;MiB → **3.31&nbsp;MiB** | v0.2.87 → v0.2.88 |
 | Open Library (5,000 saved albums) | 15.29&nbsp;ms → **13.00&nbsp;ms** | v0.2.88 → v0.2.89 |
 | Extra memory to open Library (5,000 saved albums) | 7.54&nbsp;MiB → **1.59&nbsp;MiB** | v0.2.88 → v0.2.89 |
+
+| [Save 5,000 songs](#saving-a-queue) · offline Linux tests | Before | In v0.2.90 |
+| --- | ---: | ---: |
+| UI time to open the picker and confirm | 3.83&nbsp;ms | **0.011&nbsp;ms** |
+| Match the reply to the queue | 33.56&nbsp;ms | **3.32&nbsp;ms** |
 
 [Install](#install) · [Benchmark details](#performance) · [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -232,6 +237,14 @@ We opened [Library](https://github.com/AksharP5/yt-music-gpui/pull/1247) offline
 | Extra memory | 7.54&nbsp;MiB | **1.59&nbsp;MiB** |
 
 We measured from mouse release to the next frame sent to Wayland. Extra memory is the change in the app’s proportional set size (PSS) from just before the click to about 0.6 seconds later.
+
+### Saving a queue
+
+The [playlist picker](https://github.com/AksharP5/yt-music-gpui/pull/1253) keeps the queue as it was when you clicked Save. In a GPUI window on Wayland with a test account, we timed the UI work to open the picker and confirm the selection.
+
+The [reply test](https://github.com/AksharP5/yt-music-gpui/pull/1251) starts with a parsed response and ends when the background worker has matched each song to its playlist entry. The table uses a reply in queue order. When we sorted the reply by video ID in descending order, the median fell from 33.12&nbsp;ms to **4.02&nbsp;ms**. We checked every title, video ID and playlist entry ID.
+
+Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 timed iterations after warm-up on Linux. We used Cargo's test profile and passed `-Copt-level=2` only to the app crate. Dependencies kept their test settings. The timings exclude drawing, time spent choosing a playlist and network requests.
 
 ### Local operations
 
