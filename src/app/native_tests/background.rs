@@ -686,16 +686,36 @@ fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
             })
             .await;
 
+            press(mini.into(), "=", cx);
+            let volume = music.read_with(cx, |view, _| view.library.effective_volume());
+            assert_eq!(volume, 10., "Volume up in the mini player");
+            press(mini.into(), "m", cx);
+            assert_eq!(
+                music.read_with(cx, |view, _| view.library.effective_volume()),
+                0.
+            );
+            press(mini.into(), "j", cx);
+            until(cx, "the next song in the mini player", |cx| {
+                playing(&music, cx, SONGS[1])
+            })
+            .await;
+
             press(mini.into(), "escape", cx);
             let window = only_window::<Music>("the window alone", cx).await;
             assert_eq!(window.entity(cx).unwrap(), music);
-            assert!(playing(&music, cx, SONGS[0]));
+            assert!(playing(&music, cx, SONGS[1]));
 
             press(window.into(), "ctrl-shift-m", cx);
             let mini = only_window::<MiniPlayer>("the mini player again", cx).await;
             press(mini.into(), "space", cx);
             until(cx, "paused", |cx| {
                 music.read_with(cx, |view, _| view.playback.is_paused())
+            })
+            .await;
+            let paused = music.read_with(cx, |view, _| view.position);
+            press(mini.into(), "l", cx);
+            until(cx, "the mini player to seek forward while paused", |cx| {
+                music.read_with(cx, |view, _| (view.position - paused - 10.).abs() < 0.5)
             })
             .await;
             armed.set(Some(Instant::now()));
