@@ -434,9 +434,12 @@ impl DetailList {
     /// Whether the item is on screen, which is what gives its controls Tab stops: GPUI's
     /// list renders only the items in view, plus one that holds focus.
     pub(in crate::app) fn shows(&self, item: usize) -> bool {
-        self.state
-            .bounds_for_item(item)
-            .is_some_and(|bounds| bounds.intersects(&self.state.viewport_bounds()))
+        self.state.bounds_for_item(item).is_some_and(|bounds| {
+            // At fractional scales a row just outside the list can overlap it by a
+            // rounding error. Reveal it before tabbing to controls GPUI hasn't drawn.
+            let visible = bounds.intersect(&self.state.viewport_bounds());
+            visible.size.width > px(0.) && visible.size.height >= px(1.)
+        })
     }
 
     /// The item holding keyboard focus while it is scrolled entirely out of view.
