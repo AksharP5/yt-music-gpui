@@ -114,7 +114,7 @@ pub struct Library {
     pub last_position: Option<LastPosition>,
     pub liked: LikedSongs,
     pub recent: Vec<Track>,
-    pub saved: Vec<Collection>,
+    pub saved: Arc<Vec<Collection>>,
     pub queue: Queue,
     pub repeat: Repeat,
     pub autoplay: bool,
@@ -166,7 +166,7 @@ impl Default for Library {
             last_position: None,
             liked: LikedSongs::default(),
             recent: Vec::new(),
-            saved: Vec::new(),
+            saved: Arc::default(),
             queue: Queue::default(),
             repeat: Repeat::default(),
             autoplay: true,
@@ -219,6 +219,16 @@ impl Library {
                 .current()
                 .is_some_and(|track| track.details.episode.is_none())
     }
+    pub fn toggle_saved(&mut self, collection: Collection) -> bool {
+        let saved = Arc::make_mut(&mut self.saved);
+        if let Some(index) = saved.iter().position(|c| c.id == collection.id) {
+            saved.remove(index);
+            return false;
+        }
+        saved.insert(0, collection);
+        true
+    }
+
     pub fn record_play(&mut self, track: &Track) {
         self.recent.retain(|t| t.id != track.id);
         self.recent.insert(0, track.clone());
@@ -1387,7 +1397,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_share_unchanged_likes_and_keep_the_likes_they_were_given() {
+    fn pending_saves_share_guest_lists_until_the_next_edit() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
         let (started, writing) = std::sync::mpsc::channel();
@@ -1399,6 +1409,14 @@ mod tests {
                 store.save(library)
             });
         let mut library = Library::new();
+        let album = Collection {
+            id: "MPREalbum".into(),
+            title: "Album".into(),
+            subtitle: "Artist".into(),
+            thumbnail: None,
+            details: Default::default(),
+        };
+        assert!(library.toggle_saved(album.clone()));
         library.liked.toggle(&track("first"));
         writer.save(&library);
         writing
@@ -1409,21 +1427,28 @@ mod tests {
             2,
             "a save copied the likes"
         );
+        assert_eq!(
+            Arc::strong_count(&library.saved),
+            2,
+            "a save copied the albums"
+        );
+        assert!(!library.toggle_saved(album));
         library.liked.toggle(&track("second"));
         release.send(()).unwrap();
-        let liked = |path: &std::path::Path| -> Vec<String> {
-            let saved: Library = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            saved.liked.iter().map(|t| t.id.clone()).collect()
-        };
+        let read = || serde_json::from_slice::<Library>(&fs::read(&path).unwrap()).unwrap();
         writer.save(&library);
         writing
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
-        assert_eq!(liked(&path), ["first"]);
+        let first = read();
+        assert!(first.liked.iter().map(|t| &t.id).eq(["first"]));
+        assert_eq!(first.saved[0].id, "MPREalbum");
         release.send(()).unwrap();
         drop(writer);
         assert!(errors.is_empty());
-        assert_eq!(liked(&path), ["second", "first"]);
+        let last = read();
+        assert!(last.liked.iter().map(|t| &t.id).eq(["second", "first"]));
+        assert!(last.saved.is_empty());
     }
 
     #[test]

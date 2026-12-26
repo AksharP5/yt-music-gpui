@@ -963,7 +963,7 @@ fn guest_library_filter_keeps_its_chips_when_empty() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;
         view.clear_account_state(cx);
-        view.library.saved.clear();
+        view.library.saved = Default::default();
         for (section, prompt) in [(Section::Albums, false), (Section::Artists, true)] {
             view.navigate(Route::Library(section), cx);
             assert!(view.rows.is_empty());

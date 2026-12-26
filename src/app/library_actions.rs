@@ -159,18 +159,7 @@ impl Music {
             self.mutate(Mutation::CollectionLibrary { collection, save }, cx);
             return;
         }
-        let saved = if let Some(i) = self
-            .library
-            .saved
-            .iter()
-            .position(|c| c.id == collection.id)
-        {
-            self.library.saved.remove(i);
-            false
-        } else {
-            self.library.saved.insert(0, collection);
-            true
-        };
+        let saved = self.library.toggle_saved(collection);
         if matches!(self.route, Route::Saved | Route::Library(_)) {
             self.refresh_local();
         }
