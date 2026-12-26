@@ -863,7 +863,9 @@ impl Music {
             is_disliked(&self.ratings, track)
         });
         match index {
-            Some(index) if Some(index) != queue.index => queue.switch_version(index, video),
+            Some(index) if Some(index) != queue.index => {
+                queue.switch_version(index, video);
+            }
             Some(_) => {}
             None => {
                 if let Some(track) = self.autoplay_tracks.iter_mut().find(|track| track.id == id) {

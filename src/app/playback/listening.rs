@@ -206,7 +206,7 @@ impl ActiveListening {
 }
 
 impl Music {
-    pub(super) fn listening_scope(&self) -> String {
+    pub(in crate::app) fn listening_scope(&self) -> String {
         self.account
             .as_ref()
             .map_or_else(|| "guest".into(), |account| account.session.resume_scope())
@@ -218,12 +218,15 @@ impl Music {
         mode: WatchMode,
         cx: &mut Context<Self>,
     ) {
-        let start = self.listening.take_restored(self.library.queue.current());
-        if start.is_none()
-            && mode == WatchMode::Details
-            && let Some(index) = self.library.queue.index
+        let queue = &mut self.library.queue;
+        let mut start = self.listening.take_restored(queue.current());
+        if mode == WatchMode::Details
+            && let Some(index) = queue.index
         {
-            self.library.queue.switch_version(index, self.library.video);
+            let switched = queue.switch_version(index, self.library.video);
+            if switched && let Some(track) = queue.current() {
+                start = start.map(|at| super::clamped_switch_position(at, track.duration));
+            }
         }
         self.play_current_at(start, paused, mode, cx);
         if self.active_id.is_some() {
@@ -409,14 +412,28 @@ impl Music {
 
     /// Moves the restored position while nothing is loaded, so a seek before Play sticks.
     pub(in crate::app) fn seek_restored(&mut self, seconds: f64) -> bool {
+        if self.playback != Playback::Stopped
+            || self.pending_advance.is_some()
+            || matches!(
+                self.account_operation,
+                Some(
+                    AccountOperation::Restoring(_)
+                        | AccountOperation::Activating { .. }
+                        | AccountOperation::Refreshing {
+                            resume: Some(_),
+                            ..
+                        }
+                        | AccountOperation::RefreshFailed { resume: Some(_) }
+                )
+            )
+        {
+            return false;
+        }
         let Some(track) = self.library.queue.current() else {
             return false;
         };
         // At 0:00 there is no checkpoint to move until the first seek.
-        if self.listening.restored.is_none()
-            && self.playback == Playback::Stopped
-            && self.pending_advance.is_none()
-        {
+        if self.listening.restored_position(Some(track)).is_none() {
             self.listening.restored =
                 ListeningState::last_position_for(track, seconds, self.measured_duration.as_ref());
         }

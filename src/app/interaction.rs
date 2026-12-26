@@ -220,7 +220,16 @@ impl Music {
         if duration <= 0. {
             return;
         }
-        let target = (self.playback_position() + seconds).min(duration).max(0.);
+        // Stop clears the queue checkpoint, but Play can still resume an episode.
+        let mut position = self.playback_position();
+        if self.playback == Playback::Stopped
+            && position == 0.
+            && let Some(track) = self.library.queue.current()
+            && self.listening.restored_position(Some(track)).is_none()
+        {
+            position = self.library.positions.get(&self.listening_scope(), track);
+        }
+        let target = (position + seconds).min(duration).max(0.);
         self.seek_current(target, cx);
     }
 

@@ -838,6 +838,66 @@ fn restored_song_preparation_preserves_the_player_startup_error() -> Result<()> 
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()> {
+    use crate::app::{AccountOperation, PendingAdvance, PlaybackIntent, QueueAdvance};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.library.autoplay = false;
+            let (player, requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let mut songs = continuation_page(0..2, None).tracks();
+            for song in &mut songs {
+                song.duration = Some(180);
+            }
+            songs[1].details.episode = Some(Default::default());
+            view.library
+                .positions
+                .set("guest", &songs[1], 24., 180., false);
+            view.library.queue.replace(songs, 1);
+
+            view.account_operation = Some(AccountOperation::Restoring(auth::Operation::default()));
+            view.seek_by(10., cx);
+            assert_eq!(
+                view.position, 0.,
+                "no guest seek while restoring the account"
+            );
+            let advance = QueueAdvance {
+                natural: false,
+                playback: Playback::Stopped,
+            };
+            view.account_operation = Some(AccountOperation::RefreshFailed {
+                resume: Some(PlaybackIntent::Advance(advance)),
+            });
+            view.seek_by(10., cx);
+            assert_eq!(
+                view.position, 0.,
+                "Play will retry Next, not the old episode"
+            );
+
+            view.account_operation = None;
+            view.seek_by(10., cx);
+            assert_eq!(view.position, 34., "step from the episode's resume point");
+            view.pending_advance = Some(PendingAdvance::Autoplay(advance));
+            view.seek_by(10., cx);
+            assert_eq!(
+                view.position, 34.,
+                "no seek while waiting for the next track"
+            );
+            view.pending_advance = None;
+
+            view.remove_queue_track(1, cx);
+            view.seek_by(10., cx);
+            view.toggle_play(cx);
+            assert_eq!(requests(), [(10., false)], "seek the remaining song");
+        });
+    })
+}
+
 /// The UI may already display the requested position before the actor gets the load.
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
@@ -3573,6 +3633,11 @@ fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
             view.follow_queue_selection(view.playback, cx);
             view.library.video = false;
             view.previous(cx);
+
+            view.stop_playback(cx);
+            view.library.video = true;
+            view.seek_current(10., cx);
+            view.toggle_play(cx);
         });
         let played: Vec<_> = requests()
             .into_iter()
@@ -3581,7 +3646,13 @@ fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
             .collect();
         assert_eq!(
             played,
-            ["video000001", "video000002", "video000004", "song0000003"]
+            [
+                "video000001",
+                "video000002",
+                "video000004",
+                "song0000003",
+                "video000003"
+            ]
         );
     })
 }
