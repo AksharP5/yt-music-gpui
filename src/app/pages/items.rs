@@ -533,20 +533,22 @@ impl Music {
     /// Whether the player holds this song or collection, so its play button controls the player.
     pub(in crate::app) fn item_active(&self, item: &Item) -> bool {
         match item {
-            Item::Track(track) => {
-                self.active_id.is_some()
-                    && self
-                        .library
-                        .queue
-                        .current()
-                        .is_some_and(|current| track.matches_playback(current))
-            }
+            Item::Track(track) => self.track_active(track),
             Item::Collection(collection) => {
                 (self.active_id.is_some() || self.pending_playback_query().is_some())
                     && self.queue_plays(&collection.id, collection.details.playlist_id.as_deref())
             }
             Item::Navigation(_) => false,
         }
+    }
+
+    fn track_active(&self, track: &Track) -> bool {
+        self.active_id.is_some()
+            && self
+                .library
+                .queue
+                .current()
+                .is_some_and(|current| track.matches_playback(current))
     }
 
     /// The glyph on the play button of what the player holds: a speaker while it plays,
@@ -994,7 +996,52 @@ impl Music {
         glyph: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let playing = self.transport().status == media_controls::PlaybackStatus::Playing;
+        self.current_track_control(div().id("current-song").child(art), None, scrim, glyph, cx)
+            .into_any_element()
+    }
+
+    pub(super) fn episode_play_button(
+        &self,
+        button: Stateful<Div>,
+        track: &Track,
+        index: usize,
+        group: &'static str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if self.track_active(track) {
+            return self.current_track_control(button, Some(&track.title), true, 24., cx);
+        }
+        button
+            .role(Role::Button)
+            .aria_label(format!("Play {}", track.title))
+            .relative()
+            .cursor_pointer()
+            .child(self.play_scrim(group, 24.))
+            .play_press(Some(track), cx)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                window.focus(&view.focus, cx);
+                view.play_item(index, cx);
+            }))
+    }
+
+    fn current_track_control(
+        &self,
+        button: Stateful<Div>,
+        title: Option<&str>,
+        scrim: bool,
+        glyph: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let action = if self.transport().status == media_controls::PlaybackStatus::Playing {
+            "Pause"
+        } else {
+            "Play"
+        };
+        let label = match title {
+            Some(title) => SharedString::from(format!("{action} {title}")),
+            None => SharedString::from(action),
+        };
         let overlay = div()
             .absolute()
             .inset_0()
@@ -1006,17 +1053,14 @@ impl Music {
                     .bg(rgba(THUMBNAIL_SCRIM))
             })
             .children(self.active_glyphs("current-song", glyph, self.theme.text));
-        div()
-            .id("current-song")
+        button
             .group("current-song")
             .role(Role::Button)
-            .aria_label(if playing { "Pause" } else { "Play" })
+            .aria_label(label)
             .relative()
             .cursor_pointer()
-            .child(art)
             .child(overlay)
             .map(|button| self.toggle_play_target(button, cx))
-            .into_any_element()
     }
 
     /// The play button of what the player holds, as large as its glyph.
@@ -1041,9 +1085,11 @@ impl Music {
         button: Stateful<Div>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        button.on_click(cx.listener(|view, _, window, cx| {
+        button.on_click(cx.listener(|view, click: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            window.focus(&view.focus, cx);
+            if !click.is_keyboard() {
+                window.focus(&view.focus, cx);
+            }
             view.toggle_play(cx);
         }))
     }

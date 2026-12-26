@@ -2209,6 +2209,66 @@ fn hovering_an_episode_title_reveals_play_and_a_centered_menu() -> anyhow::Resul
 }
 
 #[test]
+#[ignore = "requires an isolated native window with synthetic podcast episodes"]
+fn the_current_episode_pauses_and_resumes_from_its_thumbnail() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (player, requests) = crate::player::record_play_requests();
+        ui.update(|view, _, _| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+        });
+        let episodes = [
+            crate::catalog::tests::episode("episode0001", "The first episode"),
+            crate::catalog::tests::episode("episode0002", "The second episode"),
+        ];
+        let response = serde_json::json!({"contents":[{"gridRenderer":{"items":episodes}}]});
+        let page = crate::catalog::parse_page(&response, "Episodes").unwrap();
+        for (id, x, y) in [
+            ("FEmusic_podcasts_popular_episodes", 415., 194.),
+            ("MPSPPLshow", 378., 176.),
+        ] {
+            ui.update(|view, _, cx| {
+                view.library.queue.replace(page.tracks(), 0);
+                view.active_id = Some(42);
+                view.playback = Playback::Loaded {
+                    paused: false,
+                    buffering: false,
+                };
+                view.position = 120.;
+                view.navigate_with_page(
+                    Route::Browse(BrowseLink::new(id, "Episodes")),
+                    Some(page.clone()),
+                    cx,
+                );
+            });
+            let thumbnail = point(px(x), px(y));
+            ui.hover(thumbnail).await;
+            for paused in [true, false] {
+                ui.click(thumbnail, MouseButton::Left);
+                ui.frame().await;
+                ui.update(|view, _, _| {
+                    assert_eq!(view.playback.is_paused(), paused, "{id}");
+                    assert_eq!(view.position, 120.);
+                    assert_eq!(view.library.queue.tracks.len(), 2);
+                    assert!(!view.player_open);
+                    assert!(requests().is_empty(), "The episode must not restart");
+                });
+            }
+        }
+        ui.update(|view, window, cx| view.detail_list.episode_focus.focus(0, window, cx));
+        ui.frame().await;
+        for paused in [true, false] {
+            ui.key("enter").await;
+            ui.update(|view, window, _| {
+                assert_eq!(view.playback.is_paused(), paused);
+                assert_eq!(view.detail_list.episode_focus.focused(window), Some(0));
+            });
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn popular_episodes_open_the_matching_row_across_columns() -> anyhow::Result<()> {
     use serde_json::json;
