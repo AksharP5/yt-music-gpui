@@ -1461,6 +1461,21 @@ mod tests {
     }
 
     #[test]
+    fn verifies_a_helper_after_an_inherited_writer_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("deno");
+        crate::os::write_executable(&helper, "#!/bin/sh\necho 'deno 2.9.8'\n");
+        let writer = fs::OpenOptions::new().write(true).open(&helper).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                drop(writer);
+            });
+            assert_eq!(deno_version(&helper).unwrap(), "2.9.8");
+        });
+    }
+
+    #[test]
     fn a_release_with_newer_helpers_installs_them_while_the_running_app_keeps_its_own() {
         let old_ytdlp = b"#!/bin/sh\necho 2026.03.17\n";
         let (_root, paths, bin) = setup_fake_home(old_ytdlp, "2.9.8");
