@@ -175,13 +175,13 @@ When the mini player has focus, the playback shortcuts above work there too, alo
 
 ## Performance
 
-Startup, Home, resume and Next timings come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and Home timings each cover eight launches. Home can appear before artwork finishes loading.
+The startup and playback timings in the top table come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and both Home timings measure elapsed time from launch over eight runs each. Home can appear before artwork finishes loading.
 
 The resume and Next tests each ran seven times via MPRIS with muted output. The resume test sent Play about five seconds after Home appeared and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
 
 ### Liked Music
 
-These tests used the published Linux builds offline in a 1200 × 750 Sway window with 10,000 synthetic songs in Liked Music. Each timer stopped when the app sent its next frame to Wayland. The click test started on mouse release and excluded audio startup and network requests.
+We ran the published Linux builds offline in guest mode with 10,000 synthetic songs in Liked Music and a 1200 × 750 Sway window. We timed startup from launch to the first frame sent to Wayland. The click test measured time from mouse release to the next frame, excluding audio startup and network requests.
 
 | Median over 8 runs per build | v0.2.85 | v0.2.86 |
 | --- | ---: | ---: |
@@ -191,7 +191,7 @@ These tests used the published Linux builds offline in a 1200 × 750 Sway window
 
 We alternated which build ran first. Selecting the last song queued all 10,000 in order. Extra memory is the change in proportional set size (PSS) for the app process from just before the click to about a second later.
 
-We pressed the Like shortcut 40 times per build at the bottom of the list, alternately adding and removing a song.
+We pressed the Like shortcut 40 times per build at the bottom of the list, alternating between adding and removing the same song. We timed each edit from keypress to the next frame sent to Wayland.
 
 | Like to frame (median) | Before | After |
 | --- | ---: | ---: |
