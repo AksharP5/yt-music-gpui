@@ -93,11 +93,11 @@ impl Render for ErrorDetails {
     }
 }
 
-/// The page's items, numbered in order across its shelves. Rows refer to the
-/// page's own items rather than copies, so opening or returning to a long list
-/// doesn't clone every song.
+/// Rows borrow either a guest's likes or the numbered items on a catalog page.
+/// Both stay in their original storage when a long list opens.
 #[derive(Default)]
 pub(in crate::app) struct Rows {
+    likes: Option<Arc<Vec<Arc<Track>>>>,
     /// The row number of each shelf's first item, for the shelves numbered so far.
     starts: Vec<usize>,
     len: usize,
@@ -106,12 +106,17 @@ pub(in crate::app) struct Rows {
 }
 
 impl Rows {
+    pub(in crate::app) fn set_likes(&mut self, songs: Arc<Vec<Arc<Track>>>) {
+        self.clear();
+        self.likes = Some(songs);
+    }
+
     pub(in crate::app) fn len(&self) -> usize {
-        self.len
+        self.likes.as_ref().map_or(self.len, |songs| songs.len())
     }
 
     pub(in crate::app) fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     pub(in crate::app) fn all_collections(&self) -> bool {
@@ -133,6 +138,7 @@ impl Rows {
     }
 
     pub(in crate::app) fn clear(&mut self) {
+        self.likes = None;
         self.starts.clear();
         self.len = 0;
         self.first_non_collection = None;
@@ -140,6 +146,7 @@ impl Rows {
 
     /// Numbers the next shelf's items.
     pub(in crate::app) fn push(&mut self, shelf: &Shelf) {
+        self.likes = None;
         let index = self.starts.len();
         self.starts.push(self.len);
         self.len += shelf.items.len();
@@ -153,7 +160,37 @@ impl Rows {
         }
     }
 
-    pub(in crate::app) fn get<'a>(&self, shelves: &'a [Shelf], row: usize) -> Option<&'a Item> {
+    pub(in crate::app) fn get<'a>(&'a self, shelves: &'a [Shelf], row: usize) -> Option<Row<'a>> {
+        if let Some(likes) = &self.likes {
+            return likes.get(row).map(|song| Row::Track(song));
+        }
+        self.shelf_item(shelves, row).map(Row::from)
+    }
+
+    /// Rows requested by the list are always within its current bounds.
+    pub(in crate::app) fn at<'a>(&'a self, shelves: &'a [Shelf], row: usize) -> Row<'a> {
+        if let Some(likes) = &self.likes {
+            return Row::Track(&likes[row]);
+        }
+        let shelf = self.starts.partition_point(|start| *start <= row) - 1;
+        Row::from(&shelves[shelf].items[row - self.starts[shelf]])
+    }
+
+    pub(in crate::app) fn iter<'a>(
+        &'a self,
+        shelves: &'a [Shelf],
+    ) -> impl Iterator<Item = Row<'a>> {
+        self.likes
+            .iter()
+            .flat_map(|songs| songs.iter().map(|t| Row::Track(t)))
+            .chain(self.shelf_items(shelves).map(Row::from))
+    }
+
+    pub(in crate::app) fn shelf_item<'a>(
+        &self,
+        shelves: &'a [Shelf],
+        row: usize,
+    ) -> Option<&'a Item> {
         if row >= self.len {
             return None;
         }
@@ -161,20 +198,17 @@ impl Rows {
         shelves.get(shelf)?.items.get(row - self.starts[shelf])
     }
 
-    /// Like `get`, for a row the caller knows exists, such as one in the list rows.
-    pub(in crate::app) fn at<'a>(&self, shelves: &'a [Shelf], row: usize) -> &'a Item {
-        let shelf = self.starts.partition_point(|start| *start <= row) - 1;
-        &shelves[shelf].items[row - self.starts[shelf]]
-    }
-
-    pub(in crate::app) fn iter<'a>(&self, shelves: &'a [Shelf]) -> impl Iterator<Item = &'a Item> {
+    pub(in crate::app) fn shelf_items<'a>(
+        &self,
+        shelves: &'a [Shelf],
+    ) -> impl Iterator<Item = &'a Item> {
         shelves
             .iter()
             .take(self.starts.len())
             .flat_map(|shelf| &shelf.items)
     }
 
-    pub(in crate::app) fn iter_from<'a>(
+    pub(in crate::app) fn shelf_items_from<'a>(
         &self,
         shelves: &'a [Shelf],
         start: usize,
@@ -1884,7 +1918,7 @@ impl Music {
     ) -> Div {
         let first = row * grid.columns;
         let items = self
-            .row_items_from(first)
+            .shelf_items_from(first)
             .take(grid.columns)
             .cloned()
             .collect::<Vec<_>>();
@@ -1947,7 +1981,7 @@ struct CardGrid {
 #[cfg(test)]
 mod tests {
     use super::{DetailList, Rows, remap_index};
-    use crate::catalog::{Collection, Item, Shelf, ShelfLayout, Track};
+    use crate::catalog::{Collection, Item, Row, Shelf, ShelfLayout, Track};
     use gpui::{ListOffset, px};
 
     fn collection_item(id: &str) -> Item {
@@ -2007,8 +2041,11 @@ mod tests {
         assert!(!rows.all_collections());
 
         for start in 0..=rows.len() + 1 {
-            let expected: Vec<_> = rows.iter(&shelves).skip(start).map(Item::id).collect();
-            let actual: Vec<_> = rows.iter_from(&shelves, start).map(Item::id).collect();
+            let expected: Vec<_> = rows.iter(&shelves).skip(start).map(Row::id).collect();
+            let actual: Vec<_> = rows
+                .shelf_items_from(&shelves, start)
+                .map(Item::id)
+                .collect();
             assert_eq!(actual, expected, "start={start}");
         }
 
@@ -2018,7 +2055,7 @@ mod tests {
 
         rows.clear();
         assert!(!rows.all_collections());
-        assert_eq!(rows.iter_from(&shelves, 0).count(), 0);
+        assert_eq!(rows.shelf_items_from(&shelves, 0).count(), 0);
     }
 
     #[test]

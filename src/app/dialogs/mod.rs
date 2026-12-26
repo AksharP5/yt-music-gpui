@@ -689,9 +689,11 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.row_item(index).cloned() {
-            Some(Item::Track(track)) => self.open_track_menu(track, Some(index), window, cx),
-            Some(Item::Collection(collection)) => self.open_collection_menu(collection, window, cx),
+        match self.row_item(index) {
+            Some(Row::Track(track)) => self.open_track_menu(track.clone(), Some(index), window, cx),
+            Some(Row::Collection(collection)) => {
+                self.open_collection_menu(collection.clone(), window, cx)
+            }
             _ => {}
         }
     }

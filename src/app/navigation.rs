@@ -156,14 +156,14 @@ impl Route {
     }
 
     /// The page a card or row for `item` opens, unless it plays instead.
-    pub(in crate::app) fn of_item(item: &Item) -> Option<Self> {
-        match item {
-            Item::Navigation(link) => Some(Self::Browse(link.clone())),
-            Item::Collection(collection) => Some(Self::Browse(BrowseLink::new(
+    pub(in crate::app) fn of_item<'a>(item: impl Into<Row<'a>>) -> Option<Self> {
+        match item.into() {
+            Row::Navigation(link) => Some(Self::Browse(link.clone())),
+            Row::Collection(collection) => Some(Self::Browse(BrowseLink::new(
                 collection.id.clone(),
                 collection.title.clone(),
             ))),
-            Item::Track(_) => None,
+            Row::Track(_) => None,
         }
     }
 
@@ -1575,20 +1575,24 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn row_item(&self, row: usize) -> Option<&Item> {
+    pub(in crate::app) fn guest_likes(&self) -> bool {
+        self.route == Route::Liked && self.account.is_none()
+    }
+
+    pub(in crate::app) fn row_item(&self, row: usize) -> Option<Row<'_>> {
         self.rows.get(&self.page.shelves, row)
     }
 
-    pub(in crate::app) fn row_at(&self, row: usize) -> &Item {
+    pub(in crate::app) fn row_at(&self, row: usize) -> Row<'_> {
         self.rows.at(&self.page.shelves, row)
     }
 
-    pub(in crate::app) fn row_items(&self) -> impl Iterator<Item = &Item> {
+    pub(in crate::app) fn row_items(&self) -> impl Iterator<Item = Row<'_>> {
         self.rows.iter(&self.page.shelves)
     }
 
-    pub(in crate::app) fn row_items_from(&self, start: usize) -> impl Iterator<Item = &Item> {
-        self.rows.iter_from(&self.page.shelves, start)
+    pub(in crate::app) fn shelf_items_from(&self, start: usize) -> impl Iterator<Item = &Item> {
+        self.rows.shelf_items_from(&self.page.shelves, start)
     }
 
     fn rebuild_row_indices(&mut self) {
@@ -1596,14 +1600,23 @@ impl Music {
         {
             self.row_rebuilds += 1;
         }
-        self.rows.clear();
         self.list_rows.clear();
         self.detail_list.has_grid_shelf = false;
-        self.append_rows(0);
+        if self.guest_likes() {
+            self.rows.set_likes(self.library.liked.snapshot());
+        } else {
+            self.rows.clear();
+            self.append_rows(0);
+        }
         if let Some(overlay) = &mut self.overlay
             && let Overlay::Track { track, index, .. } = &mut overlay.kind
         {
-            *index = self.rows.iter(&self.page.shelves).position(|item| matches!(item, Item::Track(current) if current.id == track.id && current.details.set_video_id == track.details.set_video_id));
+            *index = self.rows.iter(&self.page.shelves).position(|item| {
+                item.track().is_some_and(|current| {
+                    current.id == track.id
+                        && current.details.set_video_id == track.details.set_video_id
+                })
+            });
         }
     }
 
@@ -1709,7 +1722,7 @@ impl Music {
             build_history_list_rows(&self.page.shelves, &mut self.list_rows);
         }
         if let Some(find) = self.playlist_find.as_ref().filter(|find| find.filtering()) {
-            self.list_rows = find.filtered_rows(self.row_items());
+            self.list_rows = find.filtered_rows(self.rows.shelf_items(&self.page.shelves));
             return 0;
         }
         self.append_suggestion_rows();
@@ -1717,48 +1730,34 @@ impl Music {
     }
 
     pub(super) fn toggle_guest_like(&mut self, track: &Track) {
-        let added = self.library.liked.toggle(track);
-        if self.route != Route::Liked {
+        let visible = self.guest_likes();
+        if visible {
+            // Release the page's snapshot before editing, so it can be changed in place.
+            self.rows.clear();
+        }
+        let list = &mut self.detail_list;
+        let added = self.library.liked.toggle(track, |row| {
+            if visible {
+                list.splice(row..row + 1, 0);
+            }
+        });
+        if !visible {
             return;
         }
-        let [shelf] = self.page.shelves.as_mut_slice() else {
-            return self.refresh_local();
-        };
-        let list = &mut self.detail_list;
-        if let Some(song) = added {
-            shelf.items.insert(0, Item::Track(song.clone()));
+        if added {
             let top = list.state.logical_scroll_top();
             list.splice(0..0, 1);
             // Show the new like at the top. Farther down, keep the same song in view.
             if top.item_ix == 0 && top.offset_in_item == px(0.) {
                 list.state.scroll_to(top);
             }
-        } else {
-            let mut row = 0;
-            shelf.items.retain(|item| {
-                if item.id() == track.id {
-                    list.splice(row..row + 1, 0);
-                    return false;
-                }
-                row += 1;
-                true
-            });
         }
         self.rebuild_row_indices();
     }
 
     pub(in crate::app) fn refresh_local(&mut self) {
         let (title, rows, library) = match self.route {
-            Route::Liked => (
-                "Liked songs",
-                self.library
-                    .liked
-                    .iter()
-                    .cloned()
-                    .map(Item::Track)
-                    .collect(),
-                None,
-            ),
+            Route::Liked => ("Liked songs", Vec::new(), None),
             Route::Recent => (
                 "Recently played",
                 self.library

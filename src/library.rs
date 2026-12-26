@@ -62,6 +62,10 @@ impl LikedSongs {
         self.tracks.iter().map(Arc::as_ref)
     }
 
+    pub(crate) fn snapshot(&self) -> Arc<Vec<Arc<Track>>> {
+        self.tracks.clone()
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.ids
             .get_or_init(|| self.iter().map(|t| t.id.clone()).collect())
@@ -70,7 +74,7 @@ impl LikedSongs {
 
     pub(crate) fn playable(&self) -> Arc<Vec<Arc<Track>>> {
         if self.iter().all(|track| !track.details.unavailable) {
-            return self.tracks.clone();
+            return self.snapshot();
         }
         Arc::new(
             self.tracks
@@ -81,16 +85,25 @@ impl LikedSongs {
         )
     }
 
-    /// Returns the stored song on a like, or None on an unlike.
-    pub fn toggle(&mut self, track: &Track) -> Option<&Track> {
+    /// Report removed rows in list order, accounting for earlier removals.
+    /// Returns true when a new song was inserted at the front.
+    pub fn toggle(&mut self, track: &Track, mut on_remove: impl FnMut(usize)) -> bool {
         let liked = self.contains(&track.id);
         let tracks = Arc::make_mut(&mut self.tracks);
         if liked {
-            tracks.retain(|t| t.id != track.id);
+            let mut row = 0;
+            tracks.retain(|song| {
+                if song.id == track.id {
+                    on_remove(row);
+                    return false;
+                }
+                row += 1;
+                true
+            });
             if let Some(ids) = self.ids.get_mut() {
                 ids.remove(&track.id);
             }
-            None
+            false
         } else {
             if let Some(ids) = self.ids.get_mut() {
                 ids.insert(track.id.clone());
@@ -99,7 +112,7 @@ impl LikedSongs {
             let mut track = track.clone();
             track.details.set_video_id = None;
             tracks.insert(0, Arc::new(track));
-            tracks.first().map(Arc::as_ref)
+            true
         }
     }
 
@@ -1426,8 +1439,8 @@ mod tests {
         let snapshot = likes.clone();
         let mut song = track("c");
         song.details.set_video_id = Some("playlist-row".into());
-        likes.toggle(&song);
-        likes.toggle(&track("a"));
+        likes.toggle(&song, |_| {});
+        likes.toggle(&track("a"), |_| {});
         assert!(!likes.contains("a"));
         assert!(likes.contains("c"));
         assert!(snapshot.contains("a"));
@@ -1486,7 +1499,7 @@ mod tests {
             details: Default::default(),
         };
         assert!(library.toggle_saved(album.clone()));
-        library.liked.toggle(&track("first"));
+        library.liked.toggle(&track("first"), |_| {});
         writer.save(&library);
         writing
             .recv_timeout(std::time::Duration::from_secs(10))
@@ -1502,7 +1515,7 @@ mod tests {
             "a save copied the albums"
         );
         assert!(!library.toggle_saved(album));
-        library.liked.toggle(&track("second"));
+        library.liked.toggle(&track("second"), |_| {});
         release.send(()).unwrap();
         let read = || serde_json::from_slice::<Library>(&fs::read(&path).unwrap()).unwrap();
         writer.save(&library);

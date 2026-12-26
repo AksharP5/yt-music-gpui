@@ -347,14 +347,8 @@ fn a_guest_liked_copy_pauses_the_other_playing_copy_from_liked_music() -> anyhow
         });
         ui.frame().await;
         let art = ui.update(|view, window, _| {
-            assert_eq!(view.page.tracks().len(), 1);
-            let row = view
-                .list_rows
-                .iter()
-                .position(|row| matches!(row, crate::app::ListRow::Item(0)))
-                .unwrap()
-                + usize::from(view.detail_list.inline_header);
-            let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
+            assert_eq!(view.rows.len(), 1);
+            let bounds = view.detail_list.state.bounds_for_item(0).unwrap();
             // The local list starts at the page inset; the artwork is 48 px, 8 px in.
             point(
                 bounds.left() + px(view.page_layout(window).inset + 32.),
@@ -782,7 +776,7 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
         assert_eq!(view.page.title, title, "Playlist title");
         assert_eq!(view.page.description, DESCRIPTION);
         assert_eq!(view.page.privacy.as_deref(), Some("PRIVATE"));
-        let [Item::Track(track)] = view.row_items().collect::<Vec<_>>()[..] else {
+        let [crate::catalog::Row::Track(track)] = view.row_items().collect::<Vec<_>>()[..] else {
             panic!("The playlist must still show one track");
         };
         assert_eq!(track.details.set_video_id.as_deref(), Some("occurrence-0"));

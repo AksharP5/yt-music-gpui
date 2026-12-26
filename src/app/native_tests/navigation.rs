@@ -1005,6 +1005,28 @@ fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native window with isolated guest data"]
+fn guest_likes_redraw_shared_artwork_when_the_cover_arrives() -> Result<()> {
+    check_cache(|view, window, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        let cover = "https://img.invalid/cover";
+        let mut song = crate::app::sync::tests::page(1, false).tracks().remove(0);
+        song.thumbnail = Some(cover.into());
+        view.library.liked = vec![song.clone()].into();
+        view.library.queue.replace(vec![song.clone()], 0);
+        view.navigate(Route::Liked, cx);
+
+        let targets = view.artwork_targets(cover, false, Some(window), cx);
+        assert!(targets.player_bar && targets.content);
+
+        view.toggle_like(&song, cx);
+        let targets = view.artwork_targets(cover, false, Some(window), cx);
+        assert!(targets.player_bar && !targets.content);
+    })
+}
+
+#[test]
+#[ignore = "requires a native window with isolated guest data"]
 fn guest_likes_queue_skips_unavailable_songs_and_survives_unlikes() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;
@@ -1017,6 +1039,10 @@ fn guest_likes_queue_skips_unavailable_songs_and_survives_unlikes() -> Result<()
         let selected = songs[2].clone();
         view.library.liked = songs.into();
         view.navigate(Route::Liked, cx);
+        assert!(std::ptr::eq(
+            view.row_at(2).track().unwrap(),
+            view.library.liked.iter().next_back().unwrap()
+        ));
         view.play_item(2, cx);
         assert_eq!(requests().len(), 1);
         assert_eq!(
@@ -1040,7 +1066,7 @@ fn guest_likes_queue_skips_unavailable_songs_and_survives_unlikes() -> Result<()
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_like_edits_keep_the_same_song_in_view() -> Result<()> {
-    check_cache(|view, _, cx| {
+    check_cache(|view, window, cx| {
         view.account = None;
         view.clear_account_state(cx);
         let songs = page("Songs", "tail").tracks();
@@ -1052,10 +1078,14 @@ fn guest_like_edits_keep_the_same_song_in_view() -> Result<()> {
             offset_in_item: px(12.),
         });
         let visible = view.row_at(0).id().to_owned();
+        view.open_item_menu(0, window, cx);
         for expected in [100, 99] {
             view.toggle_like(new_like, cx);
             let top = view.detail_list.state.logical_scroll_top();
             assert_eq!(view.row_at(top.item_ix).id(), visible);
+            assert!(
+                matches!(view.overlay_kind(), Some(Overlay::Track { index: Some(index), .. }) if *index == top.item_ix)
+            );
             assert_eq!(top.offset_in_item, px(12.));
             assert_eq!(view.detail_list.state.item_count(), expected);
             assert!(
@@ -1092,7 +1122,7 @@ fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<
         assert!(view.back.last().unwrap().page.is_none());
 
         let removed = view.library.liked.iter().next_back().unwrap().clone();
-        view.library.liked.toggle(&removed);
+        view.library.liked.toggle(&removed, |_| {});
         view.go_back(cx);
         assert_eq!(view.rows.len(), view.library.liked.iter().len());
         assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 30);
@@ -1443,7 +1473,7 @@ fn playlist_edits_and_account_switches_keep_stale_pages_off_disk() -> Result<()>
         let key = CacheKey::browse_id("VLPLedited");
         assert!(view.disk_page_cache.has_entry(&view.cache_scope(), key));
         let song = view.row_items().find_map(|item| match item {
-            crate::catalog::Item::Track(track) => Some(track.clone()),
+            crate::catalog::Row::Track(track) => Some(track.clone()),
             _ => None,
         });
         confirm(
@@ -2615,7 +2645,7 @@ fn default_order_revalidation_clears_the_sort_on_an_expired_revisit() -> Result<
 #[ignore = "requires a native window and isolated guest data"]
 fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Result<()> {
     use crate::catalog::{
-        Item, parse_page,
+        Row, parse_page,
         tests::{episode_row, library_page},
     };
     use serde_json::json;
@@ -2678,7 +2708,7 @@ fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Re
             view.navigate(Route::Library(section), cx);
             assert_eq!(view.row_at(0).id(), item);
         }
-        let Item::Collection(show) = &view.row_at(0) else {
+        let Row::Collection(show) = view.row_at(0) else {
             panic!("expected a saved show")
         };
         assert!(view.is_saved(show));
@@ -4895,7 +4925,7 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
                 let crate::app::ListRow::Item(index) = row else {
                     panic!("Expected a song row")
                 };
-                let crate::catalog::Item::Track(song) = &view.row_at(*index) else {
+                let crate::catalog::Row::Track(song) = view.row_at(*index) else {
                     panic!("Expected a song")
                 };
                 Some((

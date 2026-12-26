@@ -350,7 +350,10 @@ impl Music {
             (Some(id), Some(index)) if self.page.editable => Some(PlaylistMenuRow {
                 id: id.to_owned(),
                 moves: playlist_move_targets(
-                    &self.row_items().collect::<Vec<_>>(),
+                    &self
+                        .rows
+                        .shelf_items(&self.page.shelves)
+                        .collect::<Vec<_>>(),
                     index,
                     self.page.continuation.is_some(),
                 )

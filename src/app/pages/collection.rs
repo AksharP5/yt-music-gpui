@@ -217,8 +217,8 @@ impl Music {
                                     query,
                                     &view.list_rows,
                                     total,
-                                    |index| view.rows.get(&view.page.shelves, index),
-                                    || view.rows.iter(&view.page.shelves),
+                                    |index| view.rows.shelf_item(&view.page.shelves, index),
+                                    || view.rows.shelf_items(&view.page.shelves),
                                 )
                             });
                             if let Some(rows) = next_rows {
@@ -388,7 +388,7 @@ impl Music {
         if let Route::Browse(link) = &self.route
             && link.id.starts_with("MPED")
             && self.rows.len() == 1
-            && let Some(Item::Track(track)) = self.row_item(0)
+            && let Some(Row::Track(track)) = self.row_item(0)
             && track.details.episode.is_some()
         {
             Some(track)
@@ -570,7 +570,7 @@ impl Music {
         let small = text_size < 16.;
         let header = self.page.header.clone();
         let title = self.page.title.clone();
-        let has_tracks = self.row_items().any(|item| matches!(item, Item::Track(_)));
+        let has_tracks = self.row_items().any(|item| matches!(item, Row::Track(_)));
         let collection = self.page_collection();
         let episode = self.page_episode().cloned();
         let podcast = self.route.is_podcast_show();
@@ -1039,7 +1039,7 @@ impl Music {
                 .bg(self.theme.panel),
             );
         } else if self.rows.len() == 1
-            && let Some(Item::Track(track)) = self.row_item(0)
+            && let Some(Row::Track(track)) = self.row_item(0)
             && track
                 .details
                 .episode
@@ -1384,7 +1384,7 @@ impl Music {
         }
         if let Some(query) = self.page_shuffle() {
             self.press_queue(&query);
-        } else if let Some(first) = self.row_items().find_map(Item::playable_track) {
+        } else if let Some(first) = self.row_items().find_map(Row::playable_track) {
             self.press_song(&first.id);
         }
     }
@@ -1416,7 +1416,7 @@ impl Music {
     ) -> Div {
         let (title_size, title_line) = layout.title();
         let play = !matches!(self.route, Route::Browse(_))
-            && self.row_items().any(|item| matches!(item, Item::Track(_)));
+            && self.row_items().any(|item| matches!(item, Row::Track(_)));
         let country = self
             .page
             .countries
