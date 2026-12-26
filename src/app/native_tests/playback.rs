@@ -856,6 +856,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
             view.player = Some(player);
             let ids = ["aaaaaaaaaaa", "bbbbbbbbbbb"];
             let mut songs = crate::queue_source::tests::watch(&ids, None, None).queue;
+            songs[0].duration = Some(180);
             let episode = &mut songs[1];
             episode.details.episode = Some(Default::default());
             episode.duration = Some(100);
@@ -863,6 +864,16 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                 .positions
                 .set("guest", episode, 24., 100., false);
             view.library.queue.replace(songs, 0);
+
+            // A queue reopened at 0:00 has no saved position yet.
+            view.seek_by(10., cx);
+            assert_eq!(view.playback_position(), 10.);
+            assert!(
+                requests().is_empty(),
+                "Seeking before Play must stay silent"
+            );
+            view.toggle_play(cx);
+            assert_eq!(requests(), [(10., false)]);
 
             for seek in [None, Some(0.), Some(13.)] {
                 for stop in [false, true] {

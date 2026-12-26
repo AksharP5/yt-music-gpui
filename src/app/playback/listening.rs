@@ -409,24 +409,29 @@ impl Music {
 
     /// Moves the restored position while nothing is loaded, so a seek before Play sticks.
     pub(in crate::app) fn seek_restored(&mut self, seconds: f64) -> bool {
-        let Some((position, synced)) = self
-            .listening
-            .seek_restored_to(self.library.queue.current(), seconds)
-        else {
+        let Some(track) = self.library.queue.current() else {
+            return false;
+        };
+        // At 0:00 there is no checkpoint to move until the first seek.
+        if self.listening.restored.is_none()
+            && self.playback == Playback::Stopped
+            && self.pending_advance.is_none()
+        {
+            self.listening.restored =
+                ListeningState::last_position_for(track, seconds, self.measured_duration.as_ref());
+        }
+        let Some((position, synced)) = self.listening.seek_restored_to(Some(track), seconds) else {
             return false;
         };
         self.position = position;
         self.library.last_position = synced;
-        let scope = self.listening_scope();
-        if let Some(track) = self.library.queue.current() {
-            self.library.positions.set(
-                &scope,
-                track,
-                position,
-                transport::track_duration(track, self.measured_duration.as_ref()),
-                false,
-            );
-        }
+        self.library.positions.set(
+            &self.listening_scope(),
+            track,
+            position,
+            transport::track_duration(track, self.measured_duration.as_ref()),
+            false,
+        );
         self.save_positions();
         true
     }
