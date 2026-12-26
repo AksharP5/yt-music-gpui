@@ -794,6 +794,10 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                 },
                 cx,
             );
+            // A scheduled check can come due during a manual install.
+            view.check_for_updates_with(false, || CheckOutcome::UpToDate, cx);
+            assert!(view.update_check_in_flight.is_none());
+            assert!(view.update_timer.is_none());
         });
         settle(&mut ui, |view| {
             !matches!(view.update_status, UpdateStatus::Installing(_))
@@ -809,6 +813,14 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                 }
             );
             assert_eq!(view.library.failed_update, None);
+            assert!(
+                view.update_timer.is_some(),
+                "The updater must keep checking"
+            );
+            assert_eq!(
+                crate::updates::next_delay(view.update_failures, None),
+                Duration::from_secs(15 * 60)
+            );
         });
 
         // So does GitHub's limit on requests, which it reports as 403
@@ -849,6 +861,10 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
                 }
             );
             assert_eq!(view.library.failed_update, None);
+            assert_eq!(
+                crate::updates::next_delay(view.update_failures, None),
+                Duration::from_secs(30 * 60)
+            );
         });
 
         // 1b. A release whose copy never replaced the app is remembered: a later check of it,
@@ -896,6 +912,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         let ok_release = release.clone();
         ui.update(|view, _, cx| {
             view.install_update_with(ok_release, || Ok(()), cx);
+            view.set_check_updates(false, cx);
         });
         settle(&mut ui, |view| {
             !matches!(view.update_status, UpdateStatus::Installing(_))
@@ -904,6 +921,7 @@ fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
         ui.update(|view, _, cx| {
             assert_eq!(view.update_status, UpdateStatus::ReadyToRestart(release));
             assert_eq!(view.library.installer_required_update, None);
+            assert!(view.update_timer.is_none(), "Automatic checks stayed off");
             view.overlay = None;
             cx.notify();
         });
