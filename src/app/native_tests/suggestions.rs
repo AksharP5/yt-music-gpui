@@ -633,7 +633,7 @@ fn suggestions_add_keeps_clicked_metadata_after_refresh_and_navigation() -> Resu
         });
         ui.update(|view, window, cx| {
             let account::Command::Apply { session, mutation } = pending.try_recv().unwrap() else { panic!("Expected Add") };
-            assert!(matches!(&*mutation, Mutation::AddToPlaylist { id, tracks, .. } if id == "suggestions" && tracks == std::slice::from_ref(&selected)));
+            assert!(matches!(&*mutation, Mutation::AddToPlaylist { id, tracks, .. } if id == "suggestions" && matches!(tracks.as_slice(), [track] if **track == selected)));
             view.refresh_suggestions(cx);
             let read = view.catalog_requests.pending.try_recv().unwrap();
             deliver(view, read, Ok(batch(view, "New batch")), window, cx);
@@ -690,7 +690,7 @@ fn confirming_suggestion_add_does_not_focus_a_different_song() -> Result<()> {
                 panic!("Expected Add to playlist");
             };
             assert!(matches!(tracks.as_slice(), [track] if track.id == selected));
-            let added = super::sync::with_occurrence(tracks[0].clone(), "added-occurrence");
+            let added = super::sync::with_occurrence((*tracks[0]).clone(), "added-occurrence");
             view.account_event(
                 account::Event::Applied {
                     session,

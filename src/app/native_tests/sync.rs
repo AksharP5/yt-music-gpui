@@ -99,7 +99,7 @@ fn added_row(
         session: view.account.as_ref().unwrap().session.clone(),
         mutation: Box::new(Mutation::AddToPlaylist {
             id: id.into(),
-            tracks: vec![track.clone()],
+            tracks: crate::library::shared_tracks([track.clone()]),
             duplicates,
         }),
         result: Ok(Effect::PlaylistAdded {
@@ -333,7 +333,7 @@ fn submit_playlist_edit(
             (
                 Mutation::AddToPlaylist {
                     id: id.into(),
-                    tracks: vec![track.clone()],
+                    tracks: crate::library::shared_tracks([track.clone()]),
                     duplicates: true,
                 },
                 Effect::PlaylistAdded {
@@ -2128,7 +2128,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert_eq!(view.library.queue.index,Some(2),"Disliking the current song skips it and other disliked songs");
                 while commands.try_recv().is_ok() {}
                 view.error = None;
-                let add = Mutation::AddToPlaylist { id:"VLsynthetic".into(),tracks:vec![track.clone()],duplicates:false };
+                let add = Mutation::AddToPlaylist { id:"VLsynthetic".into(),tracks:crate::library::shared_tracks([track.clone()]),duplicates:false };
                 assert!(view.mutate(add.clone(),cx));
                 let session = view.account.as_ref().unwrap().session.clone();
                 view.account_event(account::Event::Applied { session,mutation:Box::new(add),result:Ok(Effect::AlreadyAdded),session_rejected:false },Some(window),cx);

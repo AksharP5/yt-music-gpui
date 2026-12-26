@@ -12,6 +12,7 @@ use super::playback::queue::CollectionTrackSource;
 use super::*;
 use crate::account::HomeCard;
 use crate::catalog::{ArtistRecommendations, CreditRun, Dismissal, DismissalKind, DismissalUndo};
+use crate::library::{SharedTracks, shared_tracks};
 use crate::playlist_choices::{ChoiceList, Destination};
 use cover::Cover;
 use share::Share;
@@ -124,7 +125,7 @@ pub(in crate::app) enum Overlay {
     Selection,
     PlaylistPicker {
         /// One song from its menu, or the whole queue from Up next's Save.
-        tracks: Vec<Track>,
+        tracks: SharedTracks,
         error: Option<String>,
     },
     PlaylistForm {
@@ -380,6 +381,15 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.playlist_picker_for_snapshot(shared_tracks(tracks), window, cx);
+    }
+
+    pub(in crate::app) fn playlist_picker_for_snapshot(
+        &mut self,
+        tracks: SharedTracks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.error = None;
         self.picker_scroll = UniformListScrollHandle::new();
         self.picker_focus = VirtualListFocus::default();
@@ -398,8 +408,7 @@ impl Music {
         let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
             return;
         };
-        let video_ids = tracks.iter().map(|track| track.id.clone()).collect();
-        self.request(Query::PlaylistChoices(video_ids), cx);
+        self.request(Query::PlaylistChoices(tracks.clone()), cx);
     }
 
     pub(in crate::app) fn record_recent_playlist(&mut self, id: &str) {
@@ -493,7 +502,7 @@ impl Music {
                     return;
                 };
                 Mutation::RateSong {
-                    track: track.clone(),
+                    track: track.as_ref().clone(),
                     rating: Rating::Like,
                 }
             }
@@ -2376,7 +2385,7 @@ impl Music {
 pub(in crate::app) enum ToastAction {
     AddDuplicate {
         id: String,
-        tracks: Vec<Track>,
+        tracks: SharedTracks,
     },
     UnhideArtist {
         artist: String,

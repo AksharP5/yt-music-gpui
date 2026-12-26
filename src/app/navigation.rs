@@ -207,7 +207,7 @@ pub(in crate::app) enum Query {
     PrefetchHistory,
     SidebarPlaylists,
     SidebarMore(Continuation),
-    PlaylistChoices(Vec<String>),
+    PlaylistChoices(crate::library::SharedTracks),
     PlaylistMetadata(sync::PlaylistRefresh),
     PlaylistSuggestions {
         playlist: BrowseLink,
@@ -1914,7 +1914,7 @@ impl Music {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Query::PlaylistChoices(video_ids) = &response.job.query else {
+        let Query::PlaylistChoices(requested) = &response.job.query else {
             return;
         };
         let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
@@ -1928,7 +1928,7 @@ impl Music {
                     .as_ref()
                     .is_some_and(|session| Arc::ptr_eq(session, &account.session))
             })
-            || !tracks.iter().map(|track| &track.id).eq(video_ids)
+            || !Arc::ptr_eq(tracks, requested)
             || !self
                 .catalog_requests
                 .finish(CatalogTarget::PlaylistChoices, response.job.id)
@@ -2927,9 +2927,12 @@ impl CatalogRequests {
                         });
                         CatalogEvent::Suggestions(CatalogResult::from_read(job, result))
                     }
-                    Query::PlaylistChoices(video_ids) => {
-                        let result =
-                            catalog.and_then(|catalog| catalog.playlist_choices(video_ids));
+                    Query::PlaylistChoices(tracks) => {
+                        let result = catalog.and_then(|catalog| {
+                            let ids: Vec<_> =
+                                tracks.iter().map(|track| track.id.as_str()).collect();
+                            catalog.playlist_choices(&ids)
+                        });
                         CatalogEvent::PlaylistChoices(CatalogResult::from_read(job, result))
                     }
                     query => {

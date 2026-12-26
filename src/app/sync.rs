@@ -2697,7 +2697,7 @@ pub(super) mod tests {
         assert!(
             pages(Mutation::AddToPlaylist {
                 id: "LM".into(),
-                tracks: vec![song.clone()],
+                tracks: crate::library::shared_tracks([song.clone()]),
                 duplicates: false,
             })
             .is_empty()
@@ -2748,7 +2748,7 @@ pub(super) mod tests {
                 },
                 Mutation::AddToPlaylist {
                     id: id.into(),
-                    tracks: vec![episode.clone()],
+                    tracks: crate::library::shared_tracks([episode.clone()]),
                     duplicates: false,
                 },
             ] {
@@ -2775,7 +2775,7 @@ pub(super) mod tests {
                 },
                 Mutation::AddToPlaylist {
                     id: id.into(),
-                    tracks: vec![song.clone()],
+                    tracks: crate::library::shared_tracks([song.clone()]),
                     duplicates: false,
                 },
             ] {

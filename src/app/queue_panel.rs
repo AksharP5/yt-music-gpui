@@ -403,8 +403,11 @@ impl Music {
                                     }
                                     return;
                                 }
-                                let tracks = view.library.queue.iter().cloned().collect();
-                                view.playlist_picker(tracks, window, cx);
+                                view.playlist_picker_for_snapshot(
+                                    view.library.queue.tracks.clone(),
+                                    window,
+                                    cx,
+                                );
                             })),
                     ),
             )

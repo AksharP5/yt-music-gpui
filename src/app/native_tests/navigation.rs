@@ -218,7 +218,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                     session: view.account.as_ref().unwrap().session.clone(),
                     mutation: Box::new(Mutation::AddToPlaylist {
                         id: "destination".into(),
-                        tracks: vec![track.clone()],
+                        tracks: crate::library::shared_tracks([track.clone()]),
                         duplicates: false,
                     }),
                     result: Ok(Effect::PlaylistAdded {
@@ -263,7 +263,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                         session: view.account.as_ref().unwrap().session.clone(),
                         mutation: Box::new(Mutation::AddToPlaylist {
                             id: "destination".into(),
-                            tracks: vec![track.clone()],
+                            tracks: crate::library::shared_tracks([track.clone()]),
                             duplicates: false,
                         }),
                         result: Ok(Effect::PlaylistAdded {
@@ -923,7 +923,7 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
         assert!(view.mutate(
             Mutation::AddToPlaylist {
                 id: "PLquick".into(),
-                tracks: vec![super::account::track("00000000000")],
+                tracks: crate::library::shared_tracks([super::account::track("00000000000")]),
                 duplicates: false,
             },
             cx,
@@ -3275,7 +3275,7 @@ fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> R
                         session: view.account.as_ref().unwrap().session.clone(),
                         mutation: Box::new(Mutation::AddToPlaylist {
                             id: "synthetic0".into(),
-                            tracks: vec![track.clone()],
+                            tracks: crate::library::shared_tracks([track.clone()]),
                             duplicates: false,
                         }),
                         result: Ok(Effect::PlaylistAdded {
@@ -3460,7 +3460,7 @@ fn save_to_playlist_recent_shelf_promotes_saved_playlist_and_saves_on_click() ->
                     session: view.account.as_ref().unwrap().session.clone(),
                     mutation: Box::new(Mutation::AddToPlaylist {
                         id: "recent2".into(),
-                        tracks: vec![track.clone()],
+                        tracks: crate::library::shared_tracks([track.clone()]),
                         duplicates: false,
                     }),
                     result: Ok(Effect::PlaylistAdded {
@@ -3617,7 +3617,7 @@ fn playlist_choices_ignore_closed_reopened_and_changed_account_responses() -> Re
 
         let mut reversed = current.clone();
         reversed.query =
-            Query::PlaylistChoices(tracks.iter().rev().map(|track| track.id.clone()).collect());
+            Query::PlaylistChoices(crate::library::shared_tracks(tracks.iter().rev().cloned()));
         view.playlist_choices_result(response(reversed, "Wrong song order"), Some(window), cx);
         assert!(view.catalog_requests.playlist_choices.is_none());
 
@@ -3821,7 +3821,9 @@ fn already_added_shows_action_toast_and_retries_duplicate_save() -> Result<()> {
                     session: view.account.as_ref().unwrap().session.clone(),
                     mutation: Box::new(Mutation::AddToPlaylist {
                         id: "PLduplicate".into(),
-                        tracks: vec![super::account::track("00000000000")],
+                        tracks: crate::library::shared_tracks([super::account::track(
+                            "00000000000",
+                        )]),
                         duplicates: false,
                     }),
                     result: Ok(Effect::AlreadyAdded),
@@ -4663,8 +4665,10 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                 track.title = format!("Queue song {index}");
             }
             view.library.queue.replace(tracks.clone(), 0);
-            view.playlist_picker(view.library.queue.iter().cloned().collect(), window, cx);
+            view.playlist_picker_for_snapshot(view.library.queue.tracks.clone(), window, cx);
             let _ = playlist_choices_job(view);
+            view.library.queue.track_mut(0).title = "Edited during selection".into();
+            view.library.queue.replace(playlist(1, false).tracks(), 0);
             tracks
         });
 
@@ -4676,7 +4680,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
         };
         assert!(
             matches!(&*mutation, Mutation::AddToPlaylist { id, tracks, duplicates: false }
-            if id == "PLtarget" && tracks == &songs)
+            if id == "PLtarget" && tracks.iter().map(Arc::as_ref).eq(&songs))
         );
 
         ui.update(|view, window, cx| {
@@ -4710,7 +4714,7 @@ fn saving_a_queue_keeps_its_songs_after_playback_changes() -> Result<()> {
                 let mut duplicate = songs[0].clone();
                 duplicate.title = "Another occurrence".into();
                 assert!(view.mutate(Mutation::AddToPlaylist {
-                    id: "PLtarget".into(), tracks: vec![duplicate.clone()], duplicates: true,
+                    id: "PLtarget".into(), tracks: crate::library::shared_tracks([duplicate.clone()]), duplicates: true,
                 }, cx));
                 let account::Command::Apply { session, mutation } = submitted.try_recv().unwrap() else {
                     panic!("Expected the later duplicate save");

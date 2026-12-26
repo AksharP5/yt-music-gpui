@@ -1105,9 +1105,7 @@ impl Music {
                                             view.library.queue.clear_account_state();
                                             match view.overlay_kind_mut() {
                                                 Some(Overlay::PlaylistPicker { tracks, error }) => {
-                                                    for track in tracks {
-                                                        track.details.clear_account_state();
-                                                    }
+                                                    crate::library::clear_track_accounts(tracks);
                                                     *error = None;
                                                     view.refresh_playlist_choices(cx);
                                                 }

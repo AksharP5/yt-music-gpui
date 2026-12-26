@@ -5,6 +5,7 @@ use crate::{
         Item, Page, Rating, Track, find, parse_page, valid_video_id,
     },
     comments::{MaybePosted, Thread, Vote, posted_comment},
+    library::SharedTracks,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -163,7 +164,7 @@ pub enum Mutation {
     },
     AddToPlaylist {
         id: String,
-        tracks: Vec<Track>,
+        tracks: SharedTracks,
         duplicates: bool,
     },
     RemoveFromPlaylist {
@@ -1502,7 +1503,7 @@ fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
         if !duplicates && duplicate_response(response) {
             return Ok(Effect::AlreadyAdded);
         }
-        let mut requested = tracks.iter().peekable();
+        let mut requested = tracks.iter().map(Arc::as_ref).peekable();
         let mut reordered: HashMap<&str, VecDeque<&Track>> = HashMap::new();
         let mut occurrences = HashSet::with_capacity(tracks.len());
         let mut additions = Vec::with_capacity(tracks.len());
@@ -1820,7 +1821,7 @@ mod tests {
         tracks[2].title = "Second copy".into();
         let mutation = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            tracks,
+            tracks: crate::library::shared_tracks(tracks),
             duplicates: true,
         };
         let mut response = json!({"playlistEditResults":[
@@ -1862,7 +1863,7 @@ mod tests {
         tracks[1].title = "Second source title".into();
         let mutation = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            tracks,
+            tracks: crate::library::shared_tracks(tracks),
             duplicates: true,
         };
         for results in [
@@ -1911,7 +1912,7 @@ mod tests {
         let catalog = Catalog::new().unwrap().for_session(Some(expected.clone()));
         let mutation = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            tracks: playlist_page(&["old"]).tracks(),
+            tracks: crate::library::shared_tracks(playlist_page(&["old"]).tracks()),
             duplicates: false,
         };
         let response = json!({"status":"STATUS_FAILED","actions":[{"addToToastAction":{"item":{"notificationActionRenderer":{"responseText":{"runs":[{"text":"This track is already in the playlist"}]}}}}}]});
@@ -1941,7 +1942,7 @@ mod tests {
         );
         let anyway = Mutation::AddToPlaylist {
             id: "PLedited".into(),
-            tracks: playlist_page(&["old"]).tracks(),
+            tracks: crate::library::shared_tracks(playlist_page(&["old"]).tracks()),
             duplicates: true,
         };
         let (_, body) = catalog.mutation_request(&anyway).unwrap();
