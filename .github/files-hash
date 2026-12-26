@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Hashes what CI's results depend on at COMMIT: every tracked file except the guides, plus the
+# README's shortcuts, which a test compares with the app. Two commits with the same hash
+# need testing only once. It lives here because main runs everything when .github changes.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $# == 1 ]] || { echo 'Usage: .github/files-hash COMMIT' >&2; exit 1; }
+files=$(git ls-tree -r "$1" | grep -vP '\t(docs/.*|(README|CONTRIBUTING|SECURITY)\.md)$')
+shortcuts=$(git show "$1:README.md" | sed -n '/^## Keyboard shortcuts$/,/^## /p')
+printf '%s\n' "$files" "$shortcuts" | sha256sum | cut -c -64

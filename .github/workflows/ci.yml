@@ -51,7 +51,7 @@ jobs:
           REPO: repos/${{ github.repository }}
         run: |
           tested() {
-            files=$(bin/checked-files HEAD | sha256sum | cut -d ' ' -f 1) &&
+            files=$(.github/files-hash HEAD) &&
               # Forks can upload any file under any name, so only this repository's runs count.
               run=$(gh api "$REPO/actions/artifacts?name=tested-$files" --jq '
                 [.artifacts[] | select(.expired == false and
@@ -233,10 +233,12 @@ jobs:
         run: |
           # Names a build by what went into it: the checked files, the compiler and the build script.
           name() {
-            { bin/checked-files "$1"; rustc -vV; cat bin/check-performance; } | sha256sum |
+            files=$(.github/files-hash "$1") || return
+            { echo "$files"; rustc -vV; cat bin/check-performance; } | sha256sum |
               sed "s/^\(.\{32\}\).*/performance-$MEASURE-\1/"
           }
-          echo "candidate=$(name HEAD)" >> "$GITHUB_OUTPUT"
+          candidate=$(name HEAD)
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
           base=$(name "$BASE")
           # Forks can upload any file under any name, so only this repository's runs count.
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$base" --jq '
@@ -317,7 +319,8 @@ jobs:
           persist-credentials: false
       - id: files
         run: |
-          echo "sha=$(bin/checked-files HEAD | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          sha=$(.github/files-hash HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$GITHUB_SHA" > tested
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
