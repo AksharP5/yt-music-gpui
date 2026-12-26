@@ -108,7 +108,7 @@ impl Music {
             );
             return;
         }
-        self.library.liked.toggle(track);
+        self.toggle_guest_like(track);
         self.finish_guest_edit(None, cx);
     }
 
@@ -171,6 +171,9 @@ impl Music {
             self.library.saved.insert(0, collection);
             true
         };
+        if matches!(self.route, Route::Saved | Route::Library(_)) {
+            self.refresh_local();
+        }
         self.finish_guest_edit(Some(saved), cx);
     }
 
@@ -182,7 +185,6 @@ impl Music {
         } else if let Some(saved) = collection_saved {
             self.show_library_toast(saved, cx);
         }
-        self.refresh_local();
         cx.notify();
     }
 
