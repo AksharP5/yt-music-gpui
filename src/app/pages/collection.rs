@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::{EPISODE_CONTROLS, PageLayout, Tier};
+use crate::app::dialogs::cover::{Cover, HeaderCover};
 use crate::{
     catalog::CreditRun,
     input::{InputEvent, SearchInput},
@@ -645,13 +646,16 @@ impl Music {
                 let height = if wide { width * 9. / 16. } else { edge };
                 let size = size(px(width), px(height));
                 cover = Some(match self.artwork.get(&url, size) {
-                    Some(image) => img(image)
-                        .w(size.width)
-                        .h(size.height)
-                        .flex_shrink_0()
-                        .rounded(px(12.))
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element(),
+                    Some(image) => HeaderCover {
+                        image,
+                        cover: Cover {
+                            url,
+                            title: title.clone(),
+                            size,
+                        },
+                        music: cx.weak_entity(),
+                    }
+                    .into_any_element(),
                     None => div()
                         .w(size.width)
                         .h(size.height)

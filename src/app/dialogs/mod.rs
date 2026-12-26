@@ -1,6 +1,7 @@
 //! Overlay state, menus/dialogs, and picker/form lifecycle.
 
 pub(in crate::app) mod account;
+pub(in crate::app) mod cover;
 pub(in crate::app) mod credits;
 pub(in crate::app) mod settings;
 pub(in crate::app) mod share;
@@ -12,6 +13,7 @@ use super::*;
 use crate::account::HomeCard;
 use crate::catalog::{ArtistRecommendations, CreditRun, Dismissal, DismissalKind, DismissalUndo};
 use crate::playlist_choices::{ChoiceList, Destination};
+use cover::Cover;
 use share::Share;
 use std::borrow::Borrow;
 
@@ -145,6 +147,8 @@ pub(in crate::app) enum Overlay {
     /// The Comments tab's sort menu, drawn in the panel under its button.
     CommentSort,
     Share(Share),
+    /// The large copy of a header's cover.
+    Cover(Cover),
 }
 
 impl Overlay {
@@ -1204,6 +1208,18 @@ impl Music {
         body: AnyElement,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.dialog_layer(name, 0.3, cx)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The layer behind a dialog, dimming the window by `scrim` and closing it when clicked.
+    fn dialog_layer(
+        &self,
+        name: impl Into<SharedString>,
+        scrim: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let covers = self.covers_video();
         let dimmed = self.player_page.video_dimmed.clone();
         self.dismiss_layer(Self::close_overlay, cx)
@@ -1216,12 +1232,10 @@ impl Music {
             .id("dialog-focus")
             .role(Role::Dialog)
             .aria_label(name)
-            .bg(gpui::black().opacity(0.3))
+            .bg(gpui::black().opacity(scrim))
             .flex()
             .items_center()
             .justify_center()
-            .child(body)
-            .into_any_element()
     }
 
     pub(in crate::app) fn render_overlay(
@@ -1243,6 +1257,10 @@ impl Music {
             }
             Overlay::PlaylistPicker { .. } => self.playlist_picker_dialog(window, cx),
             Overlay::Share(share) => self.share_dialog(share, window, cx),
+            Overlay::Cover(cover) => {
+                let cover = cover.clone();
+                self.cover_dialog(&cover, window, cx)
+            }
             Overlay::Help => self.shortcuts_dialog(window, cx),
             Overlay::PageSort(_) | Overlay::CommentSort => return None,
             Overlay::CountryPicker(picker) => {
