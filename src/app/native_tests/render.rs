@@ -3248,25 +3248,30 @@ fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
                 paused: false,
                 buffering: false,
             };
+            // Hold the first slide frame, before the bar moves into the reserved space.
+            music.network =
+                crate::app::window::Network::Offline(Instant::now() + Duration::from_secs(30));
         });
         ui.frame().await;
-        let (pixel, bg) = ui.update(|music, window, _| {
+        ui.update(|music, window, _| {
             assert!(music.sidebar_compact(width));
             let scale = window.scale_factor();
             let image = capture(window, "video-sidebar-rail");
-            // The empty rail below its links, above the player bar.
-            let (x, y) = (36. * scale, (height - 72. - 24.) * scale);
-            (
-                *image.get_pixel(x as u32, y as u32),
-                music.theme.bg.to_rgb(),
-            )
+            let bg = music.theme.bg.to_rgb();
+            let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
+            let bar_top = height - crate::app::window::player_bar_height(width, false);
+            for (x, y, area) in [
+                (36., bar_top - 48., "below the sidebar links"),
+                (width / 2., bar_top - 14., "above the moving player bar"),
+            ] {
+                let pixel = image.get_pixel((x * scale) as u32, (y * scale) as u32);
+                assert_eq!(
+                    pixel.0[..3],
+                    expected,
+                    "The desktop must not show through {area}"
+                );
+            }
         });
-        let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
-        assert_eq!(
-            pixel.0[..3],
-            expected,
-            "The rail must not let the desktop show through beside the video"
-        );
     })
 }
 
@@ -6338,6 +6343,60 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
             })
         },
     )
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn queue_ends_above_the_player_bar_while_offline() -> Result<()> {
+    use crate::app::window::Network;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (1200., 750.), |music, _, _| {
+            let tracks = crate::app::sync::tests::page(30, false).tracks();
+            music.library.queue.replace(tracks, 0);
+            music.library.autoplay = false;
+            music.player_open = true;
+            music.network =
+                Network::Offline(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+        });
+        ui.frame().await;
+        ui.key("end").await;
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            assert_eq!(
+                music.player_page.queue_bounds.get().bottom(),
+                px(650.),
+                "The last row must be reachable above the lifted player bar"
+            );
+            music.back_online(cx);
+        });
+
+        // Stay idle. A key press or a requested frame could hide a missed redraw.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while ui
+            .window
+            .read_with(ui.cx, |music, _| music.network != Network::Online)
+            .unwrap()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "The connection banner never settled"
+            );
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+        ui.window
+            .read_with(ui.cx, |music, _| {
+                assert_eq!(
+                    music.player_page.queue_bounds.get().bottom(),
+                    px(678.),
+                    "The queue must reclaim the space without further input"
+                );
+            })
+            .unwrap();
+    })
 }
 
 #[test]

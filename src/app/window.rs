@@ -558,7 +558,11 @@ impl Music {
         let fullscreen = player_page && self.is_player_fullscreen(window);
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
-        let height: f32 = viewport.height.into();
+        let height = if fullscreen {
+            f32::from(viewport.height)
+        } else {
+            self.network.page_height(viewport.height.into())
+        };
         // Scroll keys and scrollbars follow only what this frame draws, so the page hidden
         // under a full-window player page never scrolls.
         self.scroll_areas = Default::default();
@@ -604,7 +608,7 @@ impl Music {
         }
         let viewport = window.viewport_size();
         let width: f32 = viewport.width.into();
-        let height: f32 = viewport.height.into();
+        let height = self.network.page_height(viewport.height.into());
         let sidebar = self.sidebar_width(width);
         // Below 616px the page covers the whole window, player bar included.
         let body = if width < MOBILE_BELOW {
@@ -773,10 +777,10 @@ impl Render for Music {
         let mobile = width < MOBILE_BELOW;
         self.mobile_layout = mobile;
         // Below 616px the open page covers the player bar, so the bar goes once it settles.
-        let has_player = self.library.queue.current().is_some()
-            && !(mobile && page_open && self.player_slide.is_none());
+        let player_page = page_open && self.player_slide.is_none();
+        let has_player = self.library.queue.current().is_some() && !(mobile && player_page);
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
-        let fullscreen = has_player && self.is_player_fullscreen(window);
+        let fullscreen = player_page && self.is_player_fullscreen(window);
         if !fullscreen {
             self.player_page.pointer_out = false;
         }
@@ -787,7 +791,7 @@ impl Render for Music {
         let banner_height = Network::HEIGHT * banner;
         let bar_height = player_bar_height(width, fullscreen_overlay);
         let opacity = self.fullscreen_controls_opacity(
-            fullscreen,
+            fullscreen && has_player,
             fullscreen_overlay,
             height - bar_height - banner_height,
             window,
@@ -806,16 +810,13 @@ impl Render for Music {
         {
             self.player_page.video_covers.borrow_mut().push(bounds);
         }
+        let page_height = self.network.page_height(height);
         let content_height = if fullscreen {
             height
         } else {
-            (height - player_height).max(0.)
+            (page_height - player_height).max(0.)
         };
-        let player_page = self.player_open
-            && self.library.queue.current().is_some()
-            && self.player_slide.is_none();
-        let hide_chrome =
-            (player_page && self.is_player_fullscreen(window)) || (player_page && mobile);
+        let hide_chrome = fullscreen || (player_page && mobile);
         let content = if hide_chrome {
             embed(
                 self.content_view.clone(),
@@ -926,7 +927,7 @@ impl Render for Music {
                 .top(px(top))
                 .left(px(left))
                 .w(px(width - left))
-                .h(px((height - bottom - top).max(0.)))
+                .h(px((page_height - bottom - top).max(0.)))
                 .overflow_hidden()
                 .child(self.player_slide_view.clone())
         });
@@ -950,10 +951,10 @@ impl Render for Music {
         let player = self.player_bar_shown.then(|| {
             div()
                 .when(fullscreen_overlay, |bar| bar.opacity(opacity))
-                .when(fullscreen, |view| {
-                    view.absolute().left_0().right_0().bottom(px(banner_height))
-                })
-                .when(!fullscreen, |view| view.relative().top(px(-banner_height)))
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(banner_height))
                 .child(embed(
                     self.player_bar.clone(),
                     StyleRefinement {
@@ -1100,6 +1101,11 @@ impl Render for Music {
                 }),
             )
             .child(content)
+            // The video page only paints around its picture inside content.
+            // Cover the space below it while the bar slides over the banner.
+            .when(transparent && show_network_banner && !fullscreen, |view| {
+                view.child(div().flex_1().w_full().bg(self.theme.bg))
+            })
             .when(show_page_progress, |view| {
                 view.child(self.page_progress.clone())
             })
@@ -1138,6 +1144,17 @@ impl Network {
     /// While offline, the app checks the connection this often, so "Back Online" shows
     /// within a few seconds of the connection returning.
     const RECHECK: Duration = Duration::from_secs(3);
+
+    // Reserve the full strip once so the banner can slide without laying out
+    // every list on every frame. Fullscreen media stays behind the controls.
+    fn page_height(self, height: f32) -> f32 {
+        let inset = if self == Self::Online {
+            0.
+        } else {
+            Self::HEIGHT
+        };
+        (height - inset).max(0.)
+    }
 
     /// How much of the banner shows, from 0 to 1, and whether it is still moving.
     pub(super) fn shown(self, now: Instant) -> (f32, bool) {
@@ -1342,12 +1359,12 @@ impl Render for NetworkBanner {
         }
         let now = Instant::now();
         let (shown, moving) = network.shown(now);
-        if moving {
+        // If the slide finished since Music laid out the page, give it one
+        // last frame to reclaim the banner's space before the window idles.
+        if moving || shown == 0. {
             self.wake = None;
             window.request_animation_frame();
-        } else if let Network::BackOnline(at) = network
-            && shown > 0.
-        {
+        } else if let Network::BackOnline(at) = network {
             // Wake for the slide away without drawing every frame of the wait.
             let deadline = at + Network::BACK_ONLINE;
             if self.wake.as_ref().is_none_or(|(due, _)| *due != deadline) {
@@ -1367,13 +1384,6 @@ impl Render for NetworkBanner {
             self.wake = None;
         }
         if shown == 0. {
-            if !moving && matches!(network, Network::BackOnline(_)) {
-                music.update(cx, |music, _| {
-                    if matches!(music.network, Network::BackOnline(_)) {
-                        music.network = Network::Online;
-                    }
-                });
-            }
             return div();
         }
         let (label, background) = match network {
