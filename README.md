@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.86](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.86).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.87](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.87).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -11,6 +11,8 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Next song | **14 ms** | d722bb3 |
 | Toggle Like (10,000 songs) | **10.60&nbsp;ms** | v0.2.85 |
 | Click to frame (song 10,000) | **12.65&nbsp;ms** | v0.2.86 |
+| Play next (10,000 likes) | **11.04&nbsp;ms** | v0.2.87 |
+| Add to queue (10,000 likes) | **12.00&nbsp;ms** | v0.2.87 |
 
 [Install](#install) · [Benchmark details](#performance) · [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -190,6 +192,15 @@ We ran the published Linux builds offline in guest mode with 10,000 synthetic so
 | Extra memory after selection | 8.6&nbsp;MiB | **0.9&nbsp;MiB** |
 
 We alternated which build ran first. Selecting the last song queued all 10,000 in order. Extra memory is the change in proportional set size (PSS) for the app process from just before the click to about a second later.
+
+From the [Liked Music menu in Library](https://github.com/AksharP5/yt-music-gpui/pull/1241), we added the same 10,000 songs to a two-song queue. We ran each command eight times per build and checked the order of all 10,002 songs after every click.
+
+| Click to frame (median) | v0.2.86 | v0.2.87 |
+| --- | ---: | ---: |
+| Play next | 16.87&nbsp;ms | **11.04&nbsp;ms** |
+| Add to queue | 20.83&nbsp;ms | **12.00&nbsp;ms** |
+
+Across both commands, median extra memory fell from 6.57&nbsp;MiB to 0.15&nbsp;MiB.
 
 We pressed the Like shortcut 40 times per build at the bottom of the list, alternating between adding and removing the same song. We timed each edit from keypress to the next frame sent to Wayland.
 
