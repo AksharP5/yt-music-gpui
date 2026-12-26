@@ -587,7 +587,7 @@ impl Worker {
         request: PageRequest,
         session: Option<Arc<Session>>,
     ) {
-        queue.replace(page.tracks(), selected);
+        queue.replace(page.playable_tracks().cloned(), selected);
         queue.playing_from = Some(page.title.clone()).filter(|title| !title.is_empty());
         if let PageRequest::Collection(id) = &request {
             queue.source = Some(SavedSource {

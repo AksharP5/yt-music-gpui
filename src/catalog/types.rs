@@ -1315,13 +1315,15 @@ impl Page {
     }
 
     /// The songs a queue built from this page plays, without greyed-out ones.
-    pub fn tracks(&self) -> Vec<Track> {
+    pub fn playable_tracks(&self) -> impl Iterator<Item = &Track> {
         self.shelves
             .iter()
             .flat_map(|s| &s.items)
             .filter_map(Item::playable_track)
-            .cloned()
-            .collect()
+    }
+
+    pub fn tracks(&self) -> Vec<Track> {
+        self.playable_tracks().cloned().collect()
     }
 }
 

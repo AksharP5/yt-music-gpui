@@ -239,9 +239,9 @@ impl Queue {
     pub(crate) fn track_mut(&mut self, index: usize) -> &mut Track {
         Arc::make_mut(&mut self.tracks_mut()[index])
     }
-    pub fn replace(&mut self, tracks: Vec<Track>, selected: usize) {
-        self.index = (selected < tracks.len()).then_some(selected);
+    pub fn replace(&mut self, tracks: impl IntoIterator<Item = Track>, selected: usize) {
         self.tracks = Arc::new(tracks.into_iter().map(Arc::new).collect());
+        self.index = (selected < self.tracks.len()).then_some(selected);
         self.arrangement += 1;
         self.incomplete = false;
         self.playing_from = None;
@@ -1029,7 +1029,7 @@ mod tests {
         let mut library = Library::new();
         library
             .queue
-            .replace((0..500).map(|i| track(&format!("song-{i}"))).collect(), 0);
+            .replace((0..500).map(|i| track(&format!("song-{i}"))), 0);
         let original_arc_ptr = Arc::as_ptr(&library.queue.tracks) as usize;
         writer.save(&library);
         let saved_ptr = saved_rx
@@ -1242,10 +1242,9 @@ mod tests {
             path: directory.path().join("library.json"),
         });
         let mut library = Library::new();
-        library.queue.replace(
-            (0..10_000).map(|i| track(&format!("song-{i}"))).collect(),
-            0,
-        );
+        library
+            .queue
+            .replace((0..10_000).map(|i| track(&format!("song-{i}"))), 0);
         let start = std::time::Instant::now();
         for _ in 0..20 {
             writer.save(&library);
@@ -1758,7 +1757,7 @@ mod tests {
     #[test]
     fn shuffle_preserves_current_and_all_songs() {
         let mut q = Queue::default();
-        q.replace((0..20).map(|n| track(&n.to_string())).collect(), 3);
+        q.replace((0..20).map(|n| track(&n.to_string())), 3);
         let prefix: Vec<_> = q.tracks[..4].to_vec();
         q.shuffle_upcoming();
         assert_eq!(q.tracks[..4], prefix);
@@ -1777,7 +1776,7 @@ mod tests {
 
     fn shuffled_page_queue() -> Queue {
         let mut queue = Queue::default();
-        queue.replace((0..10).map(|n| track(&format!("s{n}"))).collect(), 0);
+        queue.replace((0..10).map(|n| track(&format!("s{n}"))), 0);
         queue.incomplete = true;
         queue.shuffle_upcoming();
         queue

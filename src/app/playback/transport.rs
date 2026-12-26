@@ -274,7 +274,7 @@ mod tests {
             };
             library
                 .queue
-                .replace(case.queue.chars().map(song).collect(), case.selected);
+                .replace(case.queue.chars().map(song), case.selected);
             library.queue.incomplete = case.incomplete;
             if let Some(index) = case.removed {
                 library.queue.remove(index);
