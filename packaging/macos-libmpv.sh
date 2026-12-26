@@ -17,7 +17,8 @@ prefix=$(mkdir -p "$1" && cd "$1" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
 downloads="$root/target/macos-downloads"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# After an error, FFmpeg's configure below can still be writing here.
+trap 'wait; rm -rf "$work"' EXIT
 
 # Deno, also in the app, already needs macOS 12.
 export MACOSX_DEPLOYMENT_TARGET=12.0
