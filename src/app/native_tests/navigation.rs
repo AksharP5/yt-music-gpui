@@ -976,6 +976,38 @@ fn guest_library_filter_keeps_its_chips_when_empty() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn guest_library_cards_follow_filters_and_removals() -> Result<()> {
+    check_cache(|view, window, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        let cover = "https://img.invalid/shared-album";
+        view.library.saved = serde_json::from_value(serde_json::json!([
+            {"id":"VLfirst", "title":"First", "subtitle":"Playlist"},
+            {"id":"MPREsecond", "title":"Second", "subtitle":"Album", "thumbnail":cover}
+        ]))
+        .unwrap();
+        let mut track = crate::app::sync::tests::page(1, false).tracks().remove(0);
+        track.thumbnail = Some(cover.into());
+        view.library.queue.replace(vec![track], 0);
+        view.navigate(Route::Saved, cx);
+        assert_eq!(view.row_at(0).id(), "VLLM");
+        assert_eq!(view.row_at(2).id(), "MPREsecond");
+
+        view.navigate(Route::Library(Section::Albums), cx);
+        assert!(matches!(view.row_route(0), Some(Route::Browse(link)) if link.id == "MPREsecond"));
+        assert!(view.artwork_targets(cover, false, Some(window), cx).content);
+        let album = (*view.library.saved[1]).clone();
+        view.save_collection(album, cx);
+        assert!(view.rows.is_empty());
+        assert!(!view.artwork_targets(cover, false, Some(window), cx).content);
+        view.go_back(cx);
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.row_at(1).id(), "VLfirst");
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;

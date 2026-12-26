@@ -93,11 +93,15 @@ impl Render for ErrorDetails {
     }
 }
 
-/// Rows borrow either a guest's likes or the numbered items on a catalog page.
-/// Both stay in their original storage when a long list opens.
+pub(in crate::app) enum GuestRows {
+    Likes(Arc<Vec<Arc<Track>>>),
+    Saved(Vec<Arc<Collection>>),
+}
+
+/// Local rows share the library's items. Catalog rows index the page's shelves.
 #[derive(Default)]
 pub(in crate::app) struct Rows {
-    likes: Option<Arc<Vec<Arc<Track>>>>,
+    guest: Option<GuestRows>,
     /// The row number of each shelf's first item, for the shelves numbered so far.
     starts: Vec<usize>,
     len: usize,
@@ -106,13 +110,17 @@ pub(in crate::app) struct Rows {
 }
 
 impl Rows {
-    pub(in crate::app) fn set_likes(&mut self, songs: Arc<Vec<Arc<Track>>>) {
+    pub(in crate::app) fn set_guest(&mut self, rows: GuestRows) {
         self.clear();
-        self.likes = Some(songs);
+        self.guest = Some(rows);
     }
 
     pub(in crate::app) fn len(&self) -> usize {
-        self.likes.as_ref().map_or(self.len, |songs| songs.len())
+        match &self.guest {
+            Some(GuestRows::Likes(songs)) => songs.len(),
+            Some(GuestRows::Saved(cards)) => cards.len(),
+            None => self.len,
+        }
     }
 
     pub(in crate::app) fn is_empty(&self) -> bool {
@@ -120,7 +128,11 @@ impl Rows {
     }
 
     pub(in crate::app) fn all_collections(&self) -> bool {
-        self.len > 0 && self.first_non_collection.is_none()
+        match &self.guest {
+            Some(GuestRows::Likes(_)) => false,
+            Some(GuestRows::Saved(cards)) => !cards.is_empty(),
+            None => self.len > 0 && self.first_non_collection.is_none(),
+        }
     }
 
     /// Keeps the numbering of the first `shelves` shelves.
@@ -138,7 +150,7 @@ impl Rows {
     }
 
     pub(in crate::app) fn clear(&mut self) {
-        self.likes = None;
+        self.guest = None;
         self.starts.clear();
         self.len = 0;
         self.first_non_collection = None;
@@ -146,7 +158,7 @@ impl Rows {
 
     /// Numbers the next shelf's items.
     pub(in crate::app) fn push(&mut self, shelf: &Shelf) {
-        self.likes = None;
+        self.guest = None;
         let index = self.starts.len();
         self.starts.push(self.len);
         self.len += shelf.items.len();
@@ -161,28 +173,43 @@ impl Rows {
     }
 
     pub(in crate::app) fn get<'a>(&'a self, shelves: &'a [Shelf], row: usize) -> Option<Row<'a>> {
-        if let Some(likes) = &self.likes {
-            return likes.get(row).map(|song| Row::Track(song));
+        match &self.guest {
+            Some(GuestRows::Likes(songs)) => songs.get(row).map(|song| Row::Track(song)),
+            Some(GuestRows::Saved(cards)) => cards.get(row).map(|card| Row::Collection(card)),
+            None => self.shelf_item(shelves, row).map(Row::from),
         }
-        self.shelf_item(shelves, row).map(Row::from)
     }
 
     /// Rows requested by the list are always within its current bounds.
     pub(in crate::app) fn at<'a>(&'a self, shelves: &'a [Shelf], row: usize) -> Row<'a> {
-        if let Some(likes) = &self.likes {
-            return Row::Track(&likes[row]);
+        match &self.guest {
+            Some(GuestRows::Likes(songs)) => Row::Track(&songs[row]),
+            Some(GuestRows::Saved(cards)) => Row::Collection(&cards[row]),
+            None => {
+                let shelf = self.starts.partition_point(|start| *start <= row) - 1;
+                Row::from(&shelves[shelf].items[row - self.starts[shelf]])
+            }
         }
-        let shelf = self.starts.partition_point(|start| *start <= row) - 1;
-        Row::from(&shelves[shelf].items[row - self.starts[shelf]])
+    }
+
+    pub(in crate::app) fn guest_items_from(&self, start: usize) -> impl Iterator<Item = Row<'_>> {
+        let (songs, cards): (&[_], &[_]) = match &self.guest {
+            Some(GuestRows::Likes(songs)) => (songs, &[]),
+            Some(GuestRows::Saved(cards)) => (&[], cards),
+            None => (&[], &[]),
+        };
+        songs
+            .iter()
+            .skip(start)
+            .map(|song| Row::Track(song))
+            .chain(cards.iter().skip(start).map(|card| Row::Collection(card)))
     }
 
     pub(in crate::app) fn iter<'a>(
         &'a self,
         shelves: &'a [Shelf],
     ) -> impl Iterator<Item = Row<'a>> {
-        self.likes
-            .iter()
-            .flat_map(|songs| songs.iter().map(|t| Row::Track(t)))
+        self.guest_items_from(0)
             .chain(self.shelf_items(shelves).map(Row::from))
     }
 
@@ -1921,9 +1948,11 @@ impl Music {
     ) -> Div {
         let first = row * grid.columns;
         let items = self
-            .shelf_items_from(first)
+            .rows
+            .guest_items_from(first)
+            .chain(self.shelf_items_from(first).map(Row::from))
             .take(grid.columns)
-            .cloned()
+            .map(Row::into_item)
             .collect::<Vec<_>>();
         // A share of the row, not a pixel width, so a fractional card width
         // doesn't round and push later columns off the web's positions.

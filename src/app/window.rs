@@ -233,23 +233,30 @@ fn background_in_view(scrolled: f32, extent: f32, has_extent: bool) -> bool {
     !has_extent || scrolled > -extent
 }
 
+fn row_contains_artwork(row: Row<'_>, url: &str) -> bool {
+    match row {
+        Row::Track(track) => track.thumbnail.as_deref() == Some(url),
+        Row::Collection(card) => {
+            card.thumbnail.as_deref() == Some(url)
+                || card
+                    .details
+                    .thumbnail_corner
+                    .as_deref()
+                    .is_some_and(|(corner, _)| corner == url)
+        }
+        Row::Navigation(_) => false,
+    }
+}
+
 fn shelf_contains_artwork(shelf: &Shelf, url: &str) -> bool {
     shelf
         .thumbnail
         .as_ref()
         .is_some_and(|thumbnail| thumbnail.url == url)
-        || shelf.items.iter().any(|item| {
-            item.thumbnail() == Some(url)
-                || matches!(
-                    item,
-                    Item::Collection(collection)
-                        if collection
-                            .details
-                            .thumbnail_corner
-                            .as_deref()
-                            .is_some_and(|(corner, _)| corner == url)
-                )
-        })
+        || shelf
+            .items
+            .iter()
+            .any(|item| row_contains_artwork(Row::from(item), url))
 }
 
 pub(in crate::app) fn page_contains_artwork(page: &Page, url: &str) -> bool {
@@ -315,14 +322,10 @@ impl Music {
     }
 
     fn page_displays_artwork(&self, url: &str) -> bool {
-        if self.guest_likes() {
-            return self
-                .library
-                .liked
-                .iter()
-                .any(|track| track.thumbnail.as_deref() == Some(url));
-        }
-        page_contains_artwork(&self.page, url)
+        self.rows
+            .guest_items_from(0)
+            .any(|item| row_contains_artwork(item, url))
+            || page_contains_artwork(&self.page, url)
             || self.suggestions.as_ref().is_some_and(|suggestions| {
                 suggestions
                     .tracks
