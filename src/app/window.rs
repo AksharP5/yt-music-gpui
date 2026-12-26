@@ -777,10 +777,10 @@ impl Render for Music {
         let mobile = width < MOBILE_BELOW;
         self.mobile_layout = mobile;
         // Below 616px the open page covers the player bar, so the bar goes once it settles.
-        let has_player = self.library.queue.current().is_some()
-            && !(mobile && page_open && self.player_slide.is_none());
+        let player_page = page_open && self.player_slide.is_none();
+        let has_player = self.library.queue.current().is_some() && !(mobile && player_page);
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
-        let fullscreen = has_player && self.is_player_fullscreen(window);
+        let fullscreen = player_page && self.is_player_fullscreen(window);
         if !fullscreen {
             self.player_page.pointer_out = false;
         }
@@ -791,7 +791,7 @@ impl Render for Music {
         let banner_height = Network::HEIGHT * banner;
         let bar_height = player_bar_height(width, fullscreen_overlay);
         let opacity = self.fullscreen_controls_opacity(
-            fullscreen,
+            fullscreen && has_player,
             fullscreen_overlay,
             height - bar_height - banner_height,
             window,
@@ -816,11 +816,7 @@ impl Render for Music {
         } else {
             (page_height - player_height).max(0.)
         };
-        let player_page = self.player_open
-            && self.library.queue.current().is_some()
-            && self.player_slide.is_none();
-        let hide_chrome =
-            (player_page && self.is_player_fullscreen(window)) || (player_page && mobile);
+        let hide_chrome = fullscreen || (player_page && mobile);
         let content = if hide_chrome {
             embed(
                 self.content_view.clone(),
