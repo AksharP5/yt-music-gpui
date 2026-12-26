@@ -4078,6 +4078,7 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
                     thumbnail: None,
                     details: Default::default(),
                 })
+                .map(std::sync::Arc::new)
                 .collect::<Vec<_>>()
                 .into();
             view.library.liked = page(60, false).tracks().into();

@@ -143,16 +143,7 @@ impl Music {
         self.now_playing = None;
         self.media_pair = None;
         self.drop_overlay(cx);
-        // Collections restored from disk have no session actions to clear.
-        if self.library.saved.iter().any(|c| {
-            c.details.play.is_some() || c.details.shuffle.is_some() || c.details.mix.is_some()
-        }) {
-            for collection in Arc::make_mut(&mut self.library.saved) {
-                collection.details.play = None;
-                collection.details.shuffle = None;
-                collection.details.mix = None;
-            }
-        }
+        self.library.clear_saved_actions();
         self.library.queue.clear_account_state();
         for track in &mut self.library.recent {
             track.details.clear_account_state();

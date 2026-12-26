@@ -114,7 +114,7 @@ pub struct Library {
     pub last_position: Option<LastPosition>,
     pub liked: LikedSongs,
     pub recent: Vec<Track>,
-    pub saved: Arc<Vec<Collection>>,
+    pub saved: Arc<Vec<Arc<Collection>>>,
     pub queue: Queue,
     pub repeat: Repeat,
     pub autoplay: bool,
@@ -220,13 +220,29 @@ impl Library {
                 .is_some_and(|track| track.details.episode.is_none())
     }
     pub fn toggle_saved(&mut self, collection: Collection) -> bool {
-        let saved = Arc::make_mut(&mut self.saved);
-        if let Some(index) = saved.iter().position(|c| c.id == collection.id) {
-            saved.remove(index);
+        if let Some(index) = self.saved.iter().position(|c| c.id == collection.id) {
+            Arc::make_mut(&mut self.saved).remove(index);
             return false;
         }
-        saved.insert(0, collection);
+        let mut saved = Vec::with_capacity(self.saved.len() + 1);
+        saved.push(Arc::new(collection));
+        saved.extend(self.saved.iter().cloned());
+        self.saved = Arc::new(saved);
         true
+    }
+
+    pub(crate) fn clear_saved_actions(&mut self) {
+        for i in 0..self.saved.len() {
+            let details = &self.saved[i].details;
+            if details.play.is_none() && details.shuffle.is_none() && details.mix.is_none() {
+                continue;
+            }
+            let saved = Arc::make_mut(&mut self.saved);
+            let details = &mut Arc::make_mut(&mut saved[i]).details;
+            details.play = None;
+            details.shuffle = None;
+            details.mix = None;
+        }
     }
 
     pub fn record_play(&mut self, track: &Track) {
@@ -1394,6 +1410,33 @@ mod tests {
             serde_json::to_value(likes).unwrap(),
             serde_json::json!([track("c"), track("b")])
         );
+    }
+
+    #[test]
+    fn changing_accounts_only_detaches_saved_collections_with_session_actions() {
+        let mut library: Library = serde_json::from_value(serde_json::json!({"saved":[
+            {"id":"MPREalbum","title":"Album","subtitle":"Artist"}
+        ]}))
+        .unwrap();
+        let restored = library.clone();
+        library.clear_saved_actions();
+        assert!(Arc::ptr_eq(&library.saved, &restored.saved));
+
+        let action = Arc::new(
+            crate::catalog::PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchPlaylistEndpoint": { "playlistId": "PLmix" }
+            }))
+            .unwrap(),
+        );
+        let mut playlist = (*library.saved[0]).clone();
+        playlist.id = "VLPLmix".into();
+        playlist.details.mix = Some(action);
+        assert!(library.toggle_saved(playlist));
+        let snapshot = library.clone();
+        library.clear_saved_actions();
+        assert!(library.saved[0].details.mix.is_none());
+        assert!(snapshot.saved[0].details.mix.is_some());
+        assert!(Arc::ptr_eq(&library.saved[1], &restored.saved[0]));
     }
 
     #[test]
