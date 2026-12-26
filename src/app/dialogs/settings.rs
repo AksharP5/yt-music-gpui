@@ -236,13 +236,16 @@ impl Music {
         delay: Duration,
         cx: &mut Context<Self>,
     ) {
+        if !self.library.check_updates
+            || !self.update_install_kind.auto_check_supported()
+            || matches!(self.update_status, UpdateStatus::Installing(_))
+        {
+            return;
+        }
         self.update_timer = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(delay).await;
             let _ = view.update(cx, |view, cx| {
-                if view.library.check_updates
-                    && view.update_install_kind.auto_check_supported()
-                    && updates::auto_checks_enabled()
-                {
+                if updates::auto_checks_enabled() {
                     view.check_for_updates(false, cx);
                 }
             });
@@ -318,11 +321,7 @@ impl Music {
                 );
                 if let Some(release) = transition.auto_install {
                     view.install_update(release, cx);
-                }
-                if view.library.check_updates
-                    && view.update_install_kind.auto_check_supported()
-                    && updates::auto_checks_enabled()
-                {
+                } else {
                     let delay = updates::next_delay(view.update_failures, transition.retry_after);
                     view.schedule_update_check(delay, cx);
                 }
@@ -352,6 +351,9 @@ impl Music {
         {
             return;
         }
+        // A check that falls due during the install would be skipped. Schedule
+        // its replacement once we know whether the download needs a retry.
+        self.update_timer = None;
         self.update_status = UpdateStatus::Installing(release.clone());
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -366,6 +368,7 @@ impl Music {
                         view.library.failed_update = None;
                         view.update_dismissed = None;
                         view.update_status = UpdateStatus::ReadyToRestart(release);
+                        view.update_failures = 0;
                     }
                     Err(failure) => {
                         eprintln!("Could not install the update: {failure:#}");
@@ -378,6 +381,11 @@ impl Music {
                         if !retry && refused.is_none() {
                             view.library.failed_update = Some(release.version);
                         }
+                        view.update_failures = if retry && view.library.auto_install_updates {
+                            view.update_failures.saturating_add(1)
+                        } else {
+                            0
+                        };
                         view.update_status = UpdateStatus::ManualRequired {
                             release,
                             reason: failure.to_string(),
@@ -385,6 +393,7 @@ impl Music {
                         };
                     }
                 }
+                view.schedule_update_check(updates::next_delay(view.update_failures, None), cx);
                 view.save_preferences();
                 cx.notify();
             });
@@ -449,8 +458,7 @@ impl Music {
         self.save_preferences();
         if !enabled {
             self.update_timer = None;
-        } else if self.update_install_kind.auto_check_supported() && updates::auto_checks_enabled()
-        {
+        } else {
             let delay = if matches!(self.update_status, UpdateStatus::Idle) {
                 updates::INITIAL_DELAY
             } else {
@@ -1286,7 +1294,6 @@ fn apply_update_check_outcome(
             None
         }
         updates::CheckOutcome::Available(release) => {
-            *update_failures = 0;
             if !protected {
                 let installer_required = ctx.supports_self_update
                     && ctx.installer_required_update == Some(release.version);
@@ -1316,6 +1323,9 @@ fn apply_update_check_outcome(
                     }
                     *update_status = UpdateStatus::Available(release);
                 }
+            }
+            if auto_install.is_none() {
+                *update_failures = 0;
             }
             None
         }
@@ -1412,6 +1422,27 @@ mod tests {
         assert_eq!(status, UpdateStatus::Installing(installing));
         assert_eq!(transition.auto_install, None);
         assert_eq!(transition.retry_after, Some(Duration::from_secs(60)));
+        assert_eq!(failures, 1);
+    }
+
+    #[test]
+    fn finding_an_update_does_not_reset_backoff_before_it_installs() {
+        let found = release(1);
+        let mut failures = 1;
+        let transition = apply_update_check_outcome(
+            &mut UpdateStatus::Idle,
+            &mut failures,
+            CheckOutcome::Available(found.clone()),
+            None,
+            UpdateCheckContext {
+                manual: false,
+                supports_self_update: true,
+                installer_required_update: None,
+                failed_update: None,
+                auto_install_enabled: true,
+            },
+        );
+        assert_eq!(transition.auto_install, Some(found));
         assert_eq!(failures, 1);
     }
 

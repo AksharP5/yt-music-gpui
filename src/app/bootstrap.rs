@@ -637,10 +637,7 @@ impl Music {
         if let Some(version) = updates::unfinished_update() {
             view.show_unfinished_update(version);
         }
-        if view.library.check_updates
-            && view.update_install_kind.auto_check_supported()
-            && updates::auto_checks_enabled()
-        {
+        if updates::auto_checks_enabled() {
             view.schedule_update_check(updates::INITIAL_DELAY, cx);
         }
         if startup != Startup::Restore || !auth::ACCOUNT_LOGIN_ENABLED {
