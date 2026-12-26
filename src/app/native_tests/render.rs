@@ -1573,7 +1573,7 @@ fn dislike_prompt_hangs_from_the_rating_buttons() -> Result<()> {
         ui.update(|music, _, _| prompt(music));
         ui.frame().await;
         // The page stays live under the prompt, as on the web.
-        let liked = |music: &mut Music| music.library.liked.len();
+        let liked = |music: &mut Music| music.library.liked.iter().len();
         let before = ui.update(|music, _, _| liked(music));
         ui.click(point(px(665.), px(202.)), gpui::MouseButton::Left);
         ui.update(|music, _, _| {
@@ -5981,7 +5981,7 @@ fn cached_chrome_keeps_scrollbar_and_guide_in_sync() -> Result<()> {
                                 })
                                 .collect::<Vec<_>>()
                                 .into();
-                            let active = music.library.liked[0].clone();
+                            let active = music.library.liked.iter().next().unwrap().clone();
                             music.library.queue.replace(vec![active], 0);
                             music.playback = Playback::Loaded {
                                 paused: true,
