@@ -626,20 +626,28 @@ impl Music {
             .route
             .collection_browse_id(self.account.is_some())
             .map(str::to_owned);
-        let request = match (&self.route, browse_id.as_deref()) {
-            (Route::Search(search), _) => PageRequest::Search(search.clone()),
-            (Route::Library(section), None) => PageRequest::for_page(&section.link().id),
-            (_, Some(id)) => PageRequest::for_page(id),
-            _ => PageRequest::Browse,
-        };
-        let session = self.account.as_ref().map(|account| account.session.clone());
-        self.queue_source.replace_queue(
-            &mut self.library.queue,
-            &self.page,
-            selected,
-            request,
-            session,
-        );
+        if self.route == Route::Liked && self.account.is_none() {
+            self.queue_source.cancel();
+            self.library
+                .queue
+                .replace_likes(&self.library.liked, selected);
+            self.library.queue.playing_from = Some(self.page.title.clone());
+        } else {
+            let request = match (&self.route, browse_id.as_deref()) {
+                (Route::Search(search), _) => PageRequest::Search(search.clone()),
+                (Route::Library(section), None) => PageRequest::for_page(&section.link().id),
+                (_, Some(id)) => PageRequest::for_page(id),
+                _ => PageRequest::Browse,
+            };
+            let session = self.account.as_ref().map(|account| account.session.clone());
+            self.queue_source.replace_queue(
+                &mut self.library.queue,
+                &self.page,
+                selected,
+                request,
+                session,
+            );
+        }
         self.listening.restored = None;
         self.open_player_on_queue = false;
         self.player_open = self.library.queue.current().is_some();
