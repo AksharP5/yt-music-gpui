@@ -890,6 +890,14 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
             );
             view.pending_advance = None;
 
+            view.stop_playback(cx);
+            view.seek_current(0., cx);
+            view.seek_by(10., cx);
+            assert_eq!(
+                view.position, 10.,
+                "rewinding overrides the saved episode time"
+            );
+
             view.remove_queue_track(1, cx);
             view.seek_by(10., cx);
             view.toggle_play(cx);
@@ -1061,6 +1069,31 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                 requests(),
                 [(42., true)],
                 "Play after reconnect must resume the account's episode position and honor Pause"
+            );
+
+            view.stop_playback(cx);
+            view.account_operation =
+                Some(crate::app::AccountOperation::RefreshFailed { resume: None });
+            view.toggle_play(cx);
+            let crate::account::Command::Refresh { operation, .. } = pending.try_recv().unwrap()
+            else {
+                panic!("Play must reconnect before resuming the episode");
+            };
+            view.account_event(
+                crate::account::Event::Connected {
+                    operation,
+                    result: Err("Offline".into()),
+                    save_session: false,
+                },
+                Some(window),
+                cx,
+            );
+            view.seek_current(0., cx);
+            view.seek_by(10., cx);
+            assert_eq!(
+                view.playback_position(),
+                10.,
+                "step from the explicit rewind"
             );
 
             view.stop_playback(cx);

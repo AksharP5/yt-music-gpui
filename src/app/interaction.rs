@@ -220,10 +220,13 @@ impl Music {
         if duration <= 0. {
             return;
         }
-        // Stop clears the queue checkpoint, but Play can still resume an episode.
+        // Play resumes an episode unless an explicit seek (including 0:00) overrides it.
         let mut position = self.playback_position();
         if self.playback == Playback::Stopped
             && position == 0.
+            && self
+                .deferred_track()
+                .is_none_or(|track| track.position.is_none())
             && let Some(track) = self.library.queue.current()
             && self.listening.restored_position(Some(track)).is_none()
         {
