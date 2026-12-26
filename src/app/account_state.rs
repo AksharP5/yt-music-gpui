@@ -153,6 +153,7 @@ impl Music {
             .queue
             .tracks_mut()
             .iter_mut()
+            .map(Arc::make_mut)
             .chain(&mut self.library.recent)
             .chain(Arc::make_mut(&mut self.library.liked))
         {
@@ -182,7 +183,7 @@ impl Music {
                         .current()
                         .is_some_and(|track| resume.watch == track.mix().details.watch);
                 if same_queue && let Some(index) = self.library.queue.index {
-                    self.library.queue.tracks_mut()[index].details.watch = resume.watch;
+                    self.library.queue.track_mut(index).details.watch = resume.watch;
                 }
                 if let Some(mut intent) = resume.advance {
                     intent.playback = intent.playback.with_pause(resume.paused);
@@ -1108,7 +1109,7 @@ impl Music {
                                             view.ratings.clear();
                                             view.pending_mutations.clear();
                                             view.clear_suggestions();
-                                            for track in view.library.queue.tracks_mut() { track.details.clear_account_state(); }
+                                            for track in view.library.queue.tracks_mut() { Arc::make_mut(track).details.clear_account_state(); }
                                             match view.overlay_kind_mut() {
                                                 Some(Overlay::PlaylistPicker { tracks, error }) => {
                                                     for track in tracks {
@@ -1441,9 +1442,7 @@ impl Music {
                         .is_some_and(|track| track.id == video_id)
                     && let Some(index) = self.library.queue.index
                 {
-                    self.library.queue.tracks_mut()[index]
-                        .details
-                        .resume_seconds = Some(seconds);
+                    self.library.queue.track_mut(index).details.resume_seconds = Some(seconds);
                     self.resume_account_position(cx);
                 }
                 if session_rejected {
@@ -1485,13 +1484,17 @@ impl Music {
 }
 
 pub(in crate::app) fn apply_track_details(
-    tracks: &mut [Track],
+    queue: &mut Queue,
     ratings: &mut HashMap<String, Rating>,
     source: &Track,
     fresh: bool,
 ) {
     let mut matched = false;
-    for track in tracks.iter_mut().filter(|track| track.id == source.id) {
+    for index in 0..queue.tracks.len() {
+        let track = &queue.tracks[index];
+        if track.id != source.id {
+            continue;
+        }
         matched = true;
         let mut details = source.details.clone();
         details.set_video_id = track.details.set_video_id.clone();
@@ -1510,15 +1513,21 @@ pub(in crate::app) fn apply_track_details(
         details.video |= track.details.video;
         // A song's own reply leaves out the explicit badge its album or playlist row shows.
         details.explicit |= track.details.explicit;
-        track.details = details;
         // Keep the saved labels paired with their issued credit, including reordered artists.
-        if track.details.episode.is_some()
-            || track
-                .details
+        let update_artist = details.episode.is_some()
+            || details
                 .credits
                 .as_ref()
-                .is_some_and(|c| c.has_artist_link())
+                .is_some_and(|c| c.has_artist_link());
+        if track.details == details
+            && (!update_artist || track.artist == source.artist)
+            && (source.album.is_none() || track.album == source.album)
         {
+            continue;
+        }
+        let track = queue.track_mut(index);
+        track.details = details;
+        if update_artist {
             track.artist.clone_from(&source.artist);
         }
         if source.album.is_some() {

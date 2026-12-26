@@ -416,8 +416,10 @@ fn the_playing_song_keeps_its_explicit_badge_when_its_details_arrive() {
     queued.details.explicit = true;
     let mut queue = Queue::default();
     queue.replace(vec![queued], 0);
-    apply_track_details(queue.tracks_mut(), &mut HashMap::new(), &song, true);
+    let saved = queue.clone();
+    apply_track_details(&mut queue, &mut HashMap::new(), &song, true);
     assert!(queue.tracks[0].details.explicit);
+    assert!(std::sync::Arc::ptr_eq(&saved.tracks, &queue.tracks));
 }
 
 #[test]
@@ -430,7 +432,9 @@ fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
     song.details.in_library = Some(false);
     song.details.add_library = Some("synthetic-add".into());
     song.details.remove_library = Some("synthetic-remove".into());
-    let mut tracks = vec![song.clone(), song.clone()];
+    let mut other = song.clone();
+    other.id = "different01".into();
+    let mut tracks = vec![song.clone(), song.clone(), other];
     tracks[0].details.set_video_id = Some("first".into());
     tracks[1].details.set_video_id = Some("second".into());
     let mut queue = Queue::default();
@@ -440,7 +444,10 @@ fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
         track: song.clone(),
         rating: Rating::Like,
     };
+    let saved = queue.clone();
     acknowledge_song_change(&mut queue, &mut ratings, &like);
+    assert_eq!(saved.tracks[0].details.rating, Some(Rating::Indifferent));
+    assert!(std::sync::Arc::ptr_eq(&queue.tracks[2], &saved.tracks[2]));
     let snapshot = queue.tracks.clone();
     acknowledge_song_change(&mut queue, &mut ratings, &like);
     assert!(std::sync::Arc::ptr_eq(&queue.tracks, &snapshot));
@@ -452,22 +459,23 @@ fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
             save: true,
         },
     );
-    apply_track_details(queue.tracks_mut(), &mut ratings, &song, false);
+    apply_track_details(&mut queue, &mut ratings, &song, false);
     assert_eq!(ratings[&song.id], Rating::Like);
     assert!(
         queue
-            .tracks
             .iter()
+            .take(2)
             .all(|track| track.details.rating == Some(Rating::Like)
                 && track.details.in_library == Some(true))
     );
 
-    apply_track_details(queue.tracks_mut(), &mut ratings, &song, true);
+    apply_track_details(&mut queue, &mut ratings, &song, true);
     assert_eq!(ratings[&song.id], Rating::Indifferent);
+    assert!(std::sync::Arc::ptr_eq(&queue.tracks[2], &saved.tracks[2]));
     assert!(
         queue
-            .tracks
             .iter()
+            .take(2)
             .all(|track| track.details.in_library == Some(false))
     );
     assert_eq!(
@@ -481,12 +489,12 @@ fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
 
     song.details.rating = None;
     song.details.in_library = None;
-    apply_track_details(queue.tracks_mut(), &mut ratings, &song, true);
+    apply_track_details(&mut queue, &mut ratings, &song, true);
     assert!(!ratings.contains_key(&song.id));
     assert!(
         queue
-            .tracks
             .iter()
+            .take(2)
             .all(|track| track.details.rating.is_none() && track.details.in_library.is_none())
     );
 }

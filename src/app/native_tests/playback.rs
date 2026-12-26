@@ -349,7 +349,7 @@ fn removing_the_playing_last_row_moves_on_like_next() -> Result<()> {
 
                 view.remove_queue_track(2, cx);
                 assert_eq!(view.library.queue.current(), Some(next), "{repeat:?}");
-                assert!(!view.library.queue.tracks.contains(&songs[2]));
+                assert!(!view.library.queue.iter().any(|track| track == &songs[2]));
                 assert_eq!(view.autoplay_tracks, autoplay, "{repeat:?}");
                 assert!(view.radio.is_some(), "Autoplay keeps its next page");
             }
@@ -1024,7 +1024,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
 
             // Choosing the restored song starts it over; only Play picks up where it stopped.
             view.stop_playback(cx);
-            let song = view.library.queue.tracks[0].clone();
+            let song = view.library.queue.track(0).unwrap().clone();
             view.listening.restored = Some(LastPosition {
                 track_id: song.id.clone(),
                 seconds: 7.,
@@ -1991,9 +1991,8 @@ fn removing_the_last_loaded_song_updates_desktop_metadata_while_loading_more() -
                 PageRequest::Browse,
                 None,
             );
-            let tracks = view.library.queue.tracks_mut();
-            tracks[0].duration = Some(83);
-            tracks[1].duration = Some(232);
+            view.library.queue.track_mut(0).duration = Some(83);
+            view.library.queue.track_mut(1).duration = Some(232);
             view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 232.));
             view.publish_desktop();
         });
@@ -2982,7 +2981,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
                 panic!("Shuffle needs its collection source")
             };
             view.playback_result(job.watch_result(Ok(watch(true))), cx);
-            assert_eq!(view.library.queue.tracks.as_slice(), watch(true).queue);
+            assert!(view.library.queue.iter().eq(&watch(true).queue));
             assert_eq!(view.library.queue.index, Some(0));
             assert!(
                 !view.library.queue.shuffled,
@@ -3017,7 +3016,7 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
             assert_eq!(collection.order, PlaybackOrder::Original);
             let issued_id = job.id;
             view.playback_result(job.watch_result(Ok(watch(false))), cx);
-            assert_eq!(view.library.queue.tracks.as_slice(), tracks);
+            assert!(view.library.queue.iter().eq(&tracks));
             assert_eq!(view.library.queue.index, Some(0));
             view.library.queue =
                 serde_json::from_value(serde_json::to_value(&view.library.queue).unwrap()).unwrap();

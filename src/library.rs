@@ -182,7 +182,8 @@ pub enum QueuePlace {
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Queue {
-    pub tracks: Arc<Vec<Track>>,
+    /// Saves share the order. Editing one song copies only that row and the list of pointers.
+    pub tracks: Arc<Vec<Arc<Track>>>,
     pub index: Option<usize>,
     /// More explicit tracks exist. Restored partial queues must not enter autoplay.
     pub incomplete: bool,
@@ -227,11 +228,20 @@ pub(crate) enum RadioShuffle {
 
 impl Queue {
     pub fn current(&self) -> Option<&Track> {
-        self.tracks.get(self.index?)
+        self.track(self.index?)
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().map(Arc::as_ref)
+    }
+    pub(crate) fn track(&self, index: usize) -> Option<&Track> {
+        self.tracks.get(index).map(Arc::as_ref)
+    }
+    pub(crate) fn track_mut(&mut self, index: usize) -> &mut Track {
+        Arc::make_mut(&mut self.tracks_mut()[index])
     }
     pub fn replace(&mut self, tracks: Vec<Track>, selected: usize) {
         self.index = (selected < tracks.len()).then_some(selected);
-        self.tracks = Arc::new(tracks);
+        self.tracks = Arc::new(tracks.into_iter().map(Arc::new).collect());
         self.arrangement += 1;
         self.incomplete = false;
         self.playing_from = None;
@@ -258,23 +268,24 @@ impl Queue {
         tracks.extend(
             upcoming
                 .into_iter()
-                .filter(|track| seen.insert(track.id.clone())),
+                .filter(|track| seen.insert(track.id.clone()))
+                .map(Arc::new),
         );
         if self.shuffled {
             self.shuffle_remaining();
         }
     }
     /// Editing detaches from any immutable library snapshot held by the writer.
-    pub(crate) fn tracks_mut(&mut self) -> &mut Vec<Track> {
+    pub(crate) fn tracks_mut(&mut self) -> &mut Vec<Arc<Track>> {
         Arc::make_mut(&mut self.tracks)
     }
     /// Makes a row the song or the video, where YouTube Music offers both.
     pub(crate) fn switch_version(&mut self, index: usize, video: bool) -> bool {
         let differs = |track: &Track| track.version(video).id != track.id;
-        if !self.tracks.get(index).is_some_and(differs) {
+        if !self.track(index).is_some_and(differs) {
             return false;
         }
-        self.tracks_mut()[index].switch_version(video);
+        self.track_mut(index).switch_version(video);
         self.arrangement += 1;
         true
     }
@@ -284,12 +295,12 @@ impl Queue {
         needs_update: impl Fn(&Track) -> bool,
         mut update: impl FnMut(&mut Track),
     ) {
-        let Some(first) = self.tracks.iter().position(&needs_update) else {
+        let Some(first) = self.iter().position(&needs_update) else {
             return;
         };
         for track in self.tracks_mut().iter_mut().skip(first) {
             if needs_update(track) {
-                update(track);
+                update(Arc::make_mut(track));
             }
         }
     }
@@ -349,7 +360,7 @@ impl Queue {
             return false;
         };
         self.index = Some(self.tracks.len());
-        self.tracks_mut().push(track);
+        self.tracks_mut().push(Arc::new(track));
         true
     }
     pub fn previous(&mut self) -> bool {
@@ -401,12 +412,13 @@ impl Queue {
     pub fn play_next(&mut self, tracks: Vec<Track>) {
         let at = self.index.map_or(0, |i| i + 1);
         let count = tracks.len();
-        self.tracks_mut().splice(at..at, tracks);
+        self.tracks_mut()
+            .splice(at..at, tracks.into_iter().map(Arc::new));
         self.arrangement += 1;
         self.placed = self.placed.max(at) + count;
     }
     pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) {
-        self.tracks_mut().extend(tracks);
+        self.tracks_mut().extend(tracks.into_iter().map(Arc::new));
         self.placed = self.tracks.len();
     }
     /// Reshuffles every upcoming song, including the ones the user placed.
@@ -421,7 +433,7 @@ impl Queue {
             return;
         }
         let first_new = self.tracks.len();
-        self.tracks_mut().extend(tracks);
+        self.tracks_mut().extend(tracks.into_iter().map(Arc::new));
         if self.shuffled {
             let start = self.index.map_or(0, |i| i + 1);
             self.shuffle_from(start.max(self.placed.min(first_new)), first_new);
@@ -953,7 +965,7 @@ mod tests {
         assert!(saved.queue.incomplete);
         assert_eq!(serde_json::to_value(saved.queue.source).unwrap(), source);
         let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
-        library.queue.tracks_mut().push(track("new-tail"));
+        library.queue.enqueue([track("new-tail")]);
         writer.save(&library);
         for n in 0..100 {
             library.volume = n as f64;
@@ -982,7 +994,7 @@ mod tests {
         for snapshot in [false, true] {
             let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
             if snapshot {
-                library.queue.tracks_mut().push(track("queued"));
+                library.queue.enqueue([track("queued")]);
                 writer.save(&library);
             }
             for seconds in 100..200 {
@@ -1165,10 +1177,10 @@ mod tests {
             writer.save_preferences(&library);
             assert_eq!(next_save(), (volume, vec!["first".into(), "second".into()]));
         }
-        library.queue.tracks_mut().push(track("third"));
+        library.queue.enqueue([track("third")]);
         writer.save(&library);
         assert_eq!(next_save().1, ["first", "second", "third"]);
-        library.queue.tracks_mut()[0].title = "Edited without a save".into();
+        library.queue.track_mut(0).title = "Edited without a save".into();
         library.volume = 4.;
         writer.save_preferences(&library);
         assert_eq!(
@@ -1334,7 +1346,7 @@ mod tests {
             .queue
             .replace(vec![track("first"), track("second")], 1);
         writer.save(&library);
-        library.queue.tracks_mut()[1].title = "Edited in the app".into();
+        library.queue.track_mut(1).title = "Edited in the app".into();
         library.queue.move_track(1, 0);
         release.send(()).unwrap();
         drop(writer);
@@ -1562,7 +1574,7 @@ mod tests {
             .map(|n| {
                 let mut song = track("duplicate");
                 song.title = format!("Occurrence {n}");
-                song
+                Arc::new(song)
             })
             .collect();
         for from in 0..tracks.len() {

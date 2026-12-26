@@ -433,7 +433,7 @@ impl Music {
                         }
                         if let Some(track) = &watch.current {
                             apply_track_details(
-                                self.library.queue.tracks_mut(),
+                                &mut self.library.queue,
                                 &mut self.ratings,
                                 track,
                                 fresh,
@@ -764,7 +764,7 @@ impl Music {
         };
         self.autoplay_tracks.drain(..index);
         let selected = self.library.queue.tracks.len();
-        self.library.queue.tracks_mut().push(track);
+        self.library.queue.tracks_mut().push(Arc::new(track));
         self.library.queue.select(selected);
         self.play_current(cx);
     }
@@ -1497,7 +1497,6 @@ pub(in crate::app) fn append_recommendations(
     tracks: impl IntoIterator<Item = Track>,
 ) {
     let mut seen: HashSet<_> = queue
-        .tracks
         .iter()
         .chain(recommendations.iter())
         .map(|track| track.id.clone())
