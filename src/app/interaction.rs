@@ -418,10 +418,15 @@ impl Music {
             if self.fullscreen_controls.is_some() && !self.player_bar_shown {
                 // The bar's Tab stops return with the frame this key requested.
                 let reverse = modifiers.shift;
-                cx.on_next_frame(window, move |view, window, cx| {
-                    if view.is_player_fullscreen(window) && view.overlay.is_none() {
-                        view.move_keyboard_focus(reverse, window, cx);
-                    }
+                cx.on_next_frame(window, move |_, window, cx| {
+                    cx.on_next_frame(window, move |view, window, cx| {
+                        if view.player_bar_shown
+                            && view.is_player_fullscreen(window)
+                            && view.overlay.is_none()
+                        {
+                            view.move_keyboard_focus(reverse, window, cx);
+                        }
+                    });
                 });
             } else {
                 self.move_keyboard_focus(modifiers.shift, window, cx);

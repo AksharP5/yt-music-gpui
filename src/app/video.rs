@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) struct FullscreenControls {
-    hide_at: Instant,
+    hide_at: Option<Instant>,
     wake: Option<Task<()>>,
 }
 
@@ -11,16 +11,22 @@ const HIDE_AFTER: Duration = Duration::from_secs(2);
 
 impl FullscreenControls {
     fn reveal(&mut self, now: Instant) -> bool {
-        let fading_or_hidden = now >= self.hide_at;
-        self.hide_at = now + HIDE_AFTER;
+        let fading_or_hidden = self.hide_at.is_none_or(|at| now >= at);
+        self.hide_at = Some(now + HIDE_AFTER);
         fading_or_hidden
     }
 
-    fn opacity(&self, now: Instant, in_use: bool) -> f32 {
-        if in_use || now < self.hide_at {
+    fn opacity(&mut self, now: Instant, in_use: bool) -> f32 {
+        if in_use && self.hide_at.is_none_or(|at| now >= at) {
+            // Sleep until the hold ends, then allow a fresh idle interval.
+            self.hide_at = None;
             return 1.;
         }
-        let progress = now.duration_since(self.hide_at).as_secs_f32() / 0.3;
+        let hide_at = *self.hide_at.get_or_insert(now + HIDE_AFTER);
+        if now < hide_at {
+            return 1.;
+        }
+        let progress = now.duration_since(hide_at).as_secs_f32() / 0.3;
         if progress >= 1. {
             return 0.;
         }
@@ -58,11 +64,20 @@ impl Music {
         let controls = self
             .fullscreen_controls
             .get_or_insert_with(|| FullscreenControls {
-                hide_at: now + HIDE_AFTER,
+                hide_at: None,
                 wake: None,
             });
-        if now < controls.hide_at && controls.wake.is_none() {
-            let timer = cx.background_executor().timer(controls.hide_at - now);
+        let in_use = (window.is_window_hovered()
+            && window.mouse_position().y >= px(bar_top - player_bar::SEEK_OVERHANG))
+            || self.drag.is_some()
+            || self.player_bar.read(cx).controls_expanded
+            || (window.last_input_was_keyboard() && !self.focus.is_focused(window));
+        let opacity = controls.opacity(now, in_use);
+        if let Some(hide_at) = controls.hide_at
+            && now < hide_at
+            && controls.wake.is_none()
+        {
+            let timer = cx.background_executor().timer(hide_at - now);
             controls.wake = Some(cx.spawn(async move |view, cx| {
                 timer.await;
                 let _ = view.update(cx, |view, cx| {
@@ -73,19 +88,14 @@ impl Music {
                 });
             }));
         }
-        // The seek target extends 15 px above the bar.
-        let in_use = window.mouse_position().y >= px(bar_top - player_bar::SEEK_OVERHANG)
-            || self.drag.is_some()
-            || (window.last_input_was_keyboard() && !self.focus.is_focused(window));
-        let opacity = controls.opacity(now, in_use);
-        if opacity > 0. && now >= controls.hide_at && !in_use {
+        if controls.hide_at.is_some_and(|at| now >= at) && opacity > 0. {
             window.request_animation_frame();
         }
         opacity
     }
 
-    /// Whether the player bar lies over what fills the screen: always over a cover, but over a
-    /// video only on Wayland, where it plays below the window.
+    /// The bar can be translucent over artwork and over videos drawn below the app.
+    /// X11 and Windows draw video on top and need an opaque cutout instead.
     pub(super) fn fullscreen_video_overlay(&self, window: &Window) -> bool {
         if !self.is_player_fullscreen(window)
             || self.player_slide.is_some()
@@ -102,7 +112,9 @@ impl Music {
                     .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
         }
         #[cfg(not(target_os = "linux"))]
-        !self.library.video
+        {
+            cfg!(target_os = "macos") || !self.library.video
+        }
     }
 
     /// Collects the bounds of the children of the element it is attached to: a dialog or
@@ -135,7 +147,9 @@ impl Music {
         let (mut cutouts, dimmed) = page.video_covered.clone();
         // Cached parts of the window stay where their last frame drew them.
         cutouts.extend(page.video_clip.borrow().iter().copied());
-        cutouts.extend(page.seek_preview.get());
+        if self.player_bar_shown {
+            cutouts.extend(page.seek_preview.get());
+        }
         video.set_cutouts(&cutouts, dimmed, window);
     }
 
@@ -453,7 +467,7 @@ mod tests {
     fn moving_during_the_fullscreen_fade_restores_a_full_idle_interval() {
         let start = Instant::now();
         let mut controls = FullscreenControls {
-            hide_at: start + HIDE_AFTER,
+            hide_at: Some(start + HIDE_AFTER),
             wake: None,
         };
         let moving = start + Duration::from_millis(2150);
@@ -468,5 +482,11 @@ mod tests {
             1.,
             "Never hide controls in use"
         );
+        assert_eq!(
+            controls.opacity(idle + Duration::from_secs(5), false),
+            1.,
+            "Leaving a held control starts a fresh delay"
+        );
+        assert_eq!(controls.opacity(idle + Duration::from_secs(8), false), 0.);
     }
 }

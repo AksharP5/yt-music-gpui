@@ -568,12 +568,10 @@ impl Music {
         let sidebar_width = self.sidebar_width(width);
         let available = width - sidebar_width;
         let content = if player_page {
-            let body = if self.fullscreen_video_overlay(window) {
+            let body = if fullscreen {
                 height
             } else {
-                height
-                    - player_bar_height(width, false)
-                    - if fullscreen { 0. } else { HEADER_HEIGHT }
+                height - player_bar_height(width, false) - HEADER_HEIGHT
             };
             self.player_page(width, sidebar_width, body, window, cx)
         } else {
@@ -671,12 +669,19 @@ pub(super) fn player_bar_height(width: f32, fullscreen_overlay: bool) -> f32 {
     height + if fullscreen_overlay { 16. } else { 0. }
 }
 
-fn fullscreen_video_inset(player_height: f32, banner_height: f32, overlay: bool) -> f32 {
-    if overlay {
-        0.
-    } else {
-        player_height + banner_height
-    }
+/// Leave the video at full size as the controls come and go on X11 and Windows.
+fn fullscreen_bar_cutout(
+    viewport: Size<Pixels>,
+    player: f32,
+    banner: f32,
+) -> Option<Bounds<Pixels>> {
+    let height = px(player + banner);
+    (height > px(0.)).then(|| {
+        Bounds::new(
+            point(px(0.), viewport.height - height),
+            size(viewport.width, height),
+        )
+    })
 }
 
 impl Render for Music {
@@ -790,12 +795,18 @@ impl Render for Music {
         } else {
             0.
         };
-        let reserved_player_height = if fullscreen {
-            fullscreen_video_inset(player_height, banner_height, fullscreen_overlay)
+        if fullscreen
+            && !fullscreen_overlay
+            && let Some(bounds) =
+                fullscreen_bar_cutout(window.viewport_size(), player_height, banner_height)
+        {
+            self.player_page.video_covers.borrow_mut().push(bounds);
+        }
+        let content_height = if fullscreen {
+            height
         } else {
-            player_height
+            (height - player_height).max(0.)
         };
-        let content_height = (height - reserved_player_height).max(0.);
         let player_page = self.player_open
             && self.library.queue.current().is_some()
             && self.player_slide.is_none();
@@ -934,7 +945,7 @@ impl Render for Music {
         // Like the web, the network banner lifts the player bar as it slides in.
         let player = self.player_bar_shown.then(|| {
             div()
-                .opacity(opacity)
+                .when(fullscreen_overlay, |bar| bar.opacity(opacity))
                 .when(fullscreen, |view| {
                     view.absolute().left_0().right_0().bottom(px(banner_height))
                 })
@@ -1027,7 +1038,6 @@ impl Render for Music {
                 Self::end_press(window, cx);
             }))
             .on_mouse_move(cx.listener(|view, _, _, cx| {
-                view.reveal_fullscreen_controls(cx);
                 view.guide_takes_scroll_keys = false;
                 view.reconnect(cx);
             }))
@@ -1036,11 +1046,13 @@ impl Render for Music {
                     |_, _, _| (),
                     move |_, (), window, _| {
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture
-                                && event.pressed_button == Some(MouseButton::Left)
-                            {
+                            let dragging = event.pressed_button == Some(MouseButton::Left);
+                            if phase == DispatchPhase::Capture && (fullscreen || dragging) {
                                 let _ = drag_view.update(cx, |view, cx| {
-                                    view.drag_to(event.position, cx);
+                                    view.reveal_fullscreen_controls(cx);
+                                    if dragging {
+                                        view.drag_to(event.position, cx);
+                                    }
                                 });
                             }
                         });
@@ -1064,6 +1076,7 @@ impl Render for Music {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| {
+                    view.reveal_fullscreen_controls(cx);
                     view.end_drag(cx);
                     Self::end_press(window, cx);
                 }),
@@ -1565,7 +1578,7 @@ impl Render for PageProgress {
 mod tests {
     use super::{
         ArtworkTargetContext, ArtworkTargets, Network, RESIZE_SETTLE_DELAY, ResizeDebounce,
-        ResizeFollowUp, Slide, background_in_view, cubic_bezier, fullscreen_video_inset,
+        ResizeFollowUp, Slide, background_in_view, cubic_bezier, fullscreen_bar_cutout,
         page_contains_artwork, player_bar_height, resolve_artwork_targets,
     };
     use crate::catalog::{BrowseLink, Collection, Item, Page, Shelf, ShelfThumbnail, Track};
@@ -1791,19 +1804,17 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_video_stops_at_the_raised_bar_unless_controls_overlay_it() {
-        for (width, height, online, offline) in
-            [(850., 680., 616., 588.), (1440., 900., 828., 800.)]
-        {
-            let bar = player_bar_height(width, false);
-            assert_eq!(
-                height - fullscreen_video_inset(bar, Network::HEIGHT, false),
-                offline
-            );
-            assert_eq!(height - fullscreen_video_inset(bar, 0., false), online);
-            let overlay = player_bar_height(width, true);
-            assert_eq!(fullscreen_video_inset(overlay, Network::HEIGHT, true), 0.);
-        }
+    fn native_video_leaves_room_only_for_visible_fullscreen_controls() {
+        use gpui::{px, size};
+        let viewport = size(px(1440.), px(900.));
+        let bar = player_bar_height(1440., false);
+        let cutout = fullscreen_bar_cutout(viewport, bar, Network::HEIGHT).unwrap();
+        assert_eq!(cutout.top(), px(800.));
+        assert_eq!(cutout.bottom(), viewport.height);
+        assert_eq!(cutout.size.width, viewport.width);
+        let banner = fullscreen_bar_cutout(viewport, 0., Network::HEIGHT).unwrap();
+        assert_eq!(banner.top(), px(872.));
+        assert!(fullscreen_bar_cutout(viewport, 0., 0.).is_none());
     }
 
     #[test]

@@ -776,7 +776,7 @@ impl Music {
             .h(px(height))
             .flex_shrink_0()
             .relative()
-            .when(fullscreen_overlay, |bar| bar.occlude())
+            .when(fullscreen, |bar| bar.occlude())
             .when(!fullscreen_overlay, |bar| bar.bg(theme.panel))
             .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| {

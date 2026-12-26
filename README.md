@@ -160,7 +160,7 @@ Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. 
 | CTRL/CMD + r | Reload |
 | CTRL/CMD + q | Quit |
 
-In full screen, the controls fade out after two seconds of playback without input. Move the pointer or press Tab to bring them back. They stay visible when you pause.
+In full screen, the controls hide after two seconds of playback without input. Move the pointer or press Tab to bring them back. They stay visible when you pause.
 
 ## Contributing
 
