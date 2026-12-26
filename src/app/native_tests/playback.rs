@@ -2080,7 +2080,7 @@ fn switching_from_video_to_song_gives_the_new_stream_a_retry() -> Result<()> {
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
-fn a_video_click_pauses_while_loading_ends_and_needs_two_clicks_for_full_screen() -> Result<()> {
+fn the_player_media_pauses_on_a_click_and_fills_the_screen_on_a_double_click() -> Result<()> {
     use crate::{app::VideoFullscreen, player::record_play_requests, watch::WatchMode};
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -2109,33 +2109,32 @@ fn a_video_click_pauses_while_loading_ends_and_needs_two_clicks_for_full_screen(
             );
         });
 
-        ui.click(video, gpui::MouseButton::Left);
-        ui.update(|view, _, _| {
-            assert!(matches!(
-                view.playback,
-                Playback::Loading { paused: false, .. }
-            ));
-            view.playback = Playback::Loaded {
-                paused: false,
-                buffering: false,
-            };
-        });
-        ui.cx
-            .background_executor()
-            .timer(Duration::from_millis(700))
-            .await;
-        ui.update(|view, _, _| {
-            assert!(
-                view.playback.is_paused(),
-                "Music that starts within the double-click wait must still pause"
-            );
-        });
-
-        ui.click(video, gpui::MouseButton::Left);
-        ui.second_click(video);
-        ui.update(|view, _, _| {
-            assert_ne!(view.video_fullscreen, VideoFullscreen::Off);
-        });
+        for video_mode in [true, false] {
+            let media = ui.update(|view, window, cx| {
+                view.library.video = video_mode;
+                cx.notify();
+                let size = window.viewport_size();
+                if video_mode {
+                    video
+                } else {
+                    gpui::point(video.x, size.height / 2.)
+                }
+            });
+            ui.frame().await;
+            ui.click(media, gpui::MouseButton::Left);
+            ui.update(|view, _, _| {
+                assert!(view.playback.is_paused(), "One click pauses at once");
+            });
+            ui.second_click(media);
+            ui.update(|view, _, _| {
+                assert!(
+                    !view.playback.is_paused(),
+                    "The second click of a double-click undoes the first one's pause"
+                );
+                assert_ne!(view.video_fullscreen, VideoFullscreen::Off);
+                view.video_fullscreen = VideoFullscreen::Off;
+            });
+        }
     })
 }
 

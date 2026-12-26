@@ -281,7 +281,9 @@ pub struct Music {
     #[cfg(target_os = "macos")]
     window_drag: bool,
     video_error: Option<String>,
-    video_click: Option<Task<()>>,
+    /// Whether the last click was on the player's video or cover, so a second one is a
+    /// double click on it.
+    media_clicked: bool,
     active_id: Option<u64>,
     interruption_retry: Option<(u64, f64)>,
     outage: Option<Outage>,

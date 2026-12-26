@@ -569,7 +569,7 @@ impl Music {
             #[cfg(target_os = "macos")]
             window_drag: false,
             video_error: None,
-            video_click: None,
+            media_clicked: false,
             active_id: None,
             interruption_retry: None,
             outage: None,

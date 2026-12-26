@@ -1084,7 +1084,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let allowed = self.player_open && self.library.video;
+        let allowed = self.player_open && self.library.queue.current().is_some();
         let (next, toggle) =
             self.video_fullscreen
                 .toggle(allowed, window.is_fullscreen(), Instant::now());
@@ -1271,7 +1271,6 @@ impl Music {
         self.reset_radio();
         self.cancel_playback_lookup();
         self.now_playing = None;
-        self.video_click = None;
         self.notify_playback(cx);
     }
 

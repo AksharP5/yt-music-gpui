@@ -151,8 +151,10 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     /// Where the seek bar shows the time under the pointer, as of the player bar's last frame.
     pub(in crate::app) seek_preview: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Whether the pointer is over the video, which then shows its controls.
-    pub(in crate::app) video_hovered: bool,
+    /// Whether the pointer is over the video or cover, which then shows its controls.
+    pub(in crate::app) media_hovered: bool,
+    /// When a click on the video or cover last played or paused, and the icon that shows it.
+    pub(in crate::app) pulse: Option<(Instant, &'static str)>,
     /// Whether the last frame stacked the media over the tabs, below 936 px.
     pub(in crate::app) stacked: bool,
     /// Whether the last frame of the page drew timed lyrics.
@@ -232,7 +234,8 @@ impl PlayerPage {
             sheet_slide: None,
             video_clip: Rc::default(),
             seek_preview: Rc::default(),
-            video_hovered: false,
+            media_hovered: false,
+            pulse: None,
             stacked: false,
             lyrics_shown: false,
             page_scroll: ScrollHandle::new(),
@@ -612,9 +615,15 @@ impl Music {
     ) -> AnyElement {
         let media = self.page_media();
         self.player_page.stacked = (MOBILE_BELOW..936.).contains(&width);
-        if media.video && window.is_fullscreen() {
+        if self.is_player_fullscreen(window) && !media.age_check {
+            if media.video {
+                return self
+                    .video_viewport(window, cx)
+                    .size_full()
+                    .into_any_element();
+            }
             return self
-                .video_viewport(window, cx)
+                .player_artwork(f32::from(window.viewport_size().width), 0., window, cx)
                 .size_full()
                 .into_any_element();
         }
@@ -824,7 +833,13 @@ impl Music {
                 .flex_shrink_0()
                 .into_any_element();
         }
-        self.player_artwork(width.min(height).clamp(0., 800.))
+        let edge = width.min(height).clamp(0., 800.);
+        self.player_artwork(edge, 8., window, cx)
+            .h_full()
+            .max_h(px(edge))
+            .aspect_ratio(1.)
+            .flex_shrink_0()
+            .into_any_element()
     }
 
     /// A playback error over the media, unless Up next or a dialog already shows it.
@@ -921,23 +936,26 @@ impl Music {
             .into_any_element()
     }
 
-    fn player_artwork(&mut self, edge: f32) -> AnyElement {
+    fn player_artwork(
+        &mut self,
+        edge: f32,
+        radius: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         self.player_page.video_bounds.set(None);
         let image = self.player_cover(edge);
-        div()
-            .h_full()
-            .max_h(px(edge))
-            .aspect_ratio(1.)
-            .flex_shrink_0()
+        let art = div()
+            .id("player-artwork")
             .flex()
             .items_center()
             .justify_center()
             .when(image.is_none(), |art| {
-                art.child(icon("music", 64., self.theme.muted))
+                art.child(icon("music", (edge / 4.).min(64.), self.theme.muted))
             })
-            .picture(image, 4., self.theme.raised)
-            .children(self.stats_picture())
-            .into_any_element()
+            .picture(image, radius, self.theme.raised)
+            .children(self.stats_picture());
+        self.media_controls(art, radius, window, cx)
     }
 
     fn media_toggle(&self, cx: &mut Context<Self>) -> AnyElement {

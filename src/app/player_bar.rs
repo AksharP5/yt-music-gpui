@@ -553,7 +553,7 @@ impl Music {
             self.player_page.seek_preview.take();
             return self.mobile_player_bar(false, cx);
         }
-        let fullscreen = self.player_open && self.library.video && window.is_fullscreen();
+        let fullscreen = self.is_player_fullscreen(window);
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let height = player_bar_height(width, fullscreen_overlay);
         let compact = width < COMPACT_BELOW;

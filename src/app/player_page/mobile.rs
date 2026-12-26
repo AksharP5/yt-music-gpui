@@ -97,7 +97,9 @@ impl Music {
                 .into_any_element()
         } else {
             // Keep the full-size image as it shrinks: a video's small thumbnails are letterboxed.
-            self.mobile_artwork(edge)
+            self.player_artwork(edge, 4., window, cx)
+                .size_full()
+                .into_any_element()
         };
         let media_box = div()
             .absolute()
@@ -207,22 +209,6 @@ impl Music {
                 .children(body),
         )
         .into_any_element()
-    }
-
-    fn mobile_artwork(&mut self, edge: f32) -> AnyElement {
-        self.player_page.video_bounds.set(None);
-        let image = self.player_cover(edge);
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(image.is_none(), |art| {
-                art.child(icon("music", (edge / 4.).min(64.), self.theme.muted))
-            })
-            .picture(image, 4., self.theme.raised)
-            .children(self.stats_picture())
-            .into_any_element()
     }
 
     /// The art, blurred by 80px across a square 49% of the window tall in the top left
