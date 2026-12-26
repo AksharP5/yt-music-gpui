@@ -115,6 +115,16 @@ impl CollectionPlayback {
         })
     }
 
+    /// Plays an album or playlist whose actions aren't known, reading its page for them.
+    pub fn from_page(id: &str) -> Option<Self> {
+        (id.starts_with("VL") || id.starts_with("MPREb")).then(|| Self {
+            id: id.to_owned(),
+            order: PlaybackOrder::Original,
+            artist_action: None,
+            actions: None,
+        })
+    }
+
     pub fn mix(id: &str, details: &CollectionDetails) -> Option<Self> {
         if !id.starts_with("UC") {
             return None;

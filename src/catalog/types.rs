@@ -57,7 +57,7 @@ impl Track {
             return true;
         };
         fn playlist(track: &Track) -> Option<&str> {
-            track.details.watch.as_ref()?.playlist_id.as_deref()
+            track.details.watch.as_ref()?.playlist_id()
         }
         row == playing
             || matches!((playlist(self), playlist(current)), (Some(a), Some(b)) if a != b)
@@ -128,6 +128,10 @@ impl WatchTarget {
     /// Liked Music and Episodes for Later list the newest save first.
     pub(crate) fn is_newest_first(&self) -> bool {
         matches!(self.playlist_id.as_deref(), Some("LM" | "SE"))
+    }
+
+    pub(crate) fn playlist_id(&self) -> Option<&str> {
+        self.playlist_id.as_deref()
     }
 
     /// The album or playlist this plays, rather than a mix.
@@ -323,7 +327,7 @@ impl PlaylistTarget {
     }
 
     pub(super) fn playlist_id(&self) -> Option<&str> {
-        self.0.playlist_id.as_deref()
+        self.0.playlist_id()
     }
 }
 

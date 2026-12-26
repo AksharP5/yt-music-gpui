@@ -90,6 +90,7 @@ impl Music {
             }
             _ => None,
         };
+        let active = (item.track().is_some() || play.is_some()) && self.item_active(&item);
         let art = if artist {
             self.art(item.thumbnail(), art_size, ArtworkShape::Circle)
         } else {
@@ -105,12 +106,15 @@ impl Music {
             .flex_shrink_0()
             .group("featured-art")
             .child(art)
-            .when(item.track().is_some() || play.is_some(), |art| {
-                art.child(
-                    self.play_scrim("featured-art", 32.)
-                        .when(*title_hovered.read(cx), |scrim| scrim.visible()),
-                )
-            });
+            .when(
+                !active && (item.track().is_some() || play.is_some()),
+                |art| {
+                    art.child(
+                        self.play_scrim("featured-art", 32.)
+                            .when(*title_hovered.read(cx), |scrim| scrim.visible()),
+                    )
+                },
+            );
         let title = item.title().to_owned();
         let subtitle = match &item {
             Item::Collection(_) => self.collection_subtitle_runs(&item),
@@ -125,6 +129,7 @@ impl Music {
             let item = self.row_at(id).clone();
             let track = item.track();
             let song = track.is_some_and(|track| !track.details.unavailable);
+            let active = song && self.item_active(&item);
             let focus = window
                 .use_keyed_state(("featured-focus", id), cx, |_, cx| {
                     cx.focus_handle().tab_index(0).tab_stop(true)
@@ -138,10 +143,12 @@ impl Music {
                 56.,
                 ArtworkShape::Square,
                 track.is_some_and(|track| track.details.wide_thumbnail),
-                Some("featured-row"),
+                (!active).then_some("featured-row"),
                 focused,
             );
-            let art = if song {
+            let art = if active {
+                self.current_song_button(art, true, 24., cx)
+            } else if song {
                 self.song_play_target("song-art", id, art, cx)
                     .role(Role::Button)
                     .aria_label(format!("Play {}", item.title()))
@@ -179,6 +186,7 @@ impl Music {
                 .relative()
                 .w_full()
                 .h(px(72.))
+                .when(active, |row| row.bg(gpui::white().opacity(0.1)))
                 .child(art)
                 .child(
                     text.mr(px(if focused { 36. } else { 14. }))
@@ -344,6 +352,7 @@ impl Music {
                 }))
         };
         let art = match play {
+            _ if active => self.current_song_button(art.into_any_element(), true, 32., cx),
             Some(play) => self
                 .collection_play_target("featured-art", item.title(), play, art, cx)
                 .into_any_element(),
