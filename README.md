@@ -160,6 +160,8 @@ Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. 
 | CTRL/CMD + r | Reload |
 | CTRL/CMD + q | Quit |
 
+In full screen, the controls hide after two seconds of playback without input. Move the pointer or press Tab to bring them back. They stay visible when you pause.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for building from source, tests and running an isolated dev build. Report security issues privately as described in [SECURITY.md](SECURITY.md).

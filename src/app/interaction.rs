@@ -227,6 +227,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         self.keyboard_in_use = true;
+        self.reveal_fullscreen_controls(cx);
         let key = event.keystroke.key.as_str();
         // Only a bare letter can finish a G chord. Space and Tab never reach it, and modified
         // keys act on their own, so each of them ends the chord here.
@@ -414,7 +415,22 @@ impl Music {
             return;
         }
         if tab {
-            self.move_keyboard_focus(modifiers.shift, window, cx);
+            if self.fullscreen_controls.is_some() && !self.player_bar_shown {
+                // The bar's Tab stops return with the frame this key requested.
+                let reverse = modifiers.shift;
+                cx.on_next_frame(window, move |_, window, cx| {
+                    cx.on_next_frame(window, move |view, window, cx| {
+                        if view.player_bar_shown
+                            && view.is_player_fullscreen(window)
+                            && view.overlay.is_none()
+                        {
+                            view.move_keyboard_focus(reverse, window, cx);
+                        }
+                    });
+                });
+            } else {
+                self.move_keyboard_focus(modifiers.shift, window, cx);
+            }
             cx.stop_propagation();
             return;
         }

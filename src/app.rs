@@ -274,6 +274,7 @@ pub struct Music {
     /// Album and playlist songs ticked for the selection toolbar, in the order chosen.
     selected_songs: Vec<Track>,
     video_fullscreen: VideoFullscreen,
+    fullscreen_controls: Option<video::FullscreenControls>,
     video_transparent: bool,
     /// What the window is titled, "Song | YouTube Music" while a song plays, as the web's tab.
     window_title: String,

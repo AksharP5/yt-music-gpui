@@ -5,6 +5,9 @@ use super::*;
 use crate::library::RadioShuffle;
 use gpui::SharedString;
 
+/// The seek slider's hit area extends this far above the player bar.
+pub(super) const SEEK_OVERHANG: f32 = 15.;
+
 /// Quantized seek-bar hover target: updates only when the preview label's pixel
 /// anchor or displayed whole second changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +116,19 @@ impl SliderStop {
 }
 
 impl PlayerBar {
+    pub(super) fn holds_fullscreen_open(&self, window: &Window, root: &FocusHandle) -> bool {
+        if self.controls_expanded && window.viewport_size().width < px(COMPACT_BELOW) {
+            return true;
+        }
+        // Space after a mouse seek changes the input mode, but the slider still has
+        // pointer focus. Only keyboard navigation should pin the bar to the screen.
+        window.last_input_was_keyboard()
+            && !root.is_focused(window)
+            && ![&self.seek, &self.volume].into_iter().any(|slider| {
+                slider.focus == SliderFocus::Pointer && slider.handle.is_focused(window)
+            })
+    }
+
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&music, |_, _, cx| cx.notify());
         Self {
@@ -773,7 +789,7 @@ impl Music {
             .h(px(height))
             .flex_shrink_0()
             .relative()
-            .when(fullscreen_overlay, |bar| bar.occlude())
+            .when(fullscreen, |bar| bar.occlude())
             .when(!fullscreen_overlay, |bar| bar.bg(theme.panel))
             .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| {
@@ -790,7 +806,7 @@ impl Music {
                 )
                 .track_focus(&sliders.seek.handle)
                 .absolute()
-                .top(px(-15.))
+                .top(px(-SEEK_OVERHANG))
                 .left_0()
                 .right_0()
                 .h(px(32.))
