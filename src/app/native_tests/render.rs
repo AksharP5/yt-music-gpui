@@ -327,7 +327,7 @@ async fn keyboard_survives_replacement_and_scrolls_lists(ui: &mut NativeWindow<'
         music.player_open = false;
         music.library.saved = (0..30).map(|index| serde_json::from_value(serde_json::json!({
             "id": format!("VLsynthetic-{index}"), "title": format!("Playlist {index}"), "subtitle": "Synthetic playlist"
-        })).unwrap()).collect();
+        })).unwrap()).collect::<Vec<_>>().into();
         window.resize(size(px(1280.), px(700.)));
         window.focus(&music.focus, cx);
         cx.notify();
@@ -404,7 +404,7 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
         music.account = Some(super::account::connection(super::account::session(
             "keyboard-test",
         )));
-        music.library.saved.clear();
+        music.library.saved = Default::default();
         music.catalog_requests = CatalogRequests::new();
         music.route = Route::Saved;
         music.page = crate::catalog::parse_page(&response, "Library").unwrap();
@@ -570,7 +570,7 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
         for (index, expected) in links.iter().enumerate() {
             let queue = ui.update(|music, window, cx| {
                 music.account = None;
-                music.library.saved.clear();
+                music.library.saved = Default::default();
                 music.player_open = false;
                 music.overlay = None;
                 music.back.clear();
@@ -1194,7 +1194,7 @@ async fn artist_revisit_shows_hero(ui: &mut NativeWindow<'_>) {
         music.page_cache.clear();
         music.forward_page = None;
         music.account = None;
-        music.library.saved.clear();
+        music.library.saved = Default::default();
         music
             .detail_list
             .state

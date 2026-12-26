@@ -2496,12 +2496,14 @@ fn guest_guide_skips_saved_copies_of_the_liked_music_shortcut() -> anyhow::Resul
             view.account = None;
             view.clear_account_state(cx);
             view.library.saved = ["VLLM", "VLother"]
+                .into_iter()
                 .map(|id| {
                     serde_json::from_value(serde_json::json!({
                         "id": id, "title": id, "subtitle": "Playlist"
                     }))
                     .unwrap()
                 })
+                .collect::<Vec<_>>()
                 .into();
             view.sidebar_focus.focus(0, window, cx);
             cx.notify();
@@ -4076,7 +4078,9 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
                     thumbnail: None,
                     details: Default::default(),
                 })
-                .collect();
+                .map(std::sync::Arc::new)
+                .collect::<Vec<_>>()
+                .into();
             view.library.liked = page(60, false).tracks().into();
         });
         for (route, last) in [(Route::Saved, None), (Route::Liked, Some(30))] {

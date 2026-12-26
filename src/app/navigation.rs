@@ -3094,13 +3094,14 @@ fn local_section(id: &str) -> Section {
 pub(super) const LIKED_MUSIC_ID: &str = "VLLM";
 const SAVED_EPISODES_ID: &str = "VLSE";
 
-pub(super) fn guest_collections(saved: &[Collection]) -> impl Iterator<Item = &Collection> {
+pub(super) fn guest_collections(saved: &[Arc<Collection>]) -> impl Iterator<Item = &Collection> {
     saved
         .iter()
         .filter(|collection| collection.id != LIKED_MUSIC_ID)
+        .map(Arc::as_ref)
 }
 
-fn local_library_items(saved: &[Collection], section: Option<Section>) -> Vec<Item> {
+fn local_library_items(saved: &[Arc<Collection>], section: Option<Section>) -> Vec<Item> {
     let liked = matches!(section, None | Some(Section::Playlists)).then(|| Collection {
         id: LIKED_MUSIC_ID.into(),
         title: "Liked Music".into(),
@@ -3193,7 +3194,7 @@ mod tests {
         };
         let mut other = liked.clone();
         other.id = "VLother".into();
-        let saved = [liked, other];
+        let saved = [liked, other].map(std::sync::Arc::new);
         for section in [None, Some(Section::Playlists)] {
             let items = local_library_items(&saved, section);
             assert_eq!(
