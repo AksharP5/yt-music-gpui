@@ -2542,7 +2542,7 @@ fn guest_liked_music_menu_queues_only_local_songs() -> anyhow::Result<()> {
             ui.key(key).await;
             ui.key("enter").await;
             ui.update(|view, _, _| {
-                if view.library.liked.is_empty() {
+                if view.library.liked.iter().len() == 0 {
                     assert_eq!(view.toast.as_ref().unwrap().text, "No songs here yet.");
                     view.library.liked = songs[2..].to_vec().into();
                 }

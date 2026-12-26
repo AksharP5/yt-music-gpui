@@ -152,16 +152,7 @@ impl Music {
         for track in &mut self.library.recent {
             track.details.clear_account_state();
         }
-        if self
-            .library
-            .liked
-            .iter()
-            .any(|track| track.details.has_account_state())
-        {
-            for track in Arc::make_mut(&mut self.library.liked) {
-                track.details.clear_account_state();
-            }
-        }
+        self.library.liked.clear_account_state();
     }
 
     pub(in crate::app) fn finish_account_playback(
