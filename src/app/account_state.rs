@@ -148,16 +148,19 @@ impl Music {
             collection.details.shuffle = None;
             collection.details.mix = None;
         }
-        for track in self
-            .library
-            .queue
-            .tracks_mut()
-            .iter_mut()
-            .map(Arc::make_mut)
-            .chain(&mut self.library.recent)
-            .chain(Arc::make_mut(&mut self.library.liked))
-        {
+        self.library.queue.clear_account_state();
+        for track in &mut self.library.recent {
             track.details.clear_account_state();
+        }
+        if self
+            .library
+            .liked
+            .iter()
+            .any(|track| track.details.has_account_state())
+        {
+            for track in Arc::make_mut(&mut self.library.liked) {
+                track.details.clear_account_state();
+            }
         }
     }
 
@@ -182,7 +185,10 @@ impl Music {
                         .queue
                         .current()
                         .is_some_and(|track| resume.watch == track.mix().details.watch);
-                if same_queue && let Some(index) = self.library.queue.index {
+                if same_queue
+                    && let Some(index) = self.library.queue.index
+                    && self.library.queue.tracks[index].details.watch != resume.watch
+                {
                     self.library.queue.track_mut(index).details.watch = resume.watch;
                 }
                 if let Some(mut intent) = resume.advance {
@@ -1109,7 +1115,7 @@ impl Music {
                                             view.ratings.clear();
                                             view.pending_mutations.clear();
                                             view.clear_suggestions();
-                                            for track in view.library.queue.tracks_mut() { Arc::make_mut(track).details.clear_account_state(); }
+                                            view.library.queue.clear_account_state();
                                             match view.overlay_kind_mut() {
                                                 Some(Overlay::PlaylistPicker { tracks, error }) => {
                                                     for track in tracks {

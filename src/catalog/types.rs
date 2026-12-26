@@ -471,6 +471,24 @@ impl TrackDetails {
         self.remove_library.clone_from(&source.remove_library);
     }
 
+    /// Rows restored from disk usually have nothing to clear. Check before
+    /// detaching a song shared with the library writer.
+    pub(crate) fn has_account_state(&self) -> bool {
+        self.watch.is_some()
+            || self.rating.is_some()
+            || self.resume_seconds.is_some()
+            || self.in_library.is_some()
+            || self.add_library.is_some()
+            || self.remove_library.is_some()
+            || self.remove_history.is_some()
+            || !self.dismissals.is_empty()
+            || self.set_video_id.is_some()
+            || self.pair.is_some()
+            || self.episode.as_ref().is_some_and(|episode| {
+                episode.watch_params.is_some() || episode.saved_for_later.is_some()
+            })
+    }
+
     pub fn clear_account_state(&mut self) {
         self.watch = None;
         self.rating = None;

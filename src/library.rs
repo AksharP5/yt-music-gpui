@@ -289,6 +289,13 @@ impl Queue {
         self.arrangement += 1;
         true
     }
+    pub(crate) fn clear_account_state(&mut self) {
+        self.update_tracks(
+            |track| track.details.has_account_state(),
+            |track| track.details.clear_account_state(),
+        );
+    }
+
     /// Keep saved snapshots shared until a track actually needs editing.
     pub(crate) fn update_tracks(
         &mut self,
@@ -1012,6 +1019,32 @@ mod tests {
             assert_eq!(saved.volume, 99.);
             assert_eq!(saved.queue.tracks, library.queue.tracks);
         }
+    }
+
+    #[test]
+    fn changing_accounts_only_detaches_songs_with_account_data() {
+        let mut queue = Queue::default();
+        let mut episode = track("episode");
+        episode.details.episode = Some(Box::default());
+        episode.details.episode.as_mut().unwrap().saved_for_later = Some(true);
+        queue.replace([track("song"), episode], 0);
+        let saved = queue.clone();
+        queue.clear_account_state();
+        assert!(Arc::ptr_eq(&queue.tracks[0], &saved.tracks[0]));
+        let saved_flag = |queue: &Queue| {
+            queue.tracks[1]
+                .details
+                .episode
+                .as_ref()
+                .unwrap()
+                .saved_for_later
+        };
+        assert_eq!(saved_flag(&queue), None);
+        assert_eq!(saved_flag(&saved), Some(true));
+
+        let clean = queue.clone();
+        queue.clear_account_state();
+        assert!(Arc::ptr_eq(&queue.tracks, &clean.tracks));
     }
 
     #[test]
