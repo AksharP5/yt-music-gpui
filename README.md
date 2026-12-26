@@ -1,15 +1,16 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.84](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.84).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.86](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.86).
 
-| Linux guest mode | Median | Runs | Build |
-| --- | ---: | ---: | --- |
-| First frame | **243 ms** | 8 | d722bb3 |
-| Cached Home | **243 ms** | 8 | d722bb3 |
-| Live Home (fresh profile) | **500 ms** | 8 | d722bb3 |
-| Resume saved queue | **138 ms** | 7 | d722bb3 |
-| Next song | **14 ms** | 7 | d722bb3 |
-| Toggle Like (10,000 songs) | **15.59&nbsp;ms** | 40 | v0.2.84 |
+| Linux guest mode | Median | Build |
+| --- | ---: | --- |
+| First frame | **243 ms** | d722bb3 |
+| Cached Home | **243 ms** | d722bb3 |
+| Live Home (fresh profile) | **500 ms** | d722bb3 |
+| Resume saved queue | **138 ms** | d722bb3 |
+| Next song | **14 ms** | d722bb3 |
+| Toggle Like (10,000 songs) | **10.60&nbsp;ms** | v0.2.85 |
+| Click to frame (song 10,000) | **12.65&nbsp;ms** | v0.2.86 |
 
 [Install](#install) · [Benchmark details](#performance) · [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -174,18 +175,39 @@ When the mini player has focus, the playback shortcuts above work there too, alo
 
 ## Performance
 
-The startup and playback figures above come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first three rows measure time from launch. Home can appear before artwork finishes loading.
+Startup, Home, resume and Next timings come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and Home timings each cover eight launches. Home can appear before artwork finishes loading.
 
-Play and Next used MPRIS with muted output. Play ran about five seconds after Home and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
+The resume and Next tests each ran seven times via MPRIS with muted output. The resume test sent Play about five seconds after Home appeared and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
 
-For the Like shortcut, the Linux app displayed the end of a list of 10,000 synthetic songs offline in a 1200 × 750 Sway window. The median time from keypress to the next frame sent to Wayland fell from **29.05 ms** in v0.2.83 to **15.59 ms** in [v0.2.84](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.84) over 40 edits per build. The stripped Linux executable is 25,963,424 bytes.
+### Liked Music
+
+These tests used the published Linux builds offline in a 1200 × 750 Sway window with 10,000 synthetic songs in Liked Music. Each timer stopped when the app sent its next frame to Wayland. The click test started on mouse release and excluded audio startup and network requests.
+
+| Median over 8 runs per build | v0.2.85 | v0.2.86 |
+| --- | ---: | ---: |
+| Launch to first frame | 251 ms | **254 ms** |
+| [Click the last song](https://github.com/AksharP5/yt-music-gpui/pull/1238) | 16.05&nbsp;ms | **12.65&nbsp;ms** |
+| Extra memory after selection | 8.6&nbsp;MiB | **0.9&nbsp;MiB** |
+
+We alternated which build ran first. Selecting the last song queued all 10,000 in order. Extra memory is the change in proportional set size (PSS) for the app process from just before the click to about a second later.
+
+We pressed the Like shortcut 40 times per build at the bottom of the list, alternately adding and removing a song.
+
+| Like to frame (median) | Before | After |
+| --- | ---: | ---: |
+| [10,000 likes](https://github.com/AksharP5/yt-music-gpui/pull/1235) | v0.2.84 · 14.77&nbsp;ms | v0.2.85 · **10.60&nbsp;ms** |
+| [10,000 likes and 5,000 saved albums](https://github.com/AksharP5/yt-music-gpui/pull/1237) | v0.2.85 · 11.32&nbsp;ms | v0.2.86 · **10.87&nbsp;ms** |
+
+Without the extra albums, the 95th percentile fell from 17.11 ms to 15.01 ms. An earlier run measured medians of 29.05 ms in v0.2.83 and 15.59 ms in v0.2.84. Compare builds within the same run because desktop load affects timing.
+
+### Local operations
 
 | Local work in v0.2.83 | Median |
 | --- | ---: |
-| [Build a 500-album shelf](https://github.com/AksharP5/yt-music-gpui/pull/1227) | **0.42 ms** |
-| [Build a 10,000-song queue](https://github.com/AksharP5/yt-music-gpui/pull/1228) | **7.91 ms** |
-| Update the current song's details in that queue | **0.095 ms** |
-| Remove a song from the middle of that queue | **0.054 ms** |
+| [Build a 500-album shelf](https://github.com/AksharP5/yt-music-gpui/pull/1227) | **0.42&nbsp;ms** |
+| [Build a 10,000-song queue](https://github.com/AksharP5/yt-music-gpui/pull/1228) | **7.91&nbsp;ms** |
+| Update the current song's details in that queue | **0.095&nbsp;ms** |
+| Remove a song from the middle of that queue | **0.054&nbsp;ms** |
 
 Building the queue took 5.81 ms before the change that made edits faster. These local measurements exclude network requests, playback and drawing the rest of the window. See [Performance checks](CONTRIBUTING.md#performance-checks) to measure startup, playback and memory use on your machine.
 
