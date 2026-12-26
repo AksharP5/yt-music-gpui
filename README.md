@@ -2,30 +2,20 @@
 
 A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv.
 
-![YouTube Music GPUI Home in guest mode, with the guide and recommendation shelves](docs/screenshot.webp)
+![Home in guest mode with mood filters, the navigation sidebar and two rows of recommendations](docs/screenshot.webp)
 
-- Native views for Home, Explore, charts, artists, albums, playlists, podcasts and search. Paste a song, playlist, album, artist, podcast or other page link into search to open it.
+- Native views for Home, Explore, charts, artists, albums, playlists, podcasts and search. Paste a song, playlist, album, artist, podcast, Shorts or live link into search to open it.
 - Audio and video playback with captions, a drag-to-reorder queue, shuffle, repeat, radio and autoplay.
-- Player page with Up next, synced timed lyrics, credits, comments and related music, and Stats for nerds in the player bar's menu.
+- Player page with Up next, synced lyrics, credits, comments and related music, and Stats for nerds in the player bar's menu.
 - Sign in with your browser session to use your YouTube Music library, edit playlists, write comments and replies, like and dislike them and keep history in sync, or browse and play in guest mode.
 - A tray icon (the menu bar on macOS, the notification area on Windows) with Play/Pause, Next, Previous, Show and Quit, there whether the window is open or closed. On Linux, middle-click it to play or pause.
-- Keeps playing after you close the window (on Linux this needs MPRIS). Open it again from the tray icon, the Dock on macOS or, on Linux and Windows, by launching the app again. It picks up where you left off after a restart, including window position and size.
+- Keeps playing after you close the window (on Linux this needs MPRIS). Open it again from the tray icon, the Dock on macOS or, on Linux and Windows, by launching the app again. The app restores your queue and window size after a restart. On macOS and Windows it also restores the window position.
 - Shrinks to a mini player that stays above other windows. On GNOME and X11 other windows can cover it.
 - Responsive down to a 360x480 window (432x480 on macOS, where the window buttons sit in the header), with keyboard shortcuts and system media controls (MPRIS on Linux, Now Playing in Control Center on macOS, System Media Transport Controls on Windows).
 - Volume levelled between songs like the YouTube Music website (needs mpv 0.38 or newer).
 - Sleep timer, equalizer presets and a choice of audio output in **Settings > Playback**.
 
-Measured on real hardware, an Arch Linux desktop (Intel Core i5-14400F, NVIDIA RTX 5060, headless Sway on Wayland), with a release build of [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) in guest mode:
-
-| Action | Median | Runs |
-| --- | ---: | ---: |
-| Launch to first frame | 243 ms | 8 |
-| Launch to Home, with a saved Home from last time | 243 ms | 8 |
-| Launch to Home on a fresh profile, live from YouTube Music | 500 ms | 8 |
-| Play the restored queue's song, about 5 s after Home | 138 ms | 7 |
-| Next song, after 15 s of playback | 14 ms | 7 |
-
-Launch times run from starting the process to the app's frame marks (built with `--cfg ytm_perf`, see [Performance checks](CONTRIBUTING.md#performance-checks)), after one warm-up launch; artwork can still be loading at Home. Play and Next were sent over MPRIS with muted output (`volume: 0`, `muted: true`). Play is timed until mpv's playback clock moved on from the saved position, which mpv reports in steps of roughly 50 ms, and Next until mpv first reported the new song playing. The stripped Linux release binary is 25.8 MB (`25,791,376` bytes).
+Click the song cover or video in the expanded player to pause or resume. Double-click to toggle full screen. On an album or playlist page, click the cover to enlarge it.
 
 This is an independent client using YouTube Music's unofficial API. YouTube changes can break playback or account features.
 
@@ -59,7 +49,7 @@ curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/in
 
 Use either a system package or `install.sh`, not both. Uninstalling keeps your library, settings and saved account.
 
-**Arch, from source:** copy [`packaging/PKGBUILD`](packaging/PKGBUILD) into an empty directory and run `makepkg -si`.
+**Arch and Omarchy:** For in-app updates, use the home-folder installer above. To build a package from source, copy [`packaging/PKGBUILD`](packaging/PKGBUILD) into an empty directory and run `makepkg -si`.
 
 ### macOS
 
@@ -94,13 +84,18 @@ On Windows, the app also installs verified updates. The new files take the place
 
 ## Sign in
 
-Sign-in reads your YouTube session from a supported default browser: Zen, Firefox, Chromium, Google Chrome, Brave, Helium, or Ardia (Safari, private windows and browser containers are not supported). On Windows, Chrome, Edge and Brave don't let other apps read their sign-in, so use Firefox or Zen there.
+Sign in through your default browser. Private windows, browser containers and Safari are unsupported.
+
+| Platform | Supported browsers |
+| --- | --- |
+| Linux and macOS | Firefox, Zen, Chromium, Google Chrome, Brave, Helium, Ardia |
+| Windows | Firefox, Zen, Chromium, Helium |
 
 1. Choose **Sign in**.
 2. Sign in to YouTube Music in your browser.
 3. Return to the app to verify and save your account (or choose **Check sign-in** if the window stayed focused).
 
-The browser can close afterwards. Start with `--guest` to skip the saved account.
+You can close the browser after verification. Start with `--guest` to skip the saved account or `--connect` to open the sign-in flow.
 
 If your default browser isn't supported for sign-in, close the dialog to keep listening. Choose **Try again** after changing your default browser.
 
@@ -165,6 +160,12 @@ Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. 
 In full screen, the controls hide after two seconds of playback without input. Move the pointer or press Tab to bring them back. They stay visible when you pause.
 
 When the mini player has focus, the playback shortcuts above work there too, along with volume and mute. Press Esc to return to the main window.
+
+## Performance
+
+In Linux benchmarks for [v0.2.83](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.83), building a [500-album shelf](https://github.com/AksharP5/yt-music-gpui/pull/1227) took 0.42 ms. With [10,000 songs in the queue](https://github.com/AksharP5/yt-music-gpui/pull/1228), updating the current song’s details took 0.095 ms and removing a middle row took 0.054 ms. Building that queue for the first time took 7.91 ms, up from 5.81 ms.
+
+These medians measure local work with synthetic data. Network latency, playback and drawing the rest of the window are outside those timings. See [Performance checks](CONTRIBUTING.md#performance-checks) to measure startup, playback and memory use on your machine.
 
 ## Contributing
 
