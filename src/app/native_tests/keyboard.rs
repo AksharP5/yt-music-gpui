@@ -1852,9 +1852,10 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
         let window = ui.window;
         let (player, commands) = crate::player::record_mpv_commands();
         let expect_volume = |percent: f64| {
+            let volume = crate::player::mpv_volume(percent);
             assert_eq!(
                 commands(),
-                [serde_json::json!(["set_property", "volume", percent])]
+                [serde_json::json!(["set_property", "volume", volume])]
             );
         };
         ui.update(|music, window, cx| {

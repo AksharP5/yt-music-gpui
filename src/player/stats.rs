@@ -1,5 +1,6 @@
 //! What mpv reports about the playing stream, for Stats for nerds.
 
+use super::volume::amplitude;
 use serde_json::Value;
 
 /// The properties a reading asks mpv for, one request each.
@@ -116,7 +117,7 @@ impl PlaybackStats {
             }
             text
         });
-        let volume = self.volume.map(|volume| match self.gain {
+        let volume = self.volume.map(amplitude).map(|volume| match self.gain {
             Some(gain) if gain.abs() >= 0.05 => {
                 format!("{}%, gain {} dB", volume.round(), decimal(gain, 1))
             }
@@ -170,7 +171,7 @@ mod tests {
             "container-fps": 29.97002997,
             "frame-drop-count": 3,
             "decoder-frame-drop-count": 1,
-            "volume": 40.,
+            "volume": 50.,
             "volume-gain": -4.24,
             "demuxer-cache-duration": 12.346,
         }));
@@ -183,7 +184,7 @@ mod tests {
                 ("Sample rate", "48000 Hz, 2 channels".to_owned()),
                 ("Video", "vp9, 1920x1080@29.97".to_owned()),
                 ("Dropped frames", "4".to_owned()),
-                ("Volume", "40%, gain -4.2 dB".to_owned()),
+                ("Volume", "13%, gain -4.2 dB".to_owned()),
                 ("Buffer health", "12.35 s".to_owned()),
             ]
         );

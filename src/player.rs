@@ -28,6 +28,7 @@ pub(crate) const NO_AUDIO_OUTPUT: &str =
 mod native;
 mod stats;
 mod stream;
+mod volume;
 mod ytdlp;
 
 use actor::run;
@@ -40,6 +41,8 @@ pub(crate) use stream::CONNECTION_FAILED;
 use stream::{PreparedTarget, ResolverLane, StreamKey};
 #[cfg(all(test, unix))]
 pub(crate) use tests::{record_mpv_commands, record_play_requests, record_song_requests};
+#[cfg(all(test, unix))]
+pub(crate) use volume::mpv_volume;
 #[cfg(all(test, unix))]
 pub(crate) use ytdlp::TEST_YTDLP;
 #[cfg(any(target_os = "macos", windows))]
@@ -655,7 +658,11 @@ impl Player {
         if !percent.is_finite() {
             bail!("Invalid volume.");
         }
-        self.command(json!(["set_property", "volume", percent.clamp(0., 100.)]))
+        self.command(json!([
+            "set_property",
+            "volume",
+            volume::mpv_volume(percent)
+        ]))
     }
     pub fn set_captions(&self, enabled: bool) -> Result<()> {
         self.send(PlayerCommand::Captions(enabled))

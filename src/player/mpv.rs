@@ -295,7 +295,10 @@ impl MpvCore {
         {
             core.set_option(c"tls-ca-file", roots)?;
         }
-        core.set_option(c"volume", &options.volume.clamp(0., 100.).to_string())?;
+        core.set_option(
+            c"volume",
+            &super::volume::mpv_volume(options.volume).to_string(),
+        )?;
         core.set_option(c"speed", &f64::from(options.speed).to_string())?;
         core.set_option(c"af", &options.equalizer.filter())?;
         core.set_option(
