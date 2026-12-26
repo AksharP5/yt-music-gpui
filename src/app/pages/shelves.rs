@@ -160,6 +160,13 @@ fn measure_shelf_height_with(
             if clamp <= 1 {
                 return line_height * clamp as f32;
             }
+            // Printable ASCII in Roboto fits within one em per character. Keep
+            // this bound out of the width cache so narrower cards get measured.
+            if text.len() as f32 * size.text_size <= width
+                && text.bytes().all(|b| (b' '..=b'~').contains(&b))
+            {
+                return line_height;
+            }
             let unwrapped = *cached.get_or_insert_with(|| {
                 if text.contains('\n') {
                     f32::INFINITY
@@ -172,34 +179,39 @@ fn measure_shelf_height_with(
             }
             measure_wrapped(text, width, weight, clamp)
         };
-    let max_possible = size.art_height + 19. + line_height * (2 + size.subtitle_lines) as f32;
-    let subtitle_ceiling = line_height * size.subtitle_lines as f32;
-    let mut best = 0_f32;
-    for (item, item_widths) in shelf.items.iter().zip(&mut widths.items) {
-        let title = text_height(
-            &mut item_widths.title,
-            item.title(),
-            size.width,
-            FontWeight::MEDIUM,
-            2,
-        );
-        // If even a full-height subtitle could not beat `best`, skip shaping it.
-        if size.art_height + 19. + title + subtitle_ceiling <= best + 1e-3 {
-            continue;
+    // A two-line title with one line of credits is already as tall as any
+    // one-line title with two. Only check the latter if no title wraps.
+    for title_lines in [2, 1] {
+        let mut best = 0_f32;
+        for (item, item_widths) in shelf.items.iter().zip(&mut widths.items) {
+            if title_lines == 2
+                && text_height(
+                    &mut item_widths.title,
+                    item.title(),
+                    size.width,
+                    FontWeight::MEDIUM,
+                    2,
+                ) <= line_height
+            {
+                continue;
+            }
+            let subtitle = text_height(
+                &mut item_widths.subtitle,
+                item.card_subtitle(),
+                (size.width - item.badge_width()).max(1.),
+                FontWeight::NORMAL,
+                size.subtitle_lines,
+            );
+            best = best.max(size.art_height + 19. + title_lines as f32 * line_height + subtitle);
+            if subtitle >= size.subtitle_lines as f32 * line_height {
+                return best;
+            }
         }
-        let subtitle = text_height(
-            &mut item_widths.subtitle,
-            item.card_subtitle(),
-            (size.width - item.badge_width()).max(1.),
-            FontWeight::NORMAL,
-            size.subtitle_lines,
-        );
-        best = best.max(size.art_height + 19. + title + subtitle);
-        if best >= max_possible - 1e-3 {
-            break;
+        if best > 0. {
+            return best;
         }
     }
-    best
+    0.
 }
 
 /// The height of a shelf's tallest card, measured again only at another size.
@@ -237,12 +249,6 @@ fn measure_shelf_height(
         size,
         widths,
         |text, weight| {
-            // Every ASCII glyph in Roboto is <= 1 em wide, so short ASCII strings
-            // are guaranteed to fit on one line without calling the text shaper.
-            let max_ascii_width = text.len() as f32 * size.text_size;
-            if text.is_ascii() && max_ascii_width <= (size.width - 38.).max(0.) {
-                return max_ascii_width;
-            }
             let run = TextRun {
                 len: text.len(),
                 font: Font { weight, ..roboto() },
@@ -1464,7 +1470,7 @@ mod tests {
     };
     use crate::{
         app::Route,
-        catalog::{BrowseLink, Item, Shelf, ShelfLayout},
+        catalog::{BrowseLink, Collection, CollectionDetails, Item, Shelf, ShelfLayout},
     };
 
     #[test]
@@ -1493,6 +1499,35 @@ mod tests {
     }
 
     #[test]
+    fn credits_can_set_the_height_when_all_titles_fit() {
+        let shelf = Shelf {
+            items: vec![Item::Collection(Collection {
+                id: "MPRE1".into(),
+                title: "Album".into(),
+                subtitle: "One very long artist name".into(),
+                thumbnail: None,
+                details: CollectionDetails {
+                    explicit: true,
+                    ..Default::default()
+                },
+            })],
+            ..Default::default()
+        };
+        let mut widths = UnwrappedWidths::default();
+        // The 200px credit fits beside the 20px badge at 240px, but wraps at 210px.
+        for (width, lines) in [(420., 2.), (240., 2.), (210., 3.), (420., 2.)] {
+            let height = measure_shelf_height_with(
+                &shelf,
+                ShelfSize::square(width, 16.),
+                &mut widths,
+                |text, _| text.len() as f32 * 8.,
+                |_, _, _, _| 2. * 19.2,
+            );
+            assert!((height - (width + 19. + lines * 19.2)).abs() < 1e-3);
+        }
+    }
+
+    #[test]
     fn measure_shelf_height_caches_unwrapped_widths_and_only_shapes_wrapping_cards() {
         let shelf = Shelf {
             layout: ShelfLayout::Cards,
@@ -1500,8 +1535,8 @@ mod tests {
                 Item::Collection(
                     serde_json::from_value(serde_json::json!({
                         "id": "MPRE1",
-                        "title": "Short",
-                        "subtitle": "Artist A"
+                        "title": "Café",
+                        "subtitle": "Björk"
                     }))
                     .unwrap(),
                 ),
@@ -1509,7 +1544,7 @@ mod tests {
                     serde_json::from_value(serde_json::json!({
                         "id": "MPRE2",
                         "title": "Longer Title That Wraps When Narrow",
-                        "subtitle": "Artist B"
+                        "subtitle": "Rosalía"
                     }))
                     .unwrap(),
                 ),
@@ -1517,7 +1552,7 @@ mod tests {
                     serde_json::from_value(serde_json::json!({
                         "id": "MPRE3",
                         "title": "Line1\nLine2",
-                        "subtitle": "Artist C"
+                        "subtitle": "坂本龍一"
                     }))
                     .unwrap(),
                 ),
@@ -1550,13 +1585,12 @@ mod tests {
                 lines * (16. * 1.2)
             },
         );
-        // Item 0 (title + subtitle), Item 1 (title + subtitle), Item 2 (newline skips layout_line, subtitle uses layout_line).
-        assert_eq!(layout_calls, 5);
+        // Measure both single-line titles and only the subtitle under the two-line title.
+        assert_eq!(layout_calls, 3);
         assert_eq!(shape_calls, 1);
         assert!((h_wide - (320. + 19. + (16. * 1.2) * 3.)).abs() < 1e-3);
 
-        // Resizing within the same text_size reuses cached unwrapped widths (0 layout_line calls)
-        // and shapes only the items that actually wrap at the narrower width.
+        // The narrower card wraps a second title. Only its subtitle needs a new width.
         layout_calls = 0;
         shape_calls = 0;
         let size_mid = ShelfSize::new(220., 16., ShelfLayout::Cards, &route);
@@ -1578,7 +1612,7 @@ mod tests {
                 lines * (16. * 1.2)
             },
         );
-        assert_eq!(layout_calls, 0);
+        assert_eq!(layout_calls, 1);
         // Item 1's title (35 * 8 = 280 > 220) and Item 2's newline title wrap; item 0 stays skipped.
         assert_eq!(shape_calls, 2);
         assert!((h_mid - (220. + 19. + (16. * 1.2) * 3.)).abs() < 1e-3);
