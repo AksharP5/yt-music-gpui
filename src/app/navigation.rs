@@ -1,5 +1,6 @@
 //! Routes, catalog workers, request generations, navigation history, and page loading.
 
+use super::pages::GuestRows;
 use super::*;
 use crate::catalog::{BrowseChoice, LibraryFilters, PlaylistSuggestions};
 use crate::playlist_choices::{ChoiceList, Choices, LIKED_MUSIC_ART};
@@ -1602,8 +1603,20 @@ impl Music {
         }
         self.list_rows.clear();
         self.detail_list.has_grid_shelf = false;
-        if self.guest_likes() {
-            self.rows.set_likes(self.library.liked.snapshot());
+        let guest = match (&self.account, &self.route) {
+            (None, Route::Liked) => Some(GuestRows::Likes(self.library.liked.snapshot())),
+            (None, Route::Saved) => Some(GuestRows::Saved(local_library_items(
+                &self.library.saved,
+                None,
+            ))),
+            (None, Route::Library(section)) => Some(GuestRows::Saved(local_library_items(
+                &self.library.saved,
+                Some(*section),
+            ))),
+            _ => None,
+        };
+        if let Some(guest) = guest {
+            self.rows.set_guest(guest);
         } else {
             self.rows.clear();
             self.append_rows(0);
@@ -1768,14 +1781,10 @@ impl Music {
                     .collect(),
                 None,
             ),
-            Route::Saved => (
-                "Library",
-                local_library_items(&self.library.saved, None),
-                Some(local_library_filters(None)),
-            ),
+            Route::Saved => ("Library", Vec::new(), Some(local_library_filters(None))),
             Route::Library(section) => (
                 section.title(),
-                local_library_items(&self.library.saved, Some(section)),
+                Vec::new(),
                 Some(local_library_filters(Some(section))),
             ),
             _ => return,
@@ -3093,30 +3102,39 @@ fn local_section(id: &str) -> Section {
 pub(super) const LIKED_MUSIC_ID: &str = "VLLM";
 const SAVED_EPISODES_ID: &str = "VLSE";
 
-pub(super) fn guest_collections(saved: &[Arc<Collection>]) -> impl Iterator<Item = &Collection> {
+pub(super) fn guest_collections(
+    saved: &[Arc<Collection>],
+) -> impl Iterator<Item = &Arc<Collection>> {
     saved
         .iter()
         .filter(|collection| collection.id != LIKED_MUSIC_ID)
-        .map(Arc::as_ref)
 }
 
-fn local_library_items(saved: &[Arc<Collection>], section: Option<Section>) -> Vec<Item> {
-    let liked = matches!(section, None | Some(Section::Playlists)).then(|| Collection {
-        id: LIKED_MUSIC_ID.into(),
-        title: "Liked Music".into(),
-        subtitle: "Auto playlist".into(),
-        thumbnail: Some(LIKED_MUSIC_ART.into()),
-        details: Default::default(),
-    });
-    liked
-        .into_iter()
-        .chain(
-            guest_collections(saved)
-                .filter(|collection| section.is_none_or(|s| local_section(&collection.id) == s))
-                .cloned(),
-        )
-        .map(Item::Collection)
-        .collect()
+fn local_library_items(
+    saved: &[Arc<Collection>],
+    section: Option<Section>,
+) -> Vec<Arc<Collection>> {
+    let capacity = if section.is_none() {
+        saved.len() + 1
+    } else {
+        0
+    };
+    let mut cards = Vec::with_capacity(capacity);
+    if matches!(section, None | Some(Section::Playlists)) {
+        cards.push(Arc::new(Collection {
+            id: LIKED_MUSIC_ID.into(),
+            title: "Liked Music".into(),
+            subtitle: "Auto playlist".into(),
+            thumbnail: Some(LIKED_MUSIC_ART.into()),
+            details: Default::default(),
+        }));
+    }
+    cards.extend(
+        guest_collections(saved)
+            .filter(|collection| section.is_none_or(|s| local_section(&collection.id) == s))
+            .cloned(),
+    );
+    cards
 }
 
 /// The guest library's chips, shaped like the web's: every section on the
@@ -3182,24 +3200,24 @@ mod tests {
     #[test]
     fn liked_music_remains_in_the_guest_playlists_filter() {
         let items = local_library_items(&[], Some(Section::Playlists));
-        assert!(matches!(&items[..], [Item::Collection(liked)] if liked.id == "VLLM"));
+        assert!(matches!(&items[..], [liked] if liked.id == "VLLM"));
         assert!(local_library_items(&[], Some(Section::Albums)).is_empty());
     }
 
     #[test]
     fn a_saved_copy_of_guest_liked_music_does_not_add_a_second_card() {
-        let Item::Collection(liked) = local_library_items(&[], None).remove(0) else {
-            panic!("Expected Liked Music");
-        };
-        let mut other = liked.clone();
+        let liked = local_library_items(&[], None).remove(0);
+        let mut other = (*liked).clone();
         other.id = "VLother".into();
-        let saved = [liked, other].map(std::sync::Arc::new);
+        let saved = [liked, std::sync::Arc::new(other)];
         for section in [None, Some(Section::Playlists)] {
-            let items = local_library_items(&saved, section);
-            assert_eq!(
-                items.iter().map(Item::id).collect::<Vec<_>>(),
-                ["VLLM", "VLother"]
-            );
+            let mut rows = crate::app::pages::Rows::default();
+            rows.set_guest(super::GuestRows::Saved(local_library_items(
+                &saved, section,
+            )));
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.at(&[], 0).id(), "VLLM");
+            assert_eq!(rows.guest_items_from(1).next().unwrap().id(), "VLother");
         }
     }
 
