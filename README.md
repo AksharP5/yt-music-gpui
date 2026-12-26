@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.88](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.88).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.89](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.89).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -15,6 +15,8 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Add to queue (10,000 likes) | **12.00&nbsp;ms** | v0.2.87 |
 | Open Liked Music (10,000 songs) | **13.69&nbsp;ms** | v0.2.88 |
 | Extra memory to open Liked Music (10,000 songs) | 10.62&nbsp;MiB → **3.31&nbsp;MiB** | v0.2.87 → v0.2.88 |
+| Open Library (5,000 saved albums) | 15.29&nbsp;ms → **13.00&nbsp;ms** | v0.2.88 → v0.2.89 |
+| Extra memory to open Library (5,000 saved albums) | 7.54&nbsp;MiB → **1.59&nbsp;MiB** | v0.2.88 → v0.2.89 |
 
 [Install](#install) · [Benchmark details](#performance) · [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -219,6 +221,17 @@ We pressed the Like shortcut 40 times per build at the bottom of the list, alter
 | [10,000 likes and 5,000 saved albums](https://github.com/AksharP5/yt-music-gpui/pull/1237) | v0.2.85 · 11.32&nbsp;ms | v0.2.86 · **10.87&nbsp;ms** |
 
 Without the extra albums, the 95th percentile fell from 17.11 ms to 15.01 ms. An earlier run measured medians of 29.05 ms in v0.2.83 and 15.59 ms in v0.2.84. Compare builds within the same run because desktop load affects timing.
+
+### Saved albums
+
+We opened [Library](https://github.com/AksharP5/yt-music-gpui/pull/1247) offline in guest mode with 5,000 synthetic albums and two queued songs. The albums had no artwork. We alternated the published Linux builds in a 1200 × 750 Sway window.
+
+| Median over 8 launches per build | v0.2.88 | v0.2.89 |
+| --- | ---: | ---: |
+| Click to frame | 15.29&nbsp;ms | **13.00&nbsp;ms** |
+| Extra memory | 7.54&nbsp;MiB | **1.59&nbsp;MiB** |
+
+We measured from mouse release to the next frame sent to Wayland. Extra memory is the change in the app’s proportional set size (PSS) from just before the click to about 0.6 seconds later.
 
 ### Local operations
 
