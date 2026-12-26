@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.87](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.87).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.88](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.88).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -13,6 +13,8 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Click to frame (song 10,000) | **12.65&nbsp;ms** | v0.2.86 |
 | Play next (10,000 likes) | **11.04&nbsp;ms** | v0.2.87 |
 | Add to queue (10,000 likes) | **12.00&nbsp;ms** | v0.2.87 |
+| Open Liked Music (10,000 songs) | **13.69&nbsp;ms** | v0.2.88 |
+| Extra memory to open Liked Music (10,000 songs) | 10.62&nbsp;MiB → **3.31&nbsp;MiB** | v0.2.87 → v0.2.88 |
 
 [Install](#install) · [Benchmark details](#performance) · [Keyboard shortcuts](#keyboard-shortcuts)
 
@@ -201,6 +203,13 @@ From the [Liked Music menu in Library](https://github.com/AksharP5/yt-music-gpui
 | Add to queue | 20.83&nbsp;ms | **12.00&nbsp;ms** |
 
 Across both commands, median extra memory fell from 6.57&nbsp;MiB to 0.15&nbsp;MiB.
+
+For each run, we launched the app in guest mode with 10,000 liked songs without artwork and two songs in the queue. We timed the first frame sent to Wayland after opening [Liked Music](https://github.com/AksharP5/yt-music-gpui/pull/1244) from the sidebar. Extra memory is the change in app PSS from just before the click to about 0.6 seconds later.
+
+| Median over 8 launches per build | v0.2.87 | v0.2.88 |
+| --- | ---: | ---: |
+| Click to frame | 17.46&nbsp;ms | **13.69&nbsp;ms** |
+| Extra memory | 10.62&nbsp;MiB | **3.31&nbsp;MiB** |
 
 We pressed the Like shortcut 40 times per build at the bottom of the list, alternating between adding and removing the same song. We timed each edit from keypress to the next frame sent to Wayland.
 
