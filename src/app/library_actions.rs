@@ -88,7 +88,7 @@ impl Music {
                 .or(track.details.rating)
                 == Some(Rating::Like)
         } else {
-            self.library.liked.iter().any(|t| t.id == track.id)
+            self.library.liked.contains(&track.id)
         }
     }
 
@@ -108,7 +108,7 @@ impl Music {
             );
             return;
         }
-        self.library.toggle_like(track);
+        self.library.liked.toggle(track);
         self.finish_guest_edit(None, cx);
     }
 

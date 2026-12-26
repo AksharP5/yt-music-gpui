@@ -1018,9 +1018,10 @@ fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<
         view.navigate(Route::Recent, cx);
         assert!(view.back.last().unwrap().page.is_none());
 
-        let removed = Arc::make_mut(&mut view.library.liked).pop().unwrap();
+        let removed = view.library.liked.iter().next_back().unwrap().clone();
+        view.library.liked.toggle(&removed);
         view.go_back(cx);
-        assert_eq!(view.rows.len(), view.library.liked.len());
+        assert_eq!(view.rows.len(), view.library.liked.iter().len());
         assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 30);
         assert!(view.forward.last().unwrap().page.is_none());
 

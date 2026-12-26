@@ -3,11 +3,11 @@ use crate::player::{AudioDevice, AudioQuality, Equalizer, PlaybackSpeed, VideoQu
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs,
     io::{BufWriter, Write},
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -29,6 +29,76 @@ impl Repeat {
     }
 }
 
+/// Guest likes keep newest-first order on disk. Only the UI needs the membership index.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LikedSongs {
+    tracks: Arc<Vec<Arc<Track>>>,
+    #[serde(skip)]
+    ids: OnceLock<HashSet<String>>,
+}
+
+impl Clone for LikedSongs {
+    fn clone(&self) -> Self {
+        Self {
+            tracks: self.tracks.clone(),
+            ids: OnceLock::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<Track>> for LikedSongs {
+    fn from(tracks: Vec<Track>) -> Self {
+        Self {
+            tracks: Arc::new(tracks.into_iter().map(Arc::new).collect()),
+            ids: OnceLock::new(),
+        }
+    }
+}
+
+impl LikedSongs {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Track> + DoubleEndedIterator {
+        self.tracks.iter().map(Arc::as_ref)
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids
+            .get_or_init(|| self.iter().map(|t| t.id.clone()).collect())
+            .contains(id)
+    }
+
+    pub fn toggle(&mut self, track: &Track) {
+        let liked = self.contains(&track.id);
+        let ids = self.ids.get_mut().expect("contains initialized the index");
+        let tracks = Arc::make_mut(&mut self.tracks);
+        if liked {
+            ids.remove(&track.id);
+            tracks.retain(|t| t.id != track.id);
+        } else {
+            ids.insert(track.id.clone());
+            // A like belongs to the song, not to an occurrence in a playlist.
+            let mut track = track.clone();
+            track.details.set_video_id = None;
+            tracks.insert(0, Arc::new(track));
+        }
+    }
+
+    pub(crate) fn clear_account_state(&mut self) {
+        clear_track_accounts(&mut self.tracks);
+    }
+}
+
+fn clear_track_accounts(tracks: &mut Arc<Vec<Arc<Track>>>) {
+    if tracks.iter().any(|t| t.details.has_account_state()) {
+        for track in Arc::make_mut(tracks) {
+            if track.details.has_account_state() {
+                Arc::make_mut(track).details.clear_account_state();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -36,9 +106,7 @@ pub struct Library {
     /// Where the current song stopped when listening last ended, for Play after a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_position: Option<LastPosition>,
-    /// Shared with save snapshots, which the writer may keep after it writes, so a save
-    /// does not copy unchanged likes and a like toggle copies the list at most once.
-    pub liked: Arc<Vec<Track>>,
+    pub liked: LikedSongs,
     pub recent: Vec<Track>,
     pub saved: Vec<Collection>,
     pub queue: Queue,
@@ -90,7 +158,7 @@ impl Default for Library {
         Self {
             positions: crate::listening::ResumePositions::default(),
             last_position: None,
-            liked: Arc::default(),
+            liked: LikedSongs::default(),
             recent: Vec::new(),
             saved: Vec::new(),
             queue: Queue::default(),
@@ -144,17 +212,6 @@ impl Library {
                 .queue
                 .current()
                 .is_some_and(|track| track.details.episode.is_none())
-    }
-    pub fn toggle_like(&mut self, track: &Track) {
-        let liked = Arc::make_mut(&mut self.liked);
-        if let Some(i) = liked.iter().position(|t| t.id == track.id) {
-            liked.remove(i);
-        } else {
-            // Liked songs hold one copy per song, not the playlist occurrence it was liked from.
-            let mut track = track.clone();
-            track.details.set_video_id = None;
-            liked.insert(0, track);
-        }
     }
     pub fn record_play(&mut self, track: &Track) {
         self.recent.retain(|t| t.id != track.id);
@@ -290,10 +347,7 @@ impl Queue {
         true
     }
     pub(crate) fn clear_account_state(&mut self) {
-        self.update_tracks(
-            |track| track.details.has_account_state(),
-            |track| track.details.clear_account_state(),
-        );
+        clear_track_accounts(&mut self.tracks);
     }
 
     /// Keep saved snapshots shared until a track actually needs editing.
@@ -1307,6 +1361,26 @@ mod tests {
     }
 
     #[test]
+    fn guest_likes_keep_their_order_and_membership_across_saves() {
+        let mut likes: LikedSongs =
+            serde_json::from_value(serde_json::json!([track("a"), track("b")])).unwrap();
+        assert!(likes.contains("a"));
+        let snapshot = likes.clone();
+        let mut song = track("c");
+        song.details.set_video_id = Some("playlist-row".into());
+        likes.toggle(&song);
+        likes.toggle(&track("a"));
+        assert!(!likes.contains("a"));
+        assert!(likes.contains("c"));
+        assert!(snapshot.contains("a"));
+        assert!(!snapshot.contains("c"));
+        assert_eq!(
+            serde_json::to_value(likes).unwrap(),
+            serde_json::json!([track("c"), track("b")])
+        );
+    }
+
+    #[test]
     fn saves_share_unchanged_likes_and_keep_the_likes_they_were_given() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
@@ -1319,17 +1393,17 @@ mod tests {
                 store.save(library)
             });
         let mut library = Library::new();
-        library.toggle_like(&track("first"));
+        library.liked.toggle(&track("first"));
         writer.save(&library);
         writing
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
         assert_eq!(
-            Arc::strong_count(&library.liked),
+            Arc::strong_count(&library.liked.tracks),
             2,
             "a save copied the likes"
         );
-        library.toggle_like(&track("second"));
+        library.liked.toggle(&track("second"));
         release.send(()).unwrap();
         let liked = |path: &std::path::Path| -> Vec<String> {
             let saved: Library = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -1450,7 +1524,7 @@ mod tests {
         assert!(!migrated.muted);
         assert_eq!(migrated.effective_volume(), 37.);
         assert_eq!(migrated.repeat, Repeat::All);
-        assert_eq!(migrated.liked[0].id, "saved");
+        assert_eq!(migrated.liked.iter().next().unwrap().id, "saved");
         let library = Library {
             autoplay: false,
             volume: 37.,
