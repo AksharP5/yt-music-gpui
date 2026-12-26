@@ -329,7 +329,30 @@ impl Queue {
         Arc::make_mut(&mut self.tracks_mut()[index])
     }
     pub fn replace(&mut self, tracks: impl IntoIterator<Item = Track>, selected: usize) {
-        self.tracks = Arc::new(tracks.into_iter().map(Arc::new).collect());
+        self.replace_tracks(
+            Arc::new(tracks.into_iter().map(Arc::new).collect()),
+            selected,
+        );
+    }
+
+    pub(crate) fn replace_likes(&mut self, likes: &LikedSongs, selected: usize) {
+        let playable = if likes.iter().any(|track| track.details.unavailable) {
+            Arc::new(
+                likes
+                    .tracks
+                    .iter()
+                    .filter(|track| !track.details.unavailable)
+                    .cloned()
+                    .collect(),
+            )
+        } else {
+            likes.tracks.clone()
+        };
+        self.replace_tracks(playable, selected);
+    }
+
+    fn replace_tracks(&mut self, tracks: Arc<Vec<Arc<Track>>>, selected: usize) {
+        self.tracks = tracks;
         self.index = (selected < self.tracks.len()).then_some(selected);
         self.arrangement += 1;
         self.incomplete = false;

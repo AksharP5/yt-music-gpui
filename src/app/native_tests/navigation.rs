@@ -1004,6 +1004,40 @@ fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window with isolated guest data"]
+fn guest_likes_queue_skips_unavailable_songs_and_survives_unlikes() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        super::isolate_playback(view);
+        let (player, requests) = crate::player::record_play_requests();
+        view.player = Some(player);
+        let mut songs = crate::app::sync::tests::page(3, false).tracks();
+        songs[1].details.unavailable = true;
+        let selected = songs[2].clone();
+        view.library.liked = songs.into();
+        view.navigate(Route::Liked, cx);
+        view.play_item(2, cx);
+        assert_eq!(requests().len(), 1);
+        assert_eq!(
+            view.library.queue.playing_from.as_deref(),
+            Some("Liked songs")
+        );
+        assert_eq!(view.library.queue.index, Some(1));
+        assert_eq!(view.library.queue.tracks.len(), 2);
+        assert_eq!(view.library.queue.current(), Some(&selected));
+        assert!(std::ptr::eq(
+            view.library.queue.current().unwrap(),
+            view.library.liked.iter().next_back().unwrap()
+        ));
+
+        view.toggle_like(&selected, cx);
+        assert!(!view.library.liked.contains(&selected.id));
+        assert_eq!(view.library.queue.current(), Some(&selected));
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_like_edits_keep_the_same_song_in_view() -> Result<()> {
     check_cache(|view, _, cx| {
