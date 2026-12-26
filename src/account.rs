@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
@@ -1502,49 +1502,54 @@ fn mutation_effect(mutation: &Mutation, response: &Value) -> Result<Effect> {
         if !duplicates && duplicate_response(response) {
             return Ok(Effect::AlreadyAdded);
         }
-        let additions: Vec<_> = response["playlistEditResults"]
+        let mut requested = tracks.iter().peekable();
+        let mut reordered: HashMap<&str, VecDeque<&Track>> = HashMap::new();
+        let mut occurrences = HashSet::with_capacity(tracks.len());
+        let mut additions = Vec::with_capacity(tracks.len());
+        for result in response["playlistEditResults"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|result| {
-                let added = &result["playlistEditVideoAddedResultData"];
-                Some((
-                    added["videoId"].as_str()?.to_owned(),
-                    added["setVideoId"].as_str()?.to_owned(),
-                ))
-            })
-            .collect();
-        ensure!(
-            additions
-                .iter()
-                .map(|(_, occurrence)| occurrence)
-                .collect::<std::collections::HashSet<_>>()
-                .len()
-                == additions.len(),
-            "YouTube returned repeated playlist occurrences. Refresh the playlist."
-        );
-        let mut confirmed: Vec<_> = additions
-            .into_iter()
-            .map(|(video, occurrence)| (video, occurrence, None))
-            .collect();
-        for track in tracks {
-            let (_, occurrence, resolved) = confirmed.iter_mut().find(|(video, occurrence, resolved)| {
-                video == &track.id && !occurrence.is_empty() && resolved.is_none()
-            })
-                .context("YouTube accepted the request but did not confirm every added song. Refresh the playlist before retrying.")?;
-            let mut track = track.clone();
-            track.details.set_video_id = Some(std::mem::take(occurrence));
-            *resolved = Some(track);
+        {
+            let added = &result["playlistEditVideoAddedResultData"];
+            let (Some(video), Some(occurrence)) =
+                (added["videoId"].as_str(), added["setVideoId"].as_str())
+            else {
+                continue;
+            };
+            ensure!(
+                !occurrence.is_empty(),
+                "YouTube returned an empty playlist occurrence. Refresh the playlist."
+            );
+            ensure!(
+                occurrences.insert(occurrence),
+                "YouTube returned repeated playlist occurrences. Refresh the playlist."
+            );
+            let source = if let Some(track) = requested.next_if(|track| track.id == video) {
+                track
+            } else {
+                // Index the remaining songs only on the first out-of-order reply.
+                // Copies of one video keep their original order and metadata.
+                for track in requested.by_ref() {
+                    reordered.entry(&track.id).or_default().push_back(track);
+                }
+                reordered
+                    .get_mut(video)
+                    .and_then(VecDeque::pop_front)
+                    .context(
+                        "YouTube returned unexpected playlist additions. Refresh the playlist.",
+                    )?
+            };
+            let mut track = source.clone();
+            track.details.set_video_id = Some(occurrence.to_owned());
+            additions.push(track);
         }
         ensure!(
-            !confirmed.is_empty() && confirmed.iter().all(|(_, _, track)| track.is_some()),
-            "YouTube returned unexpected playlist additions. Refresh the playlist."
+            !additions.is_empty() && additions.len() == tracks.len(),
+            "YouTube accepted the request but did not confirm every added song. Refresh the playlist before retrying."
         );
         return Ok(Effect::PlaylistAdded {
-            additions: confirmed
-                .into_iter()
-                .filter_map(|(_, _, track)| track)
-                .collect(),
+            additions,
             toast: response_toast(response),
         });
     }
@@ -1804,6 +1809,50 @@ mod tests {
                 );
                 assert_eq!(result.is_ok(), status == "STATUS_SUCCEEDED");
             }
+        }
+    }
+
+    #[test]
+    fn playlist_additions_follow_server_order_and_keep_metadata_for_repeated_songs() {
+        let mut tracks = playlist_page(&["old-a", "old-b", "old-c"]).tracks();
+        tracks[1].id = "other012345".into();
+        tracks[1].title = "Other song".into();
+        tracks[2].title = "Second copy".into();
+        let mutation = Mutation::AddToPlaylist {
+            id: "PLedited".into(),
+            tracks,
+            duplicates: true,
+        };
+        let mut response = json!({"playlistEditResults":[
+            {"playlistEditVideoAddedResultData":{"videoId":"other012345","setVideoId":"b"}},
+            {"playlistEditVideoAddedResultData":{"videoId":"abcdefghijk","setVideoId":"a"}},
+            {"playlistEditVideoAddedResultData":{"videoId":"abcdefghijk","setVideoId":"c"}}
+        ]});
+        let Effect::PlaylistAdded { additions, .. } =
+            mutation_effect(&mutation, &response).unwrap()
+        else {
+            panic!("Expected confirmed additions");
+        };
+        assert_eq!(
+            additions
+                .iter()
+                .map(|t| (t.title.as_str(), t.details.set_video_id.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("Other song", Some("b")),
+                ("Repeated song", Some("a")),
+                ("Second copy", Some("c"))
+            ]
+        );
+        for (video, occurrence) in [
+            ("abcdefghijk", json!("b")),
+            ("abcdefghijk", json!("")),
+            ("abcdefghijk", Value::Null),
+            ("other012345", json!("c")),
+        ] {
+            response["playlistEditResults"][2]["playlistEditVideoAddedResultData"] =
+                json!({"videoId":video, "setVideoId":occurrence});
+            assert!(mutation_effect(&mutation, &response).is_err());
         }
     }
 
