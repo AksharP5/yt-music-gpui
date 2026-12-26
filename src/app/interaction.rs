@@ -105,6 +105,18 @@ pub(in crate::app) enum Drag {
     Queue,
 }
 
+/// Holding a key can move focus, seek or change the volume, but should never skip or rate
+/// a whole run of songs.
+pub(super) fn key_repeats(event: &KeyDownEvent, cx: &App) -> bool {
+    let modifiers = event.keystroke.modifiers;
+    match event.keystroke.key.as_str() {
+        "tab" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => true,
+        "left" | "right" | "h" | "l" => modifiers != Modifiers::secondary_key(cx) && !modifiers.alt,
+        "=" | "-" => !modifiers.shift,
+        _ => false,
+    }
+}
+
 impl Music {
     pub(in crate::app) fn cancel_queue_drag(&mut self) -> bool {
         if self.drag != Some(Drag::Queue) {
@@ -330,15 +342,7 @@ impl Music {
             cx.quit();
             return;
         }
-        // A held key goes on moving, seeking and changing the volume. Anything else happens once
-        // a press, so that holding Dislike doesn't rate one song after another.
-        let repeats = match key {
-            "tab" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => true,
-            "left" | "right" | "h" | "l" => !secondary && !modifiers.alt,
-            "=" | "-" => !modifiers.shift,
-            _ => false,
-        };
-        if event.is_held && !repeats {
+        if event.is_held && !key_repeats(event, cx) {
             return;
         }
         if mini_player::is_shortcut(event, cx) {
@@ -472,27 +476,9 @@ impl Music {
         if editing_text {
             return;
         }
-        if secondary {
-            match key {
-                "right" => self.skip_next(cx),
-                "left" => self.previous(cx),
-                _ => {}
-            }
-            return;
-        }
-        let shift = modifiers.shift;
-        if modifiers.alt || modifiers.platform || modifiers.function {
-            return;
-        }
-        if modifiers.control {
-            match (key, shift) {
-                ("right", true) => self.seek_by(1., cx),
-                ("left", true) => self.seek_by(-1., cx),
-                _ => {}
-            }
-            return;
-        }
-        if !shift && let Some(go) = self.go_chord.press(key, Instant::now()) {
+        if !modifiers.modified()
+            && let Some(go) = self.go_chord.press(key, Instant::now())
+        {
             match go {
                 Some(GoTo::Home) => self.navigate(Route::Home, cx),
                 Some(GoTo::Explore) => self.navigate(Route::Explore, cx),
@@ -502,26 +488,15 @@ impl Music {
             }
             return;
         }
-        if !shift && self.scroll_by_key(key, window, cx) {
+        if !modifiers.modified() && self.scroll_by_key(key, window, cx) {
+            return;
+        }
+        if self.playback_key(event, cx) || !modifiers.is_subset_of(&Modifiers::shift()) {
             return;
         }
         // Linux reports Shift+= as "+" and Shift+/ as "?" without Shift; other
         // platforms may keep the base key and the modifier.
-        match (key, shift) {
-            (";", false) => self.toggle_play(cx),
-            ("j", false) | ("n", true) => self.skip_next(cx),
-            ("k", false) | ("p", true) => self.previous(cx),
-            ("right", false) => self.seek_by(5., cx),
-            ("left", false) => self.seek_by(-5., cx),
-            ("right", true) | ("l", false) => self.seek_by(10., cx),
-            ("left", true) | ("h", false) => self.seek_by(-10., cx),
-            ("l", true) => self.seek_by(1., cx),
-            ("h", true) => self.seek_by(-1., cx),
-            ("=", false) => self.step_volume(10., cx),
-            ("-", false) => self.step_volume(-10., cx),
-            ("m", false) => self.toggle_mute(cx),
-            ("r", false) => self.cycle_repeat(cx),
-            ("s", false) => self.shuffle_queue(cx),
+        match (key, modifiers.shift) {
             ("+", _) | ("=", true) => {
                 if let Some(track) = self.library.queue.current().cloned() {
                     self.toggle_like(&track, cx);
@@ -579,6 +554,35 @@ impl Music {
             ("?", _) | ("/", true) => self.open_overlay(Overlay::Help, window, cx),
             _ => {}
         }
+    }
+
+    pub(super) fn playback_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let secondary = modifiers == Modifiers::secondary_key(cx);
+        match (key, modifiers.shift) {
+            ("right", _) if secondary => self.skip_next(cx),
+            ("left", _) if secondary => self.previous(cx),
+            ("right", _) if modifiers == Modifiers::control_shift() => self.seek_by(1., cx),
+            ("left", _) if modifiers == Modifiers::control_shift() => self.seek_by(-1., cx),
+            _ if !modifiers.is_subset_of(&Modifiers::shift()) => return false,
+            (";", false) => self.toggle_play(cx),
+            ("j", false) | ("n", true) => self.skip_next(cx),
+            ("k", false) | ("p", true) => self.previous(cx),
+            ("right", false) => self.seek_by(5., cx),
+            ("left", false) => self.seek_by(-5., cx),
+            ("right", true) | ("l", false) => self.seek_by(10., cx),
+            ("left", true) | ("h", false) => self.seek_by(-10., cx),
+            ("l", true) => self.seek_by(1., cx),
+            ("h", true) => self.seek_by(-1., cx),
+            ("=", false) => self.step_volume(10., cx),
+            ("-", false) => self.step_volume(-10., cx),
+            ("m", false) => self.toggle_mute(cx),
+            ("r", false) => self.cycle_repeat(cx),
+            ("s", false) => self.shuffle_queue(cx),
+            _ => return false,
+        }
+        true
     }
 }
 

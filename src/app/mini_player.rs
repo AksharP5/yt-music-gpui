@@ -378,12 +378,11 @@ impl Music {
             }
             "tab" if modifiers == Modifiers::shift() => window.focus_prev(cx),
             "tab" if !modifiers.modified() => window.focus_next(cx),
-            _ if event.is_held => return,
+            _ if event.is_held && !interaction::key_repeats(event, cx) => return,
             "escape" if !modifiers.modified() => toggle(cx.entity(), cx),
             "q" if secondary => cx.quit(),
-            "right" if secondary => self.skip_next(cx),
-            "left" if secondary => self.previous(cx),
             _ if is_shortcut(event, cx) => toggle(cx.entity(), cx),
+            _ if self.playback_key(event, cx) => {}
             _ => return,
         }
         cx.stop_propagation();
