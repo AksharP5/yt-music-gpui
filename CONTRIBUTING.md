@@ -201,7 +201,7 @@ Releases are x86_64 Linux binaries built on Ubuntu 24.04, an Apple Silicon macOS
 2. Tag that commit with `git tag vX.Y.Z`, matching `Cargo.toml`, then `git push origin vX.Y.Z`.
 3. The Release workflow builds with `--locked`, tests the tarball, `.deb` and `.rpm` in Ubuntu, Debian, Fedora and openSUSE containers, builds the macOS `.dmg` and Windows `.zip` (`packaging/windows-zip.py`), signs build provenance attestations, checks that the updater in installed apps accepts them, and publishes them with their SHA-256 checksums, `install.sh` and a dependency report.
 
-Before tagging, run the Release workflow with `workflow_dispatch` on the branch. It uploads the same files as the `linux-x86_64`, `macos-aarch64` and `windows-x86_64` artifacts without creating a release. Check `dependencies.txt` for direct dynamic dependencies and the highest required glibc symbol version.
+The tagged run stops before signing or publishing if a build or package test fails. Fix the problem and release the next version. When a release changes packaging, dependencies or the release workflow, find problems before using up a version: run the Release workflow with `workflow_dispatch` on the branch. It uploads the same files as the `linux-x86_64`, `macos-aarch64` and `windows-x86_64` artifacts without creating a release. Check `dependencies.txt` for direct dynamic dependencies and the highest required glibc symbol version.
 
 Download the artifact and test the installer without touching an existing installation. Keep the matching `.tar.gz.sha256` beside the tarball:
 
