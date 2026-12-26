@@ -281,7 +281,8 @@ mod tests {
                 std::process::exit(1);
             });
             let signal = listen().unwrap();
-            println!("READY");
+            // With one test thread, libtest prints the test name without a newline.
+            println!("\nREADY");
             signal.recv_blocking().unwrap();
             println!("QUITTING");
             loop {
