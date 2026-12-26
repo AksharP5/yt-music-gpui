@@ -1683,7 +1683,7 @@ fn upcoming_preparation<'a>(
                 queue
                     .index
                     .and_then(|_| match queue.next_index(library.repeat, true, skip) {
-                        Some(index) => queue.tracks.get(index),
+                        Some(index) => queue.track(index),
                         None => library
                             .music_autoplay()
                             .then(|| autoplay_tracks.iter().find(|track| !skip(track)))
@@ -1728,7 +1728,7 @@ fn switch_media_alternative(
     let current = queue
         .index
         .and_then(|index| queue.tracks_mut().get_mut(index))?;
-    *current = alternative;
+    *current = Arc::new(alternative);
     Some(clamped)
 }
 

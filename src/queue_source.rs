@@ -587,7 +587,7 @@ impl Worker {
         request: PageRequest,
         session: Option<Arc<Session>>,
     ) {
-        queue.replace(page.tracks(), selected);
+        queue.replace(page.playable_tracks().cloned(), selected);
         queue.playing_from = Some(page.title.clone()).filter(|title| !title.is_empty());
         if let PageRequest::Collection(id) = &request {
             queue.source = Some(SavedSource {
@@ -1898,7 +1898,7 @@ pub(crate) mod tests {
             0,
             Some(session()),
         );
-        queue.tracks_mut().insert(1, track("play-next"));
+        queue.tracks_mut().insert(1, track("play-next").into());
         assert!(!queue.remove(2));
         queue.shuffle_upcoming();
         let loaded = queue.tracks.clone();
@@ -1958,7 +1958,7 @@ pub(crate) mod tests {
                             old_session,
                         );
                     }
-                    queue.tracks_mut().insert(8, track("manual-next"));
+                    queue.tracks_mut().insert(8, track("manual-next").into());
                     queue.remove(15);
                     queue.move_track(35, 9);
                     if shuffled {
@@ -2391,7 +2391,7 @@ pub(crate) mod tests {
                 let (mut worker, _) = Worker::spawn(|_| panic!());
                 worker.attach_watch(&mut queue, &watch, Some(session()));
                 queue.remove(1);
-                queue.tracks_mut().insert(1, track("manual-next"));
+                queue.tracks_mut().insert(1, track("manual-next").into());
                 queue.move_track(2, 1);
                 if shuffled {
                     queue.shuffle_upcoming();
@@ -2589,7 +2589,7 @@ pub(crate) mod tests {
             let (mut worker, _) = Worker::spawn(|_| panic!());
             worker.attach_watch(&mut queue, &initial, None);
             queue.remove(1);
-            queue.tracks_mut().insert(1, track("manual00001"));
+            queue.tracks_mut().insert(1, track("manual00001").into());
             let before = queue.tracks.clone();
 
             let mut saved = serde_json::to_value(&queue).unwrap();
