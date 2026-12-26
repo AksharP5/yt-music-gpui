@@ -4081,6 +4081,8 @@ fn songs_added_while_a_playlist_loads_join_its_queue() -> Result<()> {
             view.start_queue(super::playlist("PLloading"), cx);
             view.add_to_queue(QueuePlace::End, vec![songs[3].clone()], cx);
             view.add_to_queue(QueuePlace::Next, vec![songs[4].clone()], cx);
+            // A later metadata update for the old queue must not change the pending additions.
+            view.library.queue.track_mut(1).title = "Old queue title".into();
             let jobs = view.playback_jobs.captured();
             let job = std::iter::from_fn(|| jobs.try_recv().ok()).last().unwrap();
             let reply = job.watch_result(Ok(Watch {
