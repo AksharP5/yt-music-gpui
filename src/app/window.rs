@@ -1101,6 +1101,11 @@ impl Render for Music {
                 }),
             )
             .child(content)
+            // The video page only paints around its picture inside content.
+            // Cover the space below it while the bar slides over the banner.
+            .when(transparent && show_network_banner && !fullscreen, |view| {
+                view.child(div().flex_1().w_full().bg(self.theme.bg))
+            })
             .when(show_page_progress, |view| {
                 view.child(self.page_progress.clone())
             })

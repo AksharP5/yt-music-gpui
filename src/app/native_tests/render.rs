@@ -3248,25 +3248,30 @@ fn the_sidebar_rail_stays_opaque_beside_a_playing_video() -> Result<()> {
                 paused: false,
                 buffering: false,
             };
+            // Hold the first slide frame, before the bar moves into the reserved space.
+            music.network =
+                crate::app::window::Network::Offline(Instant::now() + Duration::from_secs(30));
         });
         ui.frame().await;
-        let (pixel, bg) = ui.update(|music, window, _| {
+        ui.update(|music, window, _| {
             assert!(music.sidebar_compact(width));
             let scale = window.scale_factor();
             let image = capture(window, "video-sidebar-rail");
-            // The empty rail below its links, above the player bar.
-            let (x, y) = (36. * scale, (height - 72. - 24.) * scale);
-            (
-                *image.get_pixel(x as u32, y as u32),
-                music.theme.bg.to_rgb(),
-            )
+            let bg = music.theme.bg.to_rgb();
+            let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
+            let bar_top = height - crate::app::window::player_bar_height(width, false);
+            for (x, y, area) in [
+                (36., bar_top - 48., "below the sidebar links"),
+                (width / 2., bar_top - 14., "above the moving player bar"),
+            ] {
+                let pixel = image.get_pixel((x * scale) as u32, (y * scale) as u32);
+                assert_eq!(
+                    pixel.0[..3],
+                    expected,
+                    "The desktop must not show through {area}"
+                );
+            }
         });
-        let expected = [bg.r, bg.g, bg.b].map(|channel| (channel * 255.).round() as u8);
-        assert_eq!(
-            pixel.0[..3],
-            expected,
-            "The rail must not let the desktop show through beside the video"
-        );
     })
 }
 
