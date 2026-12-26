@@ -70,13 +70,16 @@ impl LikedSongs {
 
     pub fn toggle(&mut self, track: &Track) {
         let liked = self.contains(&track.id);
-        let ids = self.ids.get_mut().expect("contains initialized the index");
         let tracks = Arc::make_mut(&mut self.tracks);
         if liked {
-            ids.remove(&track.id);
             tracks.retain(|t| t.id != track.id);
+            if let Some(ids) = self.ids.get_mut() {
+                ids.remove(&track.id);
+            }
         } else {
-            ids.insert(track.id.clone());
+            if let Some(ids) = self.ids.get_mut() {
+                ids.insert(track.id.clone());
+            }
             // A like belongs to the song, not to an occurrence in a playlist.
             let mut track = track.clone();
             track.details.set_video_id = None;
