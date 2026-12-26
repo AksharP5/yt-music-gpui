@@ -777,6 +777,9 @@ impl Render for Music {
             && !(mobile && page_open && self.player_slide.is_none());
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let fullscreen = has_player && self.is_player_fullscreen(window);
+        if !fullscreen {
+            self.player_page.pointer_out = false;
+        }
         let (banner, banner_moving) = self.network.shown(Instant::now());
         if banner == 0. && !banner_moving && matches!(self.network, Network::BackOnline(_)) {
             self.network = Network::Online;
@@ -785,6 +788,7 @@ impl Render for Music {
         let bar_height = player_bar_height(width, fullscreen_overlay);
         let opacity = self.fullscreen_controls_opacity(
             fullscreen,
+            fullscreen_overlay,
             height - bar_height - banner_height,
             window,
             cx,
@@ -1045,10 +1049,24 @@ impl Render for Music {
                 canvas(
                     |_, _, _| (),
                     move |_, (), window, _| {
+                        if fullscreen {
+                            // On macOS window hover follows activation, even when the
+                            // pointer has left for another display.
+                            let exit_view = drag_view.clone();
+                            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = exit_view.update(cx, |view, cx| {
+                                        view.player_page.pointer_out = true;
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                        }
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             let dragging = event.pressed_button == Some(MouseButton::Left);
                             if phase == DispatchPhase::Capture && (fullscreen || dragging) {
                                 let _ = drag_view.update(cx, |view, cx| {
+                                    view.player_page.pointer_out = false;
                                     view.reveal_fullscreen_controls(cx);
                                     if dragging {
                                         view.drag_to(event.position, cx);

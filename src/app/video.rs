@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[derive(Default)]
 pub(super) struct FullscreenControls {
     hide_at: Option<Instant>,
     wake: Option<Task<()>>,
@@ -16,7 +17,7 @@ impl FullscreenControls {
         fading_or_hidden
     }
 
-    fn opacity(&mut self, now: Instant, in_use: bool) -> f32 {
+    fn opacity(&mut self, now: Instant, in_use: bool, overlay: bool) -> f32 {
         if in_use && self.hide_at.is_none_or(|at| now >= at) {
             // Sleep until the hold ends, then allow a fresh idle interval.
             self.hide_at = None;
@@ -25,6 +26,9 @@ impl FullscreenControls {
         let hide_at = *self.hide_at.get_or_insert(now + HIDE_AFTER);
         if now < hide_at {
             return 1.;
+        }
+        if !overlay {
+            return 0.;
         }
         let progress = now.duration_since(hide_at).as_secs_f32() / 0.3;
         if progress >= 1. {
@@ -48,6 +52,7 @@ impl Music {
     pub(super) fn fullscreen_controls_opacity(
         &mut self,
         fullscreen: bool,
+        overlay: bool,
         bar_top: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -61,18 +66,16 @@ impl Music {
             return 1.;
         }
         let now = Instant::now();
-        let controls = self
-            .fullscreen_controls
-            .get_or_insert_with(|| FullscreenControls {
-                hide_at: None,
-                wake: None,
-            });
-        let in_use = (window.is_window_hovered()
+        let controls = self.fullscreen_controls.get_or_insert_default();
+        let in_use = (!self.player_page.pointer_out
+            && window.is_window_hovered()
             && window.mouse_position().y >= px(bar_top - player_bar::SEEK_OVERHANG))
             || self.drag.is_some()
-            || self.player_bar.read(cx).controls_expanded
-            || (window.last_input_was_keyboard() && !self.focus.is_focused(window));
-        let opacity = controls.opacity(now, in_use);
+            || self
+                .player_bar
+                .read(cx)
+                .holds_fullscreen_open(window, &self.focus);
+        let opacity = controls.opacity(now, in_use, overlay);
         if let Some(hide_at) = controls.hide_at
             && now < hide_at
             && controls.wake.is_none()
@@ -468,25 +471,32 @@ mod tests {
         let start = Instant::now();
         let mut controls = FullscreenControls {
             hide_at: Some(start + HIDE_AFTER),
-            wake: None,
+            ..Default::default()
         };
         let moving = start + Duration::from_millis(2150);
-        let faded = controls.opacity(moving, false);
+        assert_eq!(controls.opacity(start + HIDE_AFTER, false, false), 0.);
+        let faded = controls.opacity(moving, false, true);
         assert!(faded > 0. && faded < 1.);
         assert!(controls.reveal(moving));
-        assert_eq!(controls.opacity(start + Duration::from_secs(4), false), 1.);
-        let idle = start + Duration::from_secs(5);
-        assert_eq!(controls.opacity(idle, false), 0.);
         assert_eq!(
-            controls.opacity(idle, true),
+            controls.opacity(start + Duration::from_secs(4), false, true),
+            1.
+        );
+        let idle = start + Duration::from_secs(5);
+        assert_eq!(controls.opacity(idle, false, true), 0.);
+        assert_eq!(
+            controls.opacity(idle, true, true),
             1.,
             "Never hide controls in use"
         );
         assert_eq!(
-            controls.opacity(idle + Duration::from_secs(5), false),
+            controls.opacity(idle + Duration::from_secs(5), false, true),
             1.,
             "Leaving a held control starts a fresh delay"
         );
-        assert_eq!(controls.opacity(idle + Duration::from_secs(8), false), 0.);
+        assert_eq!(
+            controls.opacity(idle + Duration::from_secs(8), false, true),
+            0.
+        );
     }
 }

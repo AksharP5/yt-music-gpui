@@ -153,6 +153,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) seek_preview: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Whether the pointer is over the video or cover, which then shows its controls.
     pub(in crate::app) media_hovered: bool,
+    /// The pointer can leave the full-screen window even while playback is paused.
+    pub(in crate::app) pointer_out: bool,
     /// When a click on the video or cover last played or paused, and the icon that shows it.
     pub(in crate::app) pulse: Option<(Instant, &'static str)>,
     /// Whether the last frame stacked the media over the tabs, below 936 px.
@@ -235,6 +237,7 @@ impl PlayerPage {
             video_clip: Rc::default(),
             seek_preview: Rc::default(),
             media_hovered: false,
+            pointer_out: false,
             pulse: None,
             stacked: false,
             lyrics_shown: false,

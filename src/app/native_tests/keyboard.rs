@@ -2075,18 +2075,30 @@ fn player_bar_sliders_take_the_webs_keys() -> anyhow::Result<()> {
         ui.update(|view, window, cx| {
             commands();
             assert!(!view.playback.is_paused(), "Space plays");
+            let bar = view.player_bar.read(cx);
             assert!(
-                view.player_bar.read(cx).seek.handle.is_focused(window),
+                bar.seek.handle.is_focused(window),
                 "the clicked slider keeps focus after Space"
+            );
+            assert!(
+                !bar.holds_fullscreen_open(window, &view.focus),
+                "Space after a mouse seek must still let full-screen controls hide"
             );
         });
 
         ui.key("tab").await;
         ui.key("shift-tab").await;
         ui.update(|view, window, cx| {
-            let slider = &view.player_bar.read(cx).seek;
-            assert!(slider.handle.is_focused(window), "Shift+Tab from Previous");
-            assert_eq!(slider.focus, SliderFocus::Keyboard);
+            let bar = view.player_bar.read(cx);
+            assert!(
+                bar.seek.handle.is_focused(window),
+                "Shift+Tab from Previous"
+            );
+            assert_eq!(bar.seek.focus, SliderFocus::Keyboard);
+            assert!(
+                bar.holds_fullscreen_open(window, &view.focus),
+                "Tab navigation keeps the full-screen controls visible"
+            );
         });
         ui.key("tab").await;
         ui.key("enter").await;

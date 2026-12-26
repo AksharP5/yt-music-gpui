@@ -116,6 +116,19 @@ impl SliderStop {
 }
 
 impl PlayerBar {
+    pub(super) fn holds_fullscreen_open(&self, window: &Window, root: &FocusHandle) -> bool {
+        if self.controls_expanded && window.viewport_size().width < px(COMPACT_BELOW) {
+            return true;
+        }
+        // Space after a mouse seek changes the input mode, but the slider still has
+        // pointer focus. Only keyboard navigation should pin the bar to the screen.
+        window.last_input_was_keyboard()
+            && !root.is_focused(window)
+            && ![&self.seek, &self.volume].into_iter().any(|slider| {
+                slider.focus == SliderFocus::Pointer && slider.handle.is_focused(window)
+            })
+    }
+
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&music, |_, _, cx| cx.notify());
         Self {
