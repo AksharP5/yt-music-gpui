@@ -2021,11 +2021,7 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn catalog_result(
-        &mut self,
-        mut result: CatalogResult,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::app) fn catalog_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
         let target = result.job.query.target();
         if let Some(PendingNavigation::Pressed { reply, .. }) = &mut self.pending_navigation
             && target == CatalogTarget::Page
@@ -2053,14 +2049,30 @@ impl Music {
         {
             return;
         }
-        match (&result.result, self.network) {
-            (Err(error), _) if pages::is_offline(error) => self.connection_lost(cx),
-            (Ok(_), Network::Offline(_)) => {
-                self.reconnected(cx);
-                self.network_recheck = None;
-            }
-            _ => {}
+        let reconnected = result.result.is_ok() && matches!(self.network, Network::Offline(_));
+        if reconnected {
+            self.reconnected(cx);
+            self.network_recheck = None;
+        } else if let Err(error) = &result.result
+            && pages::is_offline(error)
+        {
+            self.connection_lost(cx);
         }
+
+        self.apply_catalog_result(target, result, cx);
+        // A background read can beat the connectivity check or even fill the
+        // failed page itself (History). Retry only a page that still needs it.
+        if reconnected && self.sync.page_failed_offline() {
+            self.revalidate_page(cx);
+        }
+    }
+
+    fn apply_catalog_result(
+        &mut self,
+        target: CatalogTarget,
+        mut result: CatalogResult,
+        cx: &mut Context<Self>,
+    ) {
         if result.session_rejected {
             self.refresh_session(false, cx);
         }

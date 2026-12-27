@@ -1450,8 +1450,8 @@ impl Music {
             );
         }
         // A failure to reach YouTube elsewhere is the page's own offline state.
-        let error_hidden = self.error.as_deref().is_some_and(only_offline)
-            && self.sync.page_error.as_deref().is_some_and(is_offline);
+        let error_hidden =
+            self.error.as_deref().is_some_and(only_offline) && self.sync.page_failed_offline();
         if !signing_in
             && let Some(error) = self
                 .error
