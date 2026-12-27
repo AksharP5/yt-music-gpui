@@ -450,6 +450,8 @@ impl Music {
             cx.stop_propagation();
             return;
         }
+        // Only a sign-in prompt that Tab has left can still be open here. As a click on the page
+        // would, going to another page or to search closes it.
         let editing_text = Self::editing_text(window);
         if (secondary && key == "k") || (key == "/" && !modifiers.modified() && !editing_text) {
             if self.is_player_fullscreen(window) {
@@ -461,6 +463,7 @@ impl Music {
                 && self.library.queue.current().is_some()
                 && f32::from(window.viewport_size().width) < MOBILE_BELOW;
             if !covered {
+                self.close_overlay(window, cx);
                 self.open_search(window, cx);
             }
             cx.stop_propagation();
@@ -482,6 +485,7 @@ impl Music {
             } else {
                 NavigationDirection::Forward
             };
+            self.close_overlay(window, cx);
             self.navigate_history(direction, cx);
             return;
         }
@@ -491,6 +495,9 @@ impl Music {
         if !modifiers.modified()
             && let Some(go) = self.go_chord.press(key, Instant::now())
         {
+            if go.is_some() {
+                self.close_overlay(window, cx);
+            }
             match go {
                 Some(GoTo::Home) => self.navigate(Route::Home, cx),
                 Some(GoTo::Explore) => self.navigate(Route::Explore, cx),
@@ -515,8 +522,18 @@ impl Music {
                 }
             }
             ("_", _) | ("-", true) => self.dislike_playing(window, cx),
-            ("f", false) => self.toggle_video_fullscreen(window, cx),
-            ("q", false) => self.toggle_player_page(cx),
+            ("f", false) => {
+                if self.player_open {
+                    self.close_overlay(window, cx);
+                }
+                self.toggle_video_fullscreen(window, cx);
+            }
+            ("q", false) => {
+                if self.player_open || self.library.queue.current().is_some() {
+                    self.close_overlay(window, cx);
+                }
+                self.toggle_player_page(cx);
+            }
             ("escape", false) => {
                 if matches!(
                     self.overlay_kind(),
