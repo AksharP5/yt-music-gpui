@@ -593,15 +593,10 @@ impl Music {
         if dragged {
             return div().h(px(self.up_next_row_height())).into_any_element();
         }
-        let Some(mut track) = self.library.queue.track(index).cloned() else {
+        let Some(track) = self.library.queue.tracks.get(index).cloned() else {
             return div().h(px(self.up_next_row_height())).into_any_element();
         };
         let active = self.library.queue.index == Some(index);
-        if active && track.duration.is_none() {
-            track.duration = self
-                .current_watch()
-                .and_then(|watch| watch.current.as_ref()?.duration);
-        }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
         let row_focus = self.queue_focus.handle(row * 2, cx);
         let menu_focus = self.queue_focus.handle(row * 2 + 1, cx);
@@ -615,7 +610,6 @@ impl Music {
                 view.open_queue_menu(index, window, cx);
             },
         );
-        let pressed = track.version(self.library.video).id.clone();
         self.track_row(
             ("queue-row", index),
             &track,
@@ -637,7 +631,7 @@ impl Music {
                 view.player_page.drag_pointer = event.position;
                 view.player_page.press = Some(event.position);
                 view.drag = Some(Drag::Queue);
-                view.press_song(&pressed);
+                view.press_song(&track.version(view.library.video).id);
             }),
         )
         .on_mouse_down(
@@ -685,13 +679,8 @@ impl Music {
             .player_page
             .reorder
             .filter(|_| self.player_page.press.is_none())?;
-        let mut track = self.library.queue.track(reorder.from)?.clone();
+        let track = self.library.queue.tracks.get(reorder.from)?.clone();
         let active = self.library.queue.index == Some(reorder.from);
-        if active && track.duration.is_none() {
-            track.duration = self
-                .current_watch()
-                .and_then(|watch| watch.current.as_ref()?.duration);
-        }
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
         let row_width = self.player_page.queue_bounds.get().size.width;
         let grab = self.player_page.grab;
@@ -925,8 +914,14 @@ impl Music {
                     assistive_press(cx, move |view, _, cx| assisted(view, cx)),
                 )
         };
-        let duration = track
-            .duration
+        let title = SharedString::from(track.title.clone());
+        let duration = if active && track.duration.is_none() {
+            self.current_watch()
+                .and_then(|watch| watch.current.as_ref()?.duration)
+        } else {
+            track.duration
+        };
+        let duration = duration
             .map(|seconds| clock(seconds as f64))
             .unwrap_or_default();
         div()
@@ -982,8 +977,8 @@ impl Music {
                         div()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(ClampedText::single_line(left_to_right(track.title.clone()))),
-                        track.title.clone(),
+                            .child(ClampedText::single_line(left_to_right(title.clone()))),
+                        title,
                         self.theme,
                     ))
                     .child(
