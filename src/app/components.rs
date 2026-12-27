@@ -1559,8 +1559,20 @@ impl ClampedText {
     }
 
     pub(in crate::app) fn single_line(text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        // GPUI treats a newline as a paragraph even in a non-wrapping label.
+        let text = if text.contains(['\r', '\n']) {
+            text.split(['\r', '\n'])
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into()
+        } else {
+            text
+        };
         Self {
-            text: text.into(),
+            text,
             lines: None,
             hanging: false,
             from_right: false,
@@ -1627,6 +1639,9 @@ impl Element for ClampedText {
         let state = Self::RequestLayoutState::default();
         let measured = state.clone();
         let (text, max_lines) = (self.text.clone(), self.lines);
+        // Only wrapped lines lose their trailing space. A single line must measure
+        // the same text with or without a width, including spaces between credits.
+        let right_to_left = max_lines.is_some() && reads_right_to_left(&text);
         let (hanging, from_right) = (self.hanging, self.from_right);
         let style = window.text_style();
         let id =
@@ -1645,7 +1660,6 @@ impl Element for ClampedText {
                 } else {
                     0.
                 });
-                let right_to_left = reads_right_to_left(&text);
                 let text = match (wrap_width, max_lines) {
                     (Some(width), Some(max_lines)) => {
                         clamp_lines(text.clone(), &style, width, space, max_lines, window).text
@@ -2082,6 +2096,12 @@ pub(in crate::app) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -
 mod tests {
     use super::HintPlacement;
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn single_line_titles_keep_words_after_a_line_break() {
+        let title = super::ClampedText::single_line("Vienna \r\n  After\nDark");
+        assert_eq!(title.text, "Vienna After Dark");
+    }
 
     #[test]
     fn titles_led_by_arabic_or_hebrew_read_left_to_right_like_the_web() {
