@@ -1945,7 +1945,9 @@ fn a_focused_clipped_credit_link_comes_into_view() -> Result<()> {
             }
         }
         let row = row.expect("Tab must reach the song row");
-        let (top, bottom) = (f32::from(row.top()) as u32, f32::from(row.bottom()) as u32);
+        let scale = ui.update(|_, window, _| window.scale_factor());
+        let device = |n: f32| (n * scale).round() as u32;
+        let (top, bottom) = (device(row.top().into()), device(row.bottom().into()));
         let row_focused = capture_frame(ui.window, ui.cx, "credit-row-focused");
         ui.key("tab").await;
         let first = capture_frame(ui.window, ui.cx, "credit-first-focused");
@@ -1955,12 +1957,13 @@ fn a_focused_clipped_credit_link_comes_into_view() -> Result<()> {
         let left = (0..first.width())
             .find(|&x| (top..bottom).any(|y| first.get_pixel(x, y) != second.get_pixel(x, y)))
             .unwrap();
+        let width = device(106.);
         let underline = |image: &image::RgbaImage| {
             (top..bottom)
                 .map(|y| {
                     let mut run = 0;
                     let mut longest = 0;
-                    for x in left..left + 106 {
+                    for x in left..left + width {
                         run = if image.get_pixel(x, y)[0] > 120 {
                             run + 1
                         } else {
@@ -1974,12 +1977,14 @@ fn a_focused_clipped_credit_link_comes_into_view() -> Result<()> {
                 .unwrap()
         };
         let column = |image: &image::RgbaImage| {
-            image::imageops::crop_imm(image, left, top + 4, 106, bottom - top - 8).to_image()
+            let inset = device(4.);
+            image::imageops::crop_imm(image, left, top + inset, width, bottom - top - 2 * inset)
+                .to_image()
         };
         ui.key("tab").await;
         let third = capture_frame(ui.window, ui.cx, "credit-third-focused");
         assert!(
-            underline(&third) >= 60,
+            underline(&third) >= device(60.),
             "The focused third name must show its underline in the column, longest run {}",
             underline(&third)
         );
@@ -4746,19 +4751,23 @@ fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
         ui.key("tab").await;
         ui.key("tab").await;
         let logo = capture_frame(ui.window, ui.cx, "artist-header-logo-focused");
-        let backdrop = rest.get_pixel(97, 22);
+        let scale = ui.update(|_, window, _| window.scale_factor());
+        let pixel = |image: &image::RgbaImage, x: f32, y: f32| {
+            *image.get_pixel((x * scale) as u32, (y * scale) as u32)
+        };
+        let backdrop = pixel(&rest, 97., 22.);
         let blue = image::Rgba([62, 166, 255, 255]);
         assert!(backdrop.0[0] > 50, "The photo must show behind the logo");
-        assert_eq!(logo.get_pixel(97, 22), backdrop);
-        assert_eq!(*logo.get_pixel(97, 18), blue);
+        assert_eq!(pixel(&logo, 97., 22.), backdrop);
+        assert_eq!(pixel(&logo, 97., 18.), blue);
         for _ in 0..3 {
             ui.key("tab").await;
         }
         let sign_in = capture_frame(ui.window, ui.cx, "artist-header-sign-in-focused");
-        assert_eq!(sign_in.get_pixel(674, 24), rest.get_pixel(750, 24));
-        assert_eq!(*sign_in.get_pixel(700, 14), blue);
+        assert_eq!(pixel(&sign_in, 674., 24.), pixel(&rest, 750., 24.));
+        assert_eq!(pixel(&sign_in, 700., 14.), blue);
         assert_eq!(
-            *sign_in.get_pixel(700, 15),
+            pixel(&sign_in, 700., 15.),
             image::Rgba([241, 241, 241, 255])
         );
     })
@@ -4783,20 +4792,21 @@ fn a_focused_menu_action_keeps_the_menu_color() -> Result<()> {
         ui.key("down").await;
         let (focused, panel) = ui.update(|music, window, _| {
             let image = capture(window, "menu-action-focus");
-            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()) as u32;
+            let device = |n: gpui::Pixels| (f32::from(n) * window.scale_factor()).round() as u32;
             let scroll = &music.menu_scroll;
             let offset = scroll.offset().y;
             // The ring's inner blue band runs inside the focused action's top and bottom edges;
             // a neighbor only touches its outer band on one side.
-            let blue = |y: gpui::Pixels, x: gpui::Pixels| {
-                let pixel = image.get_pixel(device(x), device(y));
+            let blue = |y: u32, x: gpui::Pixels| {
+                let pixel = image.get_pixel(device(x), y);
                 pixel[2] > 200 && pixel[0] < 100
             };
             let focused = (1..)
                 .map_while(|child| scroll.bounds_for_item(child))
                 .map(|row| row + point(px(0.), offset))
                 .filter(|row| {
-                    blue(row.top(), row.center().x) && blue(row.bottom() - px(1.), row.center().x)
+                    blue(device(row.top()), row.center().x)
+                        && blue(device(row.bottom()) - 1, row.center().x)
                 })
                 .map(|row| {
                     let inside = point(row.right() - px(24.), row.center().y);

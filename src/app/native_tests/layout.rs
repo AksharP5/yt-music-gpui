@@ -1004,7 +1004,7 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
                     };
                     let text = win.text_system().shape_line(label, px(14.), &[run], None);
                     assert!(
-                        (chip.size.width - text.width - px(24.)).abs() <= px(1.),
+                        (chip.size.width - text.width.ceil() - px(24.)).abs() <= px(1.),
                         "ring consumed layout space on chip {index}: {:?} vs {:?}",
                         chip.size.width,
                         text.width
@@ -2579,28 +2579,42 @@ fn country_menu_opens_eight_pixels_under_the_chip_edge() -> anyhow::Result<()> {
         });
         ui.hover(point(px(2.), px(2.))).await;
         let image = super::render::capture_frame(ui.window, ui.cx, "country-chip");
+        let scale = ui.update(|_, win, _| win.scale_factor());
+        let device = |n: f32| (n * scale).round() as u32;
         // The chip's 10% white fill and border.
         let chip = |x: u32, y: u32| (20..60).contains(&image.get_pixel(x, y)[0]);
-        let row = |y: u32| (100..700).filter(|&x| chip(x, y)).count() > 40;
-        let top = (60..300)
+        let row = |y: u32| {
+            (device(100.)..device(700.)).filter(|&x| chip(x, y)).count() > device(40.) as usize
+        };
+        let top = (device(60.)..device(300.))
             .find(|&y| row(y))
             .expect("the country chip should be drawn");
-        let bottom = (top..300).take_while(|&y| row(y)).last().unwrap_or(top);
+        let bottom = (top..device(300.))
+            .take_while(|&y| row(y))
+            .last()
+            .unwrap_or(top);
         let middle = (top + bottom) / 2;
-        let left = (100..700).find(|&x| chip(x, middle)).unwrap_or(0);
+        let left = (device(100.)..device(700.))
+            .find(|&x| chip(x, middle))
+            .unwrap_or(0);
         ui.click(
-            point(px(left as f32 + 30.), px(middle as f32)),
+            point(px(left as f32 / scale + 30.), px(middle as f32 / scale)),
             MouseButton::Left,
         );
         ui.hover(point(px(2.), px(2.))).await;
         let image = super::render::capture_frame(ui.window, ui.cx, "country-menu");
         let border = |x: u32, y: u32| (50..62).contains(&image.get_pixel(x, y)[0]);
-        let menu_top = (bottom + 1..800)
-            .find(|&y| border(left + 100, y))
+        let menu_top = (bottom + 1..image.height())
+            .find(|&y| border(left + device(100.), y))
             .expect("the country menu should open under the chip");
-        assert_eq!(menu_top, bottom + 9, "8px between the chip and the menu");
+        let logical = |edge: u32| (edge as f32 / scale).round() as i32;
         assert_eq!(
-            (left - 5..left + 5).find(|&x| border(x, menu_top + 100)),
+            logical(menu_top) - logical(bottom + 1),
+            8,
+            "8px between the chip and the menu"
+        );
+        assert_eq!(
+            (left - 5..left + 5).find(|&x| border(x, menu_top + device(100.))),
             Some(left),
             "the menu's edge lines up with the chip's"
         );
