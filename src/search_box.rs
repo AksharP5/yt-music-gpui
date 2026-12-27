@@ -568,7 +568,13 @@ impl SearchBox {
 
     /// Take a recent search out of the dropdown at once, as the web does, and ask the
     /// account to forget it.
-    fn remove_history(&mut self, index: usize, token: String, cx: &mut Context<Self>) {
+    fn remove_history(&mut self, token: String, cx: &mut Context<Self>) {
+        // A reply can replace the rows between the press and the release.
+        let Some(index) = self.suggestions.iter().position(|suggestion| {
+            matches!(suggestion, Suggestion::Query { remove: Some(shown), .. } if *shown == token)
+        }) else {
+            return;
+        };
         let suggestion = self.suggestions.remove(index);
         self.removed
             .push((token.clone(), index, suggestion, self.answered.clone()));
@@ -704,12 +710,18 @@ impl SearchBox {
                     )
                     .when_some(remove, |row, token| {
                         row.pr(px(12.)).child(
-                            row_action("suggestion-remove", "close", "Remove", index).on_click(
-                                cx.listener(move |view, _, _, cx| {
+                            // A press belongs to its search, even if another takes the row.
+                            row_action(
+                                SharedString::from(format!("suggestion-remove-{token}")),
+                                "close",
+                                "Remove",
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
                                     cx.stop_propagation();
-                                    view.remove_history(index, token.clone(), cx);
-                                }),
-                            ),
+                                    view.remove_history(token.clone(), cx);
+                                },
+                            )),
                         )
                     })
             }
@@ -933,7 +945,7 @@ impl SearchBox {
 
     /// The web's row actions: Like and Dislike for songs and videos, then a menu.
     fn row_actions(&self, index: usize, item: Item, cx: &mut Context<Self>) -> Div {
-        let action = |id, icon, label| row_action(id, icon, label, index);
+        let action = |id: &'static str, icon, label| row_action((id, index), icon, label);
         let rated = match (&item, &self.rating) {
             (Item::Track(track), Some(rating)) => Some((track.clone(), rating(track, cx))),
             _ => None,
@@ -1210,14 +1222,9 @@ impl Render for SearchBox {
 }
 
 /// A round icon button at the end of a dropdown row. Pressing it leaves the row alone.
-fn row_action(
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-    index: usize,
-) -> Stateful<Div> {
+fn row_action(id: impl Into<ElementId>, icon: &'static str, label: &'static str) -> Stateful<Div> {
     div()
-        .id((id, index))
+        .id(id)
         .role(Role::Button)
         .aria_label(label)
         .size(px(36.))
