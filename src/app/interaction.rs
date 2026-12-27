@@ -185,6 +185,10 @@ impl Music {
             }
             Some(Drag::Volume) => {
                 let bounds = self.volume_bounds.get();
+                if bounds.is_empty() {
+                    self.drag = None;
+                    return;
+                }
                 self.set_volume(
                     ((position.x - bounds.left()) / bounds.size.width).clamp(0., 1.) as f64 * 100.,
                     cx,

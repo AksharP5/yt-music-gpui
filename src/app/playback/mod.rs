@@ -983,7 +983,7 @@ impl Music {
             cx.notify();
             return;
         }
-        self.player_bar.update(cx, |_, cx| cx.notify());
+        self.notify_player_controls(cx);
         // The expanded player shows mobile controls or the queue, where
         // preparing a different next track can switch its song/video version.
         if self.player_open {
@@ -1671,8 +1671,14 @@ impl Music {
         }
     }
 
-    /// Apply a volume or mute change without scanning the queue or repainting
-    /// the page when the player bar is already mounted.
+    // The volume slider and repeat button share a row. The slider has bounds
+    // even when transparent, but none when the whole row is folded away.
+    fn notify_player_controls(&self, cx: &mut Context<Self>) {
+        if self.player_bar_shown && !self.volume_bounds.get().is_empty() {
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(in crate::app) fn apply_volume_change(&mut self, cx: &mut Context<Self>) {
         let volume = self.library.effective_volume();
         let failed = if let Some(player) = &self.player
@@ -1686,10 +1692,12 @@ impl Music {
         if let Some(service) = &self.media_controls {
             service.set_volume(volume);
         }
-        if failed || (self.library.queue.current().is_some() && !self.player_bar_shown) {
+        let needs_bar =
+            !self.player_open && !self.player_bar_shown && self.library.queue.current().is_some();
+        if failed || needs_bar {
             cx.notify();
         } else {
-            self.player_bar.update(cx, |_, cx| cx.notify());
+            self.notify_player_controls(cx);
         }
     }
 

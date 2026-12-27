@@ -1686,6 +1686,44 @@ fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
 /// button's tooltip shows must not leave it to open late over Shuffle.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn folded_player_controls_update_without_repainting_until_opened() -> anyhow::Result<()> {
+    use crate::media_controls::Event;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|_, window, _| window.resize(size(px(1000.), px(700.))));
+        ui.frame().await;
+        ui.frame().await;
+        let folded = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+        ui.update(|view, _, cx| {
+            view.desktop_event(Event::Volume(72.), cx);
+            view.desktop_event(Event::LoopStatus(Repeat::One), cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert_eq!(view.library.volume, 72.);
+            assert_eq!(view.library.repeat, Repeat::One);
+            assert_eq!(view.player_bar.read(cx).renders, folded);
+        });
+
+        ui.click(point(px(878.), px(664.)), MouseButton::Left);
+        ui.frame().await;
+        let opened = ui.update(|view, _, cx| {
+            assert!(view.player_bar.read(cx).controls_expanded);
+            view.desktop_event(Event::Volume(25.), cx);
+            view.player_bar.read(cx).renders
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| assert!(view.player_bar.read(cx).renders > opened));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn a_quick_click_on_more_player_controls_shows_no_late_tooltip() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
