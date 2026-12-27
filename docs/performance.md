@@ -1,8 +1,8 @@
 # Performance
 
-The [v0.2.98 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.98) is **23.6 MB**, down from 26.0 MB in v0.2.97.
+The [v0.2.99 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) is **23.6 MB**, down from 26.0 MB in v0.2.97.
 
-[Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
+[Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Playlists](#playlists) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
 ## Startup and playback
 
@@ -35,6 +35,17 @@ Across the three shortcuts, the 95th percentile fell from 6.03 to 4.39 ms. [GPUI
 After a volume change, the [library writer](https://github.com/AksharP5/yt-music-gpui/pull/1321) made **128 write calls** per save, down from 1,022. Both versions wrote 8.36 MB. These are medians over 24 saves per build on Btrfs.
 
 At 1060 × 720, [volume and repeat sit behind a menu](https://github.com/AksharP5/yt-music-gpui/pull/1331). With the menu closed, 40 volume changes and 13 repeat changes over MPRIS drew 43 frames in v0.2.95 and **zero** in v0.2.96. Median CPU time on the main thread fell from 44.1 ms to **1.5 ms** per run. We alternated six runs per build using the same paused queue and verified the settings when we opened the menu.
+
+## Playlists
+
+| Click to next frame, median | [v0.2.98](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.98) | [v0.2.99](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) |
+| --- | ---: | ---: |
+| Initial selection | 16.40 ms | 17.29 ms |
+| [Choose another song](https://github.com/AksharP5/yt-music-gpui/pull/1371) | 14.35 ms | **7.96 ms** |
+
+In v0.2.98, the rows shifted down 62 pixels each time we returned from the player. In v0.2.99, [the rows stayed in place](https://github.com/AksharP5/yt-music-gpui/pull/1372) all 48 times.
+
+We opened a cached playlist of 8,000 synthetic songs in offline guest mode on Sway (1200 × 750). We launched each Linux release 32 times, alternating which ran first. On eight of those launches per release, we also switched songs six times. We measured the time from mouse release until the app submitted its next frame to Wayland. This excludes audio startup. We checked each selection and the saved queue order.
 
 ## Liked Music
 
