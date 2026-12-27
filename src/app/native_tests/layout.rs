@@ -2149,6 +2149,46 @@ fn cached_music_keeps_its_place_when_a_refresh_fails_offline() -> anyhow::Result
     })
 }
 
+#[test]
+#[ignore = "requires a native window with an isolated playlist and player"]
+fn offline_playback_details_do_not_shift_playlist_rows() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (player, _requests) = crate::player::record_play_requests();
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.clear_account_state(cx);
+            super::isolate_playback(view);
+            view.player = Some(player);
+            view.network = crate::app::window::Network::Offline(std::time::Instant::now());
+            view.route = Route::Browse(BrowseLink::new("VLPLtest", "Playlist"));
+            view.page = super::sync::playlist(8, false, "8 songs");
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let next_row = |view: &Music| view.detail_list.state.bounds_for_item(2).unwrap().top();
+        let top = ui.update(|view, _, cx| {
+            let top = next_row(view);
+            view.play_item(1, cx);
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            view.playback_result(
+                job.watch_result(Err(anyhow::anyhow!("Connection refused"))),
+                cx,
+            );
+            view.toggle_player_page(cx);
+            top
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert_eq!(next_row(view), top);
+            view.notice = Some("Loading more queued songs".into());
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(next_row(view) > top, "Keep other notices visible"));
+    })
+}
+
 /// At 360 × 480 the prompt has just 72 px of height. It must still have a
 /// reachable Sign in button, even after opening Up next and returning to the song.
 #[test]

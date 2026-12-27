@@ -1354,10 +1354,17 @@ impl Music {
             }
             _ => None,
         };
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|message| {
+                !matches!(self.network, Network::Offline(_)) || !only_offline(message)
+            })
+            .cloned();
         let floating_back = stacked
             && self.library_error.is_none()
             && self.visible_page_error().is_none()
-            && self.notice.is_none()
+            && notice.is_none()
             && banner.is_none();
         // Library pages open on their chips, without a back button or heading.
         let library = !collection && matches!(self.route, Route::Saved | Route::Library(_));
@@ -1580,14 +1587,14 @@ impl Music {
                 ),
             ));
         }
-        if let Some(notice) = &self.notice {
+        if let Some(notice) = notice {
             content = content.child(
                 div()
                     .px(px(inset))
                     .pb(px(16.))
                     .text_size(px(14.))
                     .text_color(self.theme.muted)
-                    .child(notice.clone()),
+                    .child(notice),
             );
         }
         if let Some((version, text, action)) = banner {
