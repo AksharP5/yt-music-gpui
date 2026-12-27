@@ -47,7 +47,7 @@ Account playback uses an extractor (`src/ytdlp_account.py`) reviewed against one
 
 Playback sockets and the extractor live in a private directory under `$XDG_RUNTIME_DIR` (`/tmp` on macOS, where `$TMPDIR` can be too long for a socket path; `%LOCALAPPDATA%\yt-music-gpui\runtime` on Windows), removed on normal shutdown, SIGTERM and SIGINT. The queue, preferences and guest library live in `${XDG_DATA_HOME:-~/.local/share}/yt-music-gpui/library.json` (`~/Library/Application Support/yt-music-gpui/library.json` on macOS, `%LOCALAPPDATA%\yt-music-gpui\library.json` on Windows).
 
-If the app can't read an existing `library.json`, it leaves the file untouched. Guest likes and collection edits work until you quit, with a reminder that the changes are temporary.
+If the app can't read an existing `library.json`, it leaves the file untouched and shows a warning until you dismiss it. Hover over the warning for details. Guest likes, queue edits and preference changes last until you quit.
 
 If a song still won't open after a retry, the app stops mpv and keeps that song selected, even if mpv already started the next one.
 

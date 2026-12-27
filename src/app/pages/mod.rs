@@ -53,8 +53,16 @@ pub(super) fn error_summary(error: &str) -> String {
 }
 
 pub(super) fn error_message(error: &str, theme: Theme) -> Stateful<Div> {
-    let detail = SharedString::from(error.to_owned());
-    let summary = SharedString::from(error_summary(error));
+    error_with_details(error_summary(error), error, theme)
+}
+
+fn error_with_details(
+    summary: impl Into<SharedString>,
+    detail: &str,
+    theme: Theme,
+) -> Stateful<Div> {
+    let summary = summary.into();
+    let detail = SharedString::from(detail.to_owned());
     div()
         .id("error-message")
         .role(Role::Alert)
@@ -1330,6 +1338,7 @@ impl Music {
             _ => None,
         };
         let floating_back = stacked
+            && self.library_error.is_none()
             && self.error.is_none()
             && self.sync.page_error.is_none()
             && self.notice.is_none()
@@ -1403,10 +1412,47 @@ impl Music {
         if (!guest_empty || filtered) && !title_scrolls {
             content = self.library_filters(content, inset, false, cx);
         }
+        let error_banner = |message: Stateful<Div>, close: Stateful<Div>| {
+            div()
+                .mx(px(inset))
+                .mb(px(16.))
+                .min_w_0()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .text_color(rgb(0xf1a6ae))
+                .text_size(px(14.))
+                .child(message.flex_1())
+                .child(close.flex_shrink_0())
+        };
+        let signing_in = matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }));
+        if !signing_in && let Some(detail) = &self.library_error {
+            content = content.child(
+                error_banner(
+                    error_with_details(
+                        "Could not load your library. Local changes are temporary.",
+                        detail,
+                        self.theme,
+                    ),
+                    button(
+                        "dismiss-library-error",
+                        "close",
+                        "Dismiss library warning",
+                        self.theme,
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.library_error = None;
+                        cx.notify();
+                    })),
+                )
+                .id("library-warning"),
+            );
+        }
         // A failure to reach YouTube elsewhere is the page's own offline state.
         let error_hidden = self.error.as_deref().is_some_and(only_offline)
             && self.sync.page_error.as_deref().is_some_and(is_offline);
-        if !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
+        if !signing_in
             && let Some(error) = self
                 .error
                 .as_ref()
@@ -1484,34 +1530,22 @@ impl Music {
                     )
                     .into_any_element();
             }
-            content = content.child(
-                div()
-                    .mx(px(inset))
-                    .mb(px(16.))
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.))
-                    .text_color(rgb(0xf1a6ae))
-                    .text_size(px(14.))
-                    .child(message.flex_1())
-                    .child(
-                        button("dismiss-error", "close", "Close or remove", self.theme)
-                            .flex_shrink_0()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                // Close the message shown, and the one it stood in for.
-                                if error_hidden
-                                    || view.error.is_none()
-                                    || view.error == view.sync.page_error
-                                {
-                                    view.sync.page_error = None;
-                                }
-                                view.error = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
+            content = content.child(error_banner(
+                message,
+                button("dismiss-error", "close", "Close or remove", self.theme).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        // Close the message shown, and the one it stood in for.
+                        if error_hidden
+                            || view.error.is_none()
+                            || view.error == view.sync.page_error
+                        {
+                            view.sync.page_error = None;
+                        }
+                        view.error = None;
+                        cx.notify();
+                    }),
+                ),
+            ));
         }
         if let Some(notice) = &self.notice {
             content = content.child(

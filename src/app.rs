@@ -247,6 +247,7 @@ pub struct Music {
     artwork: Artwork,
     library: Library,
     store: Option<LibraryWriter>,
+    library_error: Option<String>,
     player: Option<Player>,
     player_startup_error: Option<String>,
     media_controls: Option<media_controls::MediaControls>,

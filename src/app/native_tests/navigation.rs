@@ -1694,6 +1694,59 @@ fn a_page_arriving_leaves_a_search_being_typed_alone() -> Result<()> {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn unreadable_library_warning_survives_an_offline_page_until_dismissed() -> Result<()> {
+    use std::{fs, io::Write};
+
+    super::run_window_test("Unreadable library", None, |cx| {
+        let directory = crate::dirs::data().unwrap();
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("library.json");
+        let broken = b"{\"liked\":[";
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all(broken)
+            .unwrap();
+        let window = navigation_window(cx, |view, cx| {
+            view.navigate(Route::Explore, cx);
+            let request = take_page_request(view);
+            deliver_page(view, request, Err("Connection refused".into()), cx);
+        });
+        cx.spawn(async move |cx| {
+            let mut ui = super::NativeWindow { window, cx };
+            ui.update(|_, win, _| win.resize(size(px(900.), px(800.))));
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(
+                    view.library_error
+                        .as_ref()
+                        .unwrap()
+                        .contains("library.json")
+                );
+            });
+            let close = point(px(818.), px(84.));
+            ui.hover(close).await;
+            ui.click(close, gpui::MouseButton::Left);
+            ui.update(|view, _, _| {
+                assert!(view.library_error.is_none());
+                assert!(view.sync.page_error.is_some());
+            });
+            ui.frame().await;
+            let retry = point(px(480.), px(446.));
+            ui.hover(retry).await;
+            ui.click(retry, gpui::MouseButton::Left);
+            ui.update(|view, _, cx| {
+                reply(view, page("Recovered", "tail"), cx);
+                assert!(view.library_error.is_none());
+                assert!(view.sync.page_error.is_none());
+            });
+            assert_eq!(fs::read(path).unwrap(), broken);
+        })
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window"]
 fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
