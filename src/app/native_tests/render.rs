@@ -6343,6 +6343,10 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
                 assert_eq!(after_pos.3, before_pos.3, "Position ticks redrew sidebar");
                 assert!(after_pos.4 > before_pos.4, "Position ticks must redraw player bar");
 
+                ui.update(|music, _, cx| music.desktop_event(Event::Play, cx));
+                ui.frame().await;
+                assert_eq!(ui.update(counts), after_pos, "Play redrew an already playing song");
+
                 ui.update(|music, _, cx| {
                     let speed = crate::player::PlaybackSpeed::try_from(1.5).unwrap();
                     music.desktop_event(Event::Rate(speed), cx);
