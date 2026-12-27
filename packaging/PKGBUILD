@@ -46,7 +46,7 @@ package() {
   install -Dm644 "packaging/$_pkgname.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_pkgname.svg"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE* NOTICE assets/fonts/OFL.txt
   local doc
-  for doc in README.md CONTRIBUTING.md SECURITY.md NOTICE docs/screenshot.webp packaging/PKGBUILD; do
+  for doc in README.md CONTRIBUTING.md SECURITY.md LICENSE NOTICE docs/*.md docs/screenshot.webp packaging/PKGBUILD; do
     install -Dm644 "$doc" "$pkgdir/usr/share/doc/$pkgname/$doc"
   done
 }
