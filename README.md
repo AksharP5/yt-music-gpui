@@ -189,7 +189,7 @@ Press `?` in the app for this list. `ESC` closes dialogs, fullscreen or search. 
 
 In full screen, the controls hide after two seconds of playback without input. Move the pointer or press Tab to bring them back. They stay visible when you pause.
 
-When the mini player has focus, the playback shortcuts above work there too, along with volume and mute. Press Esc to return to the main window.
+When the mini player has focus, the playback shortcuts above work there too, along with volume and mute. Click the cover or press Esc to return to the main window. If the cover is missing, the expand button takes its place.
 
 ## Performance
 

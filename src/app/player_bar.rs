@@ -1058,7 +1058,7 @@ impl Music {
     }
 
     /// The current song's art, filling a square.
-    pub(super) fn square_art(&mut self, edge: f32) -> AnyElement {
+    pub(super) fn square_art(&mut self, edge: f32) -> Option<Img> {
         let song = self.player_bar_song();
         let wide = song.is_none()
             && (self
@@ -1070,21 +1070,14 @@ impl Music {
                     .current_watch()
                     .and_then(|watch| watch.current.as_ref())
                     .is_some_and(|issued| issued.details.wide_thumbnail));
-        match self
-            .player_bar_thumbnail(song)
-            .and_then(|url| self.artwork.get(&url, size(px(edge), px(edge))))
-        {
-            // A video's frame keeps its shape inside the square, as the web's video does.
-            Some(image) => img(image)
-                .size_full()
-                .object_fit(if wide {
-                    ObjectFit::Contain
-                } else {
-                    ObjectFit::Cover
-                })
-                .into_any_element(),
-            None => div().into_any_element(),
-        }
+        let url = self.player_bar_thumbnail(song)?;
+        let image = self.artwork.get(&url, size(px(edge), px(edge)))?;
+        // A video's frame keeps its shape inside the square, as the web's video does.
+        Some(img(image).size_full().object_fit(if wide {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        }))
     }
 
     /// The second line where there is no room for a full byline.
@@ -1122,7 +1115,6 @@ impl Music {
                 .map_or(0., |(_, seconds)| seconds),
         );
         let track = self.library.queue.current().cloned();
-        let art = self.square_art(48.);
         let byline = self.status_or_artists();
         let title = track.map(|track| track.title).unwrap_or_default();
         let line = |fill: Hsla, width: f32| {
@@ -1178,7 +1170,9 @@ impl Music {
                             .size(px(48.))
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .when(!sheet, |slot| slot.bg(gpui::black()).child(art)),
+                            .when(!sheet, |slot| {
+                                slot.bg(gpui::black()).children(self.square_art(48.))
+                            }),
                     )
                     .child(
                         div()

@@ -226,6 +226,8 @@ impl Music {
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let progress = transport.fraction(self.playback_position());
+        let art = self.square_art(HEIGHT);
+        let has_art = art.is_some();
         let title = self
             .library
             .queue
@@ -278,19 +280,42 @@ impl Music {
             .capture_key_down(cx.listener(Self::mini_player_key))
             .child(
                 div()
-                    .id("mini-player-expand")
-                    .role(Role::Button)
-                    .aria_label("Exit mini player")
+                    .relative()
                     .size(px(HEIGHT))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .bg(gpui::black())
-                    .cursor_pointer()
-                    .tab_index(0)
-                    // The art covers a ring drawn around it.
-                    .focus_visible(|style| style.p(px(2.)).bg(theme.text))
-                    .child(self.square_art(HEIGHT))
-                    .on_click(cx.listener(|_, _, _, cx| toggle(cx.entity(), cx))),
+                    .children(art)
+                    .child(
+                        div()
+                            .id("mini-player-expand")
+                            .role(Role::Button)
+                            .aria_label("Exit mini player")
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .tab_index(0)
+                            .map(|button| {
+                                if has_art {
+                                    button
+                                        .bg(gpui::black().opacity(0.6))
+                                        .opacity(0.)
+                                        .hover(|style| style.opacity(1.))
+                                } else {
+                                    button
+                                        .bg(theme.raised)
+                                        .hover(|style| style.bg(gpui::white().opacity(0.24)))
+                                }
+                            })
+                            .focus_visible(|button| {
+                                button.opacity(1.).border_2().border_color(theme.text)
+                            })
+                            .child(icon("exit-mini-player", 26., theme.text))
+                            .on_click(cx.listener(|_, _, _, cx| toggle(cx.entity(), cx))),
+                    ),
             )
             .child(text)
             // The window has no room for tooltips.
