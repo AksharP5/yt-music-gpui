@@ -1754,6 +1754,28 @@ mod focus_return {
                     );
                 });
             }
+
+            ui.update(|view, window, cx| {
+                super::super::isolate_playback(view);
+                view.library.queue.replace(page(1, false).tracks(), 0);
+                window.focus(&view.focus, cx);
+                cx.notify();
+            });
+            ui.frame().await;
+            for opened in [true, false] {
+                ui.update(|view, window, cx| {
+                    view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
+                });
+                ui.frame().await;
+                for key in ["tab", "tab", "q"] {
+                    ui.key(key).await;
+                }
+                ui.frame().await;
+                ui.update(|view, _, _| {
+                    assert_eq!(view.player_open, opened);
+                    assert!(view.overlay.is_none(), "q closes the prompt");
+                });
+            }
         })
     }
 

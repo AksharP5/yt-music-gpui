@@ -522,8 +522,18 @@ impl Music {
                 }
             }
             ("_", _) | ("-", true) => self.dislike_playing(window, cx),
-            ("f", false) => self.toggle_video_fullscreen(window, cx),
-            ("q", false) => self.toggle_player_page(cx),
+            ("f", false) => {
+                if self.player_open {
+                    self.close_overlay(window, cx);
+                }
+                self.toggle_video_fullscreen(window, cx);
+            }
+            ("q", false) => {
+                if self.player_open || self.library.queue.current().is_some() {
+                    self.close_overlay(window, cx);
+                }
+                self.toggle_player_page(cx);
+            }
             ("escape", false) => {
                 if matches!(
                     self.overlay_kind(),
