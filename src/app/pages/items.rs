@@ -2527,22 +2527,19 @@ impl Music {
         let controls_width = 36. + 2.5 + 36. + menu_gap + MENU_WIDTH;
         let reserve = table_controls
             || (matches!(style, RowStyle::Album | RowStyle::Playlist) && page.tier >= Tier::Large);
-        match controls_mode {
-            TrackControls::None => {
-                if reserve || duration.is_some() {
-                    row = row.child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .when(table_controls, |controls| controls.ml(px(-8.)))
-                            .when(reserve, |controls| {
-                                controls.child(div().w(px(controls_width)).h(px(36.)))
-                            })
-                            .children(duration),
-                    );
-                }
-            }
+        let control_slot = |width| {
+            div()
+                .id(("track-controls", row_id))
+                .h(px(36.))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .w(px(if show_controls || reserve { width } else { 0. }))
+                .when(reserve && !show_controls, |slot| slot.opacity(0.))
+                .group_hover(group, |style| style.opacity(1.))
+        };
+        let controls = match controls_mode {
+            TrackControls::None => None,
             TrackControls::MenuOnly => {
                 let menu_track = track;
                 let menu = self
@@ -2551,28 +2548,11 @@ impl Music {
                     })
                     .size(px(36.));
                 let width = if reserve { controls_width } else { MENU_WIDTH };
-                let controls = div()
-                    .id(("track-controls", row_id))
-                    .h(px(36.))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .w(px(if show_controls || reserve { width } else { 0. }))
-                    .when(reserve && !show_controls, |controls| controls.opacity(0.))
-                    .group_hover(group, |style| style.opacity(1.))
-                    .child(menu.when(!self.quiet_menu_button, |menu| {
+                Some(control_slot(width).justify_end().child(
+                    menu.when(!self.quiet_menu_button, |menu| {
                         menu.inset_keyboard_control(self.theme)
-                    }));
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .when(table_controls, |controls| controls.ml(px(-8.)))
-                        .child(controls)
-                        .children(duration),
-                );
+                    }),
+                ))
             }
             TrackControls::Full => {
                 let like_focus = window
@@ -2610,39 +2590,32 @@ impl Music {
                         .child(like)
                         .child(dislike.ml(px(2.5)))
                         .child(menu.ml(px(16.)));
-                    row = row.child(controls.absolute().right_0().top_0().h_full());
-                } else {
-                    let controls = div()
-                        .id(("track-controls", row_id))
-                        .h(px(36.))
-                        .overflow_hidden()
-                        .w(px(if show_controls || reserve {
-                            controls_width
-                        } else {
-                            0.
-                        }))
-                        .when(reserve && !show_controls, |controls| controls.opacity(0.))
-                        .group_hover("music-row", |style| style.opacity(1.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                // The slot clips at the buttons' edges, so their rings sit inside them.
-                                .child(like.inset_keyboard_control(self.theme))
-                                .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
-                                .child(menu.ml(px(menu_gap)).inset_keyboard_control(self.theme)),
-                        );
-                    row = row.child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .when(table_controls, |controls| controls.ml(px(-8.)))
-                            .child(controls)
-                            .children(duration),
-                    );
+                    return row
+                        .child(controls.absolute().right_0().top_0().h_full())
+                        .into_any_element();
                 }
+                // The slot clips at the buttons' edges, so their rings sit inside them.
+                Some(
+                    control_slot(controls_width)
+                        .child(like.inset_keyboard_control(self.theme))
+                        .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
+                        .child(menu.ml(px(menu_gap)).inset_keyboard_control(self.theme)),
+                )
             }
+        };
+        if reserve || controls.is_some() || duration.is_some() {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .when(table_controls, |slot| slot.ml(px(-8.)))
+                    .when(reserve && controls.is_none(), |slot| {
+                        slot.pl(px(controls_width))
+                    })
+                    .children(controls)
+                    .children(duration),
+            );
         }
         row.into_any_element()
     }
