@@ -1513,15 +1513,19 @@ impl Music {
         let shown = text.clone();
         let ring = canvas(
             |_, _, _| {},
-            move |_, _, window, _| {
-                let Some((range, _)) = rings.iter().find(|(_, focus)| focus.is_focused(window))
-                else {
+            move |_, _, window, cx| {
+                let focused = rings.iter().position(|(_, focus)| focus.is_focused(window));
+                let revealed = window.use_keyed_state("description-link-focus", cx, |_, _| None);
+                let moved = revealed.update(cx, |revealed, _| {
+                    std::mem::replace(revealed, focused) != focused
+                });
+                let Some((range, _)) = focused.map(|index| &rings[index]) else {
                     return;
                 };
                 let fragments = link_fragments(&layout, &shown, range.clone());
-                // Keep the focused link in view when the text scrolls.
+                // Bring a link into view when it takes focus, then let the text scroll freely.
                 let view = scroll.bounds();
-                if let (Some(first), Some(last)) = (fragments.first(), fragments.last()) {
+                if moved && let (Some(first), Some(last)) = (fragments.first(), fragments.last()) {
                     let offset = scroll.offset();
                     let shift = if first.top() < view.top() {
                         view.top() - first.top()
