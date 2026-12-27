@@ -5,22 +5,25 @@ use super::*;
 use std::cell::RefCell;
 
 pub(crate) fn keep_menu_focus(
+    window: &Window,
     scroll: &ScrollHandle,
     height: Pixels,
     focused: impl FnOnce() -> Option<usize>,
 ) {
-    keep_scroll_focus(scroll, Axis::Vertical, height, px(0.), focused);
+    keep_scroll_focus(window, scroll, Axis::Vertical, height, px(0.), focused);
 }
 
 /// GPUI's scroll_to_item uses the previous viewport on resize. Keep a visible
 /// choice on screen without pulling a manually scrolled list back to it.
 pub(in crate::app) fn keep_scroll_focus(
+    window: &Window,
     scroll: &ScrollHandle,
     axis: Axis,
     length: Pixels,
     inset: Pixels,
     focused: impl FnOnce() -> Option<usize>,
 ) {
+    let length = window.pixel_snap(length);
     let previous = scroll.bounds();
     let old_length = previous.size.along(axis);
     if length < old_length
@@ -28,7 +31,7 @@ pub(in crate::app) fn keep_scroll_focus(
     {
         let offset = scroll.offset();
         let end = (item.bottom_right() + offset - previous.origin).along(axis) + inset;
-        if end > length && end <= old_length {
+        if end > length && window.pixel_snap(end - old_length) <= px(0.) {
             scroll.set_offset(offset.apply_along(axis, |start| start + length - end));
         }
     }

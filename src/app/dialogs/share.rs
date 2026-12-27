@@ -456,9 +456,14 @@ impl Music {
         share
             .targets_motion
             .advance(self.list_id, viewport, scroll, window);
-        scrolling::keep_scroll_focus(scroll, Axis::Horizontal, px(viewport), px(0.), || {
-            self.overlay.as_ref()?.focused_scroll_item
-        });
+        scrolling::keep_scroll_focus(
+            window,
+            scroll,
+            Axis::Horizontal,
+            px(viewport),
+            px(0.),
+            || self.overlay.as_ref()?.focused_scroll_item,
+        );
         let end = TARGETS_WIDTH - viewport;
         let shown = -f32::from(scroll.offset().x);
         let targets = SHARE_TARGETS.map(|(label, glyph, page, field)| {

@@ -3370,7 +3370,7 @@ fn player_tabs_restore_their_text_and_scrollbar_on_the_first_frame() -> Result<(
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
-fn arrowing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
+fn resizing_keeps_the_focused_player_tab_visible_at_fractional_scale() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
             let song = music.page.tracks().remove(0);

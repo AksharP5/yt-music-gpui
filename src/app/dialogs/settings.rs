@@ -1230,7 +1230,7 @@ impl Music {
                 .w(field.size.width)
                 .max_h(height)
                 .overflow_y_scroll()
-                .track_scroll(self.menu_scroll_handle(height))
+                .track_scroll(self.menu_scroll_handle(window, height))
                 .bg(rgb(0x4e4e4e))
                 // The web's CSS blurs, halved to GPUI's Gaussian sigma.
                 .shadow(vec![
