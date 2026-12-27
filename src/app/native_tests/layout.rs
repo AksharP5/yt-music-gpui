@@ -420,6 +420,8 @@ pub(in crate::app) fn observe_queue_error(row: gpui::Div, text: &gpui::StyledTex
     })
 }
 
+const QUEUE_ERROR: &str = "The continuation request for the remaining playlist tracks failed before the next page arrived";
+
 pub(super) async fn retry_compact_queue(
     window: WindowHandle<Music>,
     cx: &mut AsyncApp,
@@ -427,6 +429,7 @@ pub(super) async fn retry_compact_queue(
 ) {
     let mut ui = NativeWindow { window, cx };
     compact_retry_position(&mut ui, 960., 680.).await;
+    compact_retry_position(&mut ui, 960., 281.).await;
     // Tab from the sole queue row's menu to Retry.
     let before = ui.update(|view, win, cx| {
         view.queue_focus.focus(1, win, cx);
@@ -445,7 +448,16 @@ pub(super) async fn retry_compact_queue(
             "the failed retry changed the loaded queue"
         );
     });
-    let retry = compact_retry_position(&mut ui, 850., 560.).await;
+    compact_retry_position(&mut ui, 850., 560.).await;
+    let retry = compact_retry_position(&mut ui, 493., 281.).await;
+    ui.hover(retry).await;
+    ui.cx
+        .background_executor()
+        .timer(std::time::Duration::from_millis(800))
+        .await;
+    ui.frame().await;
+    let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+    assert_eq!(shown.as_deref(), Some(QUEUE_ERROR));
     ui.click(retry, MouseButton::Left);
 }
 
@@ -455,9 +467,14 @@ async fn compact_retry_position(
     height: f32,
 ) -> Point<Pixels> {
     let requested = size(px(width), px(height));
-    ui.update(|_, win, _| win.resize(requested));
+    ui.update(|view, win, cx| {
+        win.resize(requested);
+        view.player_page.sheet_open = true;
+        cx.set_global(ShownHint::default());
+        cx.notify();
+    });
     ui.frame().await;
-    // Below 936 px the queue sits under the player, so scroll the page down to it.
+    // In a stacked layout scroll the page down to the queue.
     ui.update(|view, _, cx| {
         let page = &view.player_page.page_scroll;
         page.set_offset(point(px(0.), -page.max_offset().y));
@@ -467,10 +484,24 @@ async fn compact_retry_position(
     ui.update(|view, win, cx| {
         super::assert_viewport(win, requested);
         let QueueError { message, retry } = cx.remove_global::<QueueError>();
-        assert_eq!(
-            message.text(),
-            "The continuation request for the remaining playlist tracks failed before the next page arrived"
+        let list = view.player_page.queue_bounds.get();
+        let row = view.player_page.queue_row_height;
+        assert!(
+            row > px(0.) && win.pixel_snap(list.size.height) >= win.pixel_snap(row),
+            "Retry hid the only queued song: {list:?}, row {row:?}"
         );
+        let viewport = gpui::Bounds::new(point(px(0.), px(0.)), win.viewport_size());
+        let pixels = |rect: Bounds<Pixels>| rect.to_device_pixels(win.scale_factor());
+        assert_eq!(pixels(retry.intersect(&viewport)), pixels(retry));
+        assert!(win.pixel_snap(retry.top()) >= win.pixel_snap(list.bottom()));
+        if height == 281. {
+            let label = message.bounds();
+            assert_eq!(pixels(label.intersect(&retry)), pixels(label));
+
+            capture(win, &format!("queue-retry-short-{width}"));
+            return retry.center();
+        }
+        assert_eq!(message.text(), QUEUE_ERROR);
         let line = message.line_layout_for_index(0).unwrap();
         let bounds = message.bounds();
         assert!(line.font_size() >= px(14.));
@@ -478,20 +509,6 @@ async fn compact_retry_position(
             line.wrap_boundaries.is_empty(),
             line.unwrapped_layout.width <= bounds.size.width,
             "wrap the summary when it exceeds the available width"
-        );
-        let list = view.player_page.queue_bounds.get();
-        let row_height = view
-            .player_page
-            .queue_scroll
-            .0
-            .borrow()
-            .last_item_size
-            .unwrap()
-            .contents
-            .height;
-        assert!(
-            list.size.height >= row_height,
-            "Retry hid the only queued song: {list:?}, row {row_height:?}"
         );
         assert!(bounds.left() >= list.left() && bounds.top() >= list.bottom());
         let end = message.position_for_index(message.len()).unwrap();
@@ -506,8 +523,7 @@ async fn compact_retry_position(
                 && retry.center().y >= bounds.top()
                 && retry.center().y <= bounds.bottom()
         );
-        let viewport = gpui::Bounds::new(point(px(0.), px(0.)), win.viewport_size());
-        assert!(bounds.is_contained_within(&viewport) && retry.is_contained_within(&viewport));
+        assert!(bounds.is_contained_within(&viewport));
         capture(win, &format!("queue-continuation-retry-{width}"));
         retry.center()
     })

@@ -227,12 +227,12 @@ impl Music {
                     .child(error)
             }));
         }
-        let compact = window.viewport_size().height < px(400.);
-        let header = if compact {
+        let header = if window.viewport_size().height < px(400.) {
             QueueHeader::Compact
         } else {
-            QueueHeader::Full
+            self.queue_header_above(height - LOWERED_SHEET - 20. - TABS_HEIGHT)
         };
+        let compact = header == QueueHeader::Compact;
         let sheet_open = self.player_page.sheet_open;
         let tabs = self.player_tabs(width, Some(sheet_open), window, cx);
         let body = (open > 0.).then(|| {
