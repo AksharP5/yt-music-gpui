@@ -1096,6 +1096,7 @@ impl Music {
                                             }
                                             view.now_playing = None;
                                             view.media_pair = None;
+                                            view.age_restricted = None;
                                             for (id, edit) in std::mem::take(&mut view.sync.rating_edits) {
                                                 if let RatingEdit::Pending(rating) = edit { view.set_rating(&id, rating); }
                                             }
