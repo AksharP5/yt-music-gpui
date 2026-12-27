@@ -1,6 +1,6 @@
 # Performance
 
-The [v0.2.95 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.95) is **26.0 MB**. The timings below identify the build tested in each run.
+The [v0.2.96 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.96) is **26.0 MB**. The timings below identify the build tested in each run.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
@@ -28,6 +28,8 @@ The resume and Next tests each ran seven times via MPRIS with muted output. The 
 We alternated the published Linux builds for six runs each with 10,000 songs liked and queued. Each run started on Liked Music, paused and offline in guest mode. We timed 20 presses of `Right` and 12 of `r` from the Wayland key event to the next frame submitted to Sway (1200 × 750). We checked each position and repeat mode through MPRIS.
 
 After a volume change, the [library writer](https://github.com/AksharP5/yt-music-gpui/pull/1321) made **128 write calls** per save, down from 1,022. Both versions wrote 8.36 MB. These are medians over 24 saves per build on Btrfs.
+
+At 1060 × 720, [volume and repeat sit behind a menu](https://github.com/AksharP5/yt-music-gpui/pull/1331). With the menu closed, 40 volume changes and 13 repeat changes over MPRIS drew 43 frames in v0.2.95 and **zero** in v0.2.96. Median CPU time on the main thread fell from 44.1 ms to **1.5 ms** per run. We alternated six runs per build using the same paused queue and verified the settings when we opened the menu.
 
 ## Liked Music
 
