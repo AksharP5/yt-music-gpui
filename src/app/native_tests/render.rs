@@ -6252,6 +6252,16 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
                 assert_eq!(after_pos.3, before_pos.3, "Position ticks redrew sidebar");
                 assert!(after_pos.4 > before_pos.4, "Position ticks must redraw player bar");
 
+                ui.update(|music, _, cx| {
+                    let speed = crate::player::PlaybackSpeed::try_from(1.5).unwrap();
+                    music.desktop_event(crate::media_controls::Event::Rate(speed), cx);
+                });
+                ui.frame().await;
+                assert_eq!(
+                    ui.update(counts), after_pos,
+                    "changing speed outside Settings redrew Liked Music"
+                );
+
                 // 2. Volume drag across 10 steps redraws only PlayerBar (zero body/chrome renders).
                 let vol_bounds = ui.update(|music, _, _| music.volume_bounds.get());
                 assert!(vol_bounds.size.width > px(0.), "volume slider must be laid out");
