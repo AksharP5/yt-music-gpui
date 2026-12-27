@@ -31,10 +31,16 @@ pub(super) enum QueueMenuEntry {
 }
 
 impl QueueMenuEntry {
-    pub(super) fn belongs_to(&self, queue: &Queue) -> bool {
+    pub(super) fn is_current(&self, view: &Music, track: &Track) -> bool {
         match self {
-            Self::Queued { arrangement, .. } => *arrangement == queue.arrangement,
-            Self::Autoplay => true,
+            Self::Queued {
+                index, arrangement, ..
+            } => {
+                let queue = &view.library.queue;
+                *arrangement == queue.arrangement
+                    && queue.track(*index).is_some_and(|item| item.id == track.id)
+            }
+            Self::Autoplay => view.autoplay_tracks.iter().any(|item| item.id == track.id),
         }
     }
 }

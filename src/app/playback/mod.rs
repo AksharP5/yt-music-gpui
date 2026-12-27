@@ -839,16 +839,9 @@ impl Music {
             queue_entry: Some(entry),
             ..
         }) = self.overlay_kind()
+            && !entry.is_current(self, track)
         {
-            let listed = match entry {
-                QueueMenuEntry::Autoplay => {
-                    self.autoplay_tracks.iter().any(|next| next.id == track.id)
-                }
-                QueueMenuEntry::Queued { .. } => entry.belongs_to(&self.library.queue),
-            };
-            if !listed {
-                self.drop_overlay(cx);
-            }
+            self.drop_overlay(cx);
         }
         self.prepare_upcoming();
         self.watch_for_stall(cx);
@@ -1784,7 +1777,6 @@ fn switch_media_alternative(
         })
         .cloned()?;
     let clamped = clamped_switch_position(position, alternative.duration);
-    queue.arrangement += 1;
     let current = queue
         .index
         .and_then(|index| queue.tracks_mut().get_mut(index))?;

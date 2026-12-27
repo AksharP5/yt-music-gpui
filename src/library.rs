@@ -363,8 +363,8 @@ pub struct Queue {
     /// The mix's filters. Choosing one replaces the songs after the current one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) chips: Vec<crate::watch::QueueChip>,
-    /// Changes when rows already in the queue move, leave or are replaced, not
-    /// when their details change or songs join the end.
+    /// Changes when existing rows move, leave or are replaced. Switching between
+    /// a song and its video keeps the same row.
     #[serde(skip)]
     pub(crate) arrangement: u64,
 }
@@ -446,7 +446,6 @@ impl Queue {
             return false;
         }
         self.track_mut(index).switch_version(video);
-        self.arrangement += 1;
         true
     }
     pub(crate) fn clear_account_state(&mut self) {

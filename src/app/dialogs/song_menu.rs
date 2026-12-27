@@ -272,7 +272,7 @@ impl SongMenu {
             }
             RemoveFromQueue => {
                 if let Some(queued) = &self.queued
-                    && queued.belongs_to(&view.library.queue)
+                    && queued.is_current(view, track)
                 {
                     match queued {
                         QueueMenuEntry::Queued { index, .. } => view.remove_queue_track(*index, cx),
@@ -343,7 +343,7 @@ impl Music {
             merge_current_track_account_state(&mut track, current);
         }
         let queued = queue_entry
-            .filter(|entry| entry.belongs_to(&self.library.queue))
+            .filter(|entry| entry.is_current(self, &track))
             .cloned();
         let current_page = self.route.collection_browse_id(signed_in);
         let playlist = match (current_page, index) {
