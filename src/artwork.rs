@@ -804,6 +804,22 @@ struct DiskIndex {
 }
 
 impl DiskIndex {
+    fn remove(&mut self, directory: &Path, key: &str) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.bytes -= entry.bytes;
+        } else if self.scanned {
+            return;
+        }
+        self.unlink(directory, key);
+    }
+
+    fn unlink(&mut self, directory: &Path, key: &str) {
+        if !self.scanned {
+            self.removed.insert(key.to_owned());
+        }
+        let _ = fs::remove_file(directory.join(key));
+    }
+
     fn take_evicted(&mut self, high_water: u64, low_water: u64) -> Vec<String> {
         if self.bytes <= high_water {
             return Vec::new();
@@ -839,7 +855,6 @@ enum DiskReadPlan {
         refresh_mtime: Option<SystemTime>,
     },
     Direct,
-    Expired,
     Miss,
 }
 
@@ -847,57 +862,37 @@ struct DiskCache {
     directory: Option<PathBuf>,
     index: Arc<Mutex<DiskIndex>>,
     #[cfg(test)]
-    scan_done: Arc<Condvar>,
+    scan: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl DiskCache {
     fn new(directory: Option<PathBuf>) -> Self {
         let directory = directory.filter(|directory| fs::create_dir_all(directory).is_ok());
-        let scanned = directory.is_none();
         let index = Arc::new(Mutex::new(DiskIndex {
             entries: HashMap::new(),
             removed: HashSet::new(),
             bytes: 0,
-            scanned,
+            scanned: false,
         }));
-        #[cfg(test)]
-        let scan_done = Arc::new(Condvar::new());
-        if let Some(scan_dir) = directory.clone() {
-            let scan_index = index.clone();
-            #[cfg(test)]
-            let scan_done_thread = scan_done.clone();
-            if thread::Builder::new()
+        let scan = directory.clone().and_then(|directory| {
+            let index = index.clone();
+            thread::Builder::new()
                 .name("artwork-disk-index".into())
-                .spawn(move || {
-                    Self::scan_directory(
-                        &scan_dir,
-                        &scan_index,
-                        #[cfg(test)]
-                        &scan_done_thread,
-                    );
-                })
-                .is_err()
-            {
-                let mut guard = index.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.scanned = true;
-                guard.removed.clear();
-                #[cfg(test)]
-                scan_done.notify_all();
-            }
+                .spawn(move || Self::scan_directory(&directory, &index))
+                .ok()
+        });
+        if scan.is_none() {
+            index.lock().unwrap_or_else(PoisonError::into_inner).scanned = true;
         }
         Self {
             directory,
             index,
             #[cfg(test)]
-            scan_done,
+            scan: Mutex::new(scan),
         }
     }
 
-    fn scan_directory(
-        directory: &Path,
-        index: &Mutex<DiskIndex>,
-        #[cfg(test)] scan_done: &Condvar,
-    ) {
+    fn scan_directory(directory: &Path, index: &Mutex<DiskIndex>) {
         let mut discovered = Vec::new();
         let mut expired = Vec::new();
         if let Ok(entries) = fs::read_dir(directory) {
@@ -928,7 +923,7 @@ impl DiskCache {
                 ));
             }
         }
-        let (to_remove, evicted) = {
+        let evicted = {
             let mut guard = index.lock().unwrap_or_else(PoisonError::into_inner);
             for (name, entry) in discovered {
                 if guard.removed.contains(&name) || guard.entries.contains_key(&name) {
@@ -937,30 +932,28 @@ impl DiskCache {
                 guard.bytes += entry.bytes;
                 guard.entries.insert(name, entry);
             }
-            let to_remove: Vec<_> = expired
-                .into_iter()
-                .filter(|name| !guard.entries.contains_key(name))
-                .collect();
             guard.removed.clear();
             guard.scanned = true;
-            let evicted = guard.take_evicted(DISK_BYTES, DISK_EVICT_TARGET_BYTES);
-            (to_remove, evicted)
+            guard.take_evicted(DISK_BYTES, DISK_EVICT_TARGET_BYTES)
         };
-        for key in to_remove.into_iter().chain(evicted) {
-            let _ = fs::remove_file(directory.join(key));
+        for key in expired.into_iter().chain(evicted) {
+            Self::unlink_if_unused(directory, index, &key);
         }
-        #[cfg(test)]
-        scan_done.notify_all();
+    }
+
+    // A worker can replace a cover between the scan and cleanup. Serialize each
+    // unlink with the rename and index update in write, never the whole batch.
+    fn unlink_if_unused(directory: &Path, index: &Mutex<DiskIndex>, key: &str) {
+        let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+        if !index.entries.contains_key(key) {
+            index.unlink(directory, key);
+        }
     }
 
     #[cfg(test)]
     fn wait_for_index(&self) {
-        let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-        while !index.scanned {
-            index = self
-                .scan_done
-                .wait(index)
-                .unwrap_or_else(PoisonError::into_inner);
+        if let Some(scan) = self.scan.lock().unwrap().take() {
+            scan.join().unwrap();
         }
     }
 
@@ -974,20 +967,14 @@ impl DiskCache {
             if let Some(entry) = index.entries.get_mut(key) {
                 let elapsed = entry.used.elapsed().unwrap_or_default();
                 if entry.bytes > DOWNLOAD_BYTES || elapsed > DISK_MAX_AGE {
-                    if let Some(removed) = index.entries.remove(key) {
-                        index.bytes -= removed.bytes;
-                    }
-                    if !index.scanned {
-                        index.removed.insert(key.to_owned());
-                    }
-                    DiskReadPlan::Expired
-                } else {
-                    let now = SystemTime::now();
-                    entry.used = now;
-                    DiskReadPlan::Indexed {
-                        expected_bytes: entry.bytes,
-                        refresh_mtime: (elapsed >= DISK_MTIME_REFRESH).then_some(now),
-                    }
+                    index.remove(directory, key);
+                    return None;
+                }
+                let now = SystemTime::now();
+                entry.used = now;
+                DiskReadPlan::Indexed {
+                    expected_bytes: entry.bytes,
+                    refresh_mtime: (elapsed >= DISK_MTIME_REFRESH).then_some(now),
                 }
             } else if index.scanned || index.removed.contains(key) {
                 DiskReadPlan::Miss
@@ -998,10 +985,6 @@ impl DiskCache {
         let path = directory.join(key);
         match plan {
             DiskReadPlan::Miss => None,
-            DiskReadPlan::Expired => {
-                let _ = fs::remove_file(&path);
-                None
-            }
             DiskReadPlan::Indexed {
                 expected_bytes,
                 refresh_mtime,
@@ -1019,11 +1002,7 @@ impl DiskCache {
                 let used = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 let elapsed = used.elapsed().unwrap_or_default();
                 if file_bytes > DOWNLOAD_BYTES || elapsed > DISK_MAX_AGE {
-                    let _ = fs::remove_file(&path);
-                    let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !index.scanned {
-                        index.removed.insert(key.to_owned());
-                    }
+                    Self::unlink_if_unused(directory, &self.index, key);
                     return None;
                 }
                 let bytes = read_bounded_file(&file, file_bytes)?;
@@ -1032,17 +1011,19 @@ impl DiskCache {
                     refresh_file_mtime(&path, &file, now);
                 }
                 let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-                if !index.removed.contains(key) {
-                    if let Some(previous) = index.entries.insert(
+                if !index.scanned
+                    && !index.removed.contains(key)
+                    && !index.entries.contains_key(key)
+                {
+                    let len = bytes.len() as u64;
+                    index.entries.insert(
                         key.to_owned(),
                         DiskEntry {
-                            bytes: bytes.len() as u64,
+                            bytes: len,
                             used: now,
                         },
-                    ) {
-                        index.bytes -= previous.bytes;
-                    }
-                    index.bytes += bytes.len() as u64;
+                    );
+                    index.bytes += len;
                 }
                 Some(bytes)
             }
@@ -1056,22 +1037,24 @@ impl DiskCache {
         if !is_valid_disk_key(key) {
             return;
         }
-        let result = (|| -> std::io::Result<()> {
-            // tempfile passes the paths directly to Win32 when it persists
-            // the file, so use the extended-length paths on Windows.
-            #[cfg(windows)]
-            let directory = &directory.canonicalize()?;
-            let mut file = tempfile::NamedTempFile::new_in(directory)?;
-            file.write_all(bytes)?;
-            file.persist(directory.join(key))
-                .map_err(|error| error.error)?;
-            Ok(())
-        })();
-        if result.is_err() {
+        // tempfile passes both paths directly to Win32.
+        #[cfg(windows)]
+        let Ok(directory) = directory.canonicalize() else {
+            return;
+        };
+        #[cfg(windows)]
+        let directory = directory.as_path();
+        let Ok(mut file) = tempfile::NamedTempFile::new_in(directory) else {
+            return;
+        };
+        if file.write_all(bytes).is_err() {
             return;
         }
         let evicted = {
             let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+            if file.persist(directory.join(key)).is_err() {
+                return;
+            }
             index.removed.remove(key);
             if let Some(previous) = index.entries.insert(
                 key.to_owned(),
@@ -1086,7 +1069,7 @@ impl DiskCache {
             index.take_evicted(DISK_BYTES, DISK_EVICT_TARGET_BYTES)
         };
         for evicted_key in evicted {
-            let _ = fs::remove_file(directory.join(evicted_key));
+            Self::unlink_if_unused(directory, &self.index, &evicted_key);
         }
     }
 
@@ -1094,21 +1077,11 @@ impl DiskCache {
         if !is_valid_disk_key(key) {
             return;
         }
-        let unlink = {
-            let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-            let removed = if let Some(entry) = index.entries.remove(key) {
-                index.bytes -= entry.bytes;
-                true
-            } else {
-                false
-            };
-            if !index.scanned {
-                index.removed.insert(key.to_owned());
-            }
-            removed || !index.scanned
-        };
-        if unlink && let Some(directory) = &self.directory {
-            let _ = fs::remove_file(directory.join(key));
+        if let Some(directory) = &self.directory {
+            self.index
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(directory, key);
         }
     }
 
@@ -1121,7 +1094,7 @@ impl DiskCache {
             .take_evicted(high_water, low_water);
         if let Some(directory) = &self.directory {
             for evicted_key in evicted {
-                let _ = fs::remove_file(directory.join(evicted_key));
+                Self::unlink_if_unused(directory, &self.index, &evicted_key);
             }
         }
     }
@@ -2214,6 +2187,21 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_keeps_a_cover_replaced_after_it_was_selected_for_eviction() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        disk.wait_for_index();
+        let key = "a".repeat(40);
+        disk.write(&key, b"old");
+        let evicted = disk.index.lock().unwrap().take_evicted(0, 0);
+        assert_eq!(evicted.len(), 1);
+
+        disk.write(&key, b"new cover");
+        DiskCache::unlink_if_unused(directory.path(), &disk.index, &evicted[0]);
+        assert_eq!(disk.read(&key).unwrap(), b"new cover");
+    }
+
+    #[test]
     fn disk_cache_handles_concurrent_worker_reads_and_writes() {
         let directory = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskCache::new(Some(directory.path().to_owned())));
@@ -2299,7 +2287,7 @@ mod tests {
                 bytes: 0,
                 scanned: false,
             })),
-            scan_done: Arc::new(Condvar::new()),
+            scan: Mutex::new(None),
         };
 
         assert_eq!(disk.read(&valid).unwrap(), b"direct-hit");
@@ -2328,7 +2316,7 @@ mod tests {
 
         // Finishing the scan merges untouched entries without re-adding removed
         // keys or double-counting entries already read directly.
-        DiskCache::scan_directory(directory.path(), &disk.index, &disk.scan_done);
+        DiskCache::scan_directory(directory.path(), &disk.index);
         let index = disk.index.lock().unwrap();
         assert!(index.scanned);
         assert!(index.removed.is_empty());
