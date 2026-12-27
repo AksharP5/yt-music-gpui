@@ -33,6 +33,7 @@ const ICONS: &[(&str, &[u8])] = icons!(
     "error"
     "error-filled"
     "exit-fullscreen"
+    "exit-mini-player"
     "expand-less"
     "expand-more"
     "explicit"
