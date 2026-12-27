@@ -644,6 +644,18 @@ impl Store {
     pub(crate) fn open(path: PathBuf) -> Result<(Self, Library)> {
         let store = Self { path };
         let mut library = store.read()?;
+        // Playing Liked Music shares these tracks until JSON saves the two lists
+        // separately. A played row may have newer details even with the same ID.
+        for (queued, liked) in library
+            .queue
+            .tracks_mut()
+            .iter_mut()
+            .zip(library.liked.tracks.iter())
+        {
+            if queued == liked {
+                *queued = liked.clone();
+            }
+        }
         if !library.volume.is_finite() {
             library.volume = 60.;
         }
@@ -1474,6 +1486,27 @@ mod tests {
         println!(
             "queue_tracks=10000 snapshot_save_ms={full:.4} preference_save_ms={preferences:.4} checkpoint_save_ms={checkpoint:.4}"
         );
+    }
+
+    #[test]
+    fn restored_queue_shares_unchanged_likes_but_keeps_newer_details() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        library.liked = vec![track("a"), track("b")].into();
+        library.queue.replace_tracks(library.liked.playable(), 1);
+        library.queue.track_mut(1).details.explicit = true;
+        store.save(&library).unwrap();
+
+        let (_, mut restored) = Store::open(path).unwrap();
+        assert!(Arc::ptr_eq(
+            &restored.queue.tracks[0],
+            &restored.liked.tracks[0]
+        ));
+        assert!(restored.queue.current().unwrap().details.explicit);
+        assert!(!restored.liked.tracks[1].details.explicit);
+        restored.queue.track_mut(0).title = "Updated".into();
+        assert_eq!(restored.liked.tracks[0].title, "a");
     }
 
     #[test]

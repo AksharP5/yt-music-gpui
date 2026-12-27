@@ -35,7 +35,7 @@ The player runs on its own thread (`src/player.rs`). It blocks on mpv's IPC sock
 
 A clicked song uses a native, cookie-free player request (`src/player/native.rs`) on a persistent lookup worker (`src/player/stream.rs`) that skips the watch page and never waits on yt-dlp. YouTube gives some guest sessions only the start of most songs, so the first lookup of a session asks for its stream's last byte, and a refusal gets a new session before anything plays. yt-dlp keeps its own guest session, and `src/ytdlp_resolver.py` checks it the same way. If the lookup fails, or the chosen format needs JavaScript to decode its URL, the same play falls back to yt-dlp. The next song is prepared in the background.
 
-At launch, `HomePrefetch` starts guest Home or account restore while GPUI creates the window. The app shows saved Home and sidebar data while it fetches fresh copies. It prefetches History after Home arrives.
+At launch, `HomePrefetch` starts guest Home or account restore. A GPUI worker reads the library and queue while the window opens. The app applies the saved content settings before it uses any prefetched Home results. The app shows saved Home and sidebar data while it fetches fresh copies. It prefetches History after Home arrives.
 
 The disk cache (`src/page_cache.rs`) also stores Explore, Library, Liked Music and up to 200 recently visited browse pages, including playlists, albums, artists, charts, discographies and podcast shows. The browse pages share a 16 MiB limit. The app evicts the least recently used pages first. A sort or filter that reloads a page in place leaves the saved default view intact. See [the security policy](SECURITY.md) for what the cache stores and when it expires.
 

@@ -34,7 +34,16 @@ pub(in crate::app) fn cover_video(tooltip: Bounds<Pixels>, cx: &App) {
 }
 
 pub fn launch(startup: Startup, home: Option<HomePrefetch>, cx: &mut App) -> anyhow::Result<()> {
-    open(cx, move |window, cx| Music::new(startup, home, window, cx)).map(drop)
+    // Parse the saved queue and library while the window and renderer are being created.
+    let library = cx.background_executor().spawn(async { Store::load() });
+    open(cx, move |window, cx| {
+        let data = bootstrap::StartupData {
+            home,
+            library: futures_lite::future::block_on(library),
+        };
+        Music::new(startup, Some(data), window, cx)
+    })
+    .map(drop)
 }
 
 #[cfg(target_os = "macos")]
