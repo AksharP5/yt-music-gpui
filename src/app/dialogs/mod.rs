@@ -1291,11 +1291,20 @@ impl Music {
                     .into_any_element()
             }
             Overlay::PlaylistForm { form, .. } => {
-                let mut body = div().flex().flex_col().gap(px(12.)).child(form.clone());
+                let viewport = window.viewport_size();
+                let width = px(480.).min(viewport.width * 0.9);
+                let margin = self.dialog_margin(viewport, width, px(12.));
+                let mut body = div()
+                    .w(width)
+                    .max_h(viewport.height - margin * 2.)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(form.clone());
                 if let Some(error) = &self.error {
                     body = body.child(
                         div()
-                            .max_w(px(480.))
+                            .flex_shrink_0()
                             .p(px(12.))
                             .bg(self.theme.panel)
                             .text_color(rgb(0xf1a6ae))

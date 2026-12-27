@@ -27,6 +27,7 @@ pub struct PlaylistForm {
     privacy_focus: [FocusHandle; PRIVACY_CHOICES.len()],
     cancel_focus: FocusHandle,
     save_focus: FocusHandle,
+    scroll: ScrollHandle,
     theme: Theme,
     _subscriptions: [Subscription; 2],
 }
@@ -67,6 +68,7 @@ impl PlaylistForm {
             privacy_focus: std::array::from_fn(|_| cx.focus_handle()),
             cancel_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             theme: Theme::load(),
             _subscriptions: subscriptions,
         }
@@ -115,6 +117,13 @@ impl PlaylistForm {
                 focused.map_or(0, |index| (index + 1) % count)
             };
             window.focus(&handles[next], cx);
+            // The rows are the heading, title, description, privacy and the buttons.
+            match next {
+                0 => self.scroll.scroll_to_item(0),
+                1 => self.scroll.scroll_to_item(2),
+                2..=4 => self.scroll.scroll_to_item(3),
+                _ => self.scroll.scroll_to_bottom(),
+            }
             cx.stop_propagation();
             return;
         }
@@ -143,8 +152,10 @@ impl Render for PlaylistForm {
         let can_save = !self.title.read(cx).value().trim().is_empty();
         div()
             .id("playlist-form")
-            .w(px(480.))
-            .max_w_full()
+            .w_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p(px(28.))
             .rounded(px(12.))
             .border_1()
@@ -161,6 +172,7 @@ impl Render for PlaylistForm {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(23.))
                     .font_weight(FontWeight::BOLD)
                     .child("Playlist details"),
@@ -172,6 +184,7 @@ impl Render for PlaylistForm {
                 ]
                 .map(|(label, input)| {
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .gap(px(8.))
@@ -190,6 +203,7 @@ impl Render for PlaylistForm {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -239,6 +253,7 @@ impl Render for PlaylistForm {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .justify_end()
                     .gap(px(10.))
