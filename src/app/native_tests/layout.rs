@@ -1682,8 +1682,88 @@ fn the_narrow_player_bars_controls_button_names_itself() -> anyhow::Result<()> {
     })
 }
 
-/// The controls open over the button, under a pointer that stays still. A click before the
-/// button's tooltip shows must not leave it to open late over Shuffle.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn expanded_controls_leave_shuffle_and_the_song_menu_clickable() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(936.), px(700.)));
+            let mut tracks = page(4, false).tracks();
+            tracks[0].title = "A long title that leaves no extra space beside the song menu".into();
+            view.library.queue.replace(tracks, 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        let more = point(px(810.), px(664.));
+        ui.click(more, MouseButton::Left);
+        ui.frame().await;
+        ui.click(more, MouseButton::Left);
+        ui.frame().await;
+        let menu = ui.update(|view, _, _| {
+            assert!(view.library.queue.shuffled);
+            let ratings = view.rating_bounds.get();
+            point(ratings.right() + px(34.), ratings.center().y)
+        });
+        ui.hover(menu).await;
+        ui.press(menu).await;
+        ui.release(menu);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(matches!(view.overlay_kind(), Some(Overlay::Track { .. }))));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn dragging_volume_across_the_seek_bar_keeps_the_controls_open() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(936.), px(700.)));
+            view.library.queue.replace(page(4, false).tracks(), 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(810.), px(664.)), MouseButton::Left);
+        ui.frame().await;
+        let (volume, seek) = ui.update(|view, _, _| {
+            (
+                view.volume_bounds.get().center(),
+                view.seek_bounds.get().center(),
+            )
+        });
+        ui.hover(volume).await;
+        ui.press(volume).await;
+        ui.drag_to(seek).await;
+        ui.release(seek);
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert_eq!(view.library.effective_volume(), 0.);
+            assert!(view.player_bar.read(cx).controls_expanded);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_returns_to_more_player_controls_after_escape() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1000.), px(700.)));
+            view.library.queue.replace(page(4, false).tracks(), 0);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(874.), px(664.)), MouseButton::Left);
+        ui.frame().await;
+        ui.key("escape").await;
+        let more = ui.update(|_, window, cx| window.focused(cx).unwrap());
+        ui.key("shift-tab").await;
+        ui.key("tab").await;
+        ui.update(|_, window, cx| assert_eq!(window.focused(cx), Some(more)));
+        ui.key("enter").await;
+        ui.update(|view, _, cx| assert!(view.player_bar.read(cx).controls_expanded));
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn folded_player_controls_update_without_repainting_until_opened() -> anyhow::Result<()> {
