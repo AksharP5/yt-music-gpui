@@ -8,10 +8,29 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct ResumePositions(Arc<HashMap<String, SavedPosition>>);
+#[derive(Clone, Default, Deserialize)]
+#[serde(transparent)]
+pub struct ResumePositions {
+    saved: Arc<HashMap<String, SavedPosition>>,
+    // A seek supersedes one key without copying the map held by an earlier save.
+    #[serde(skip)]
+    latest: Option<(String, SavedPosition)>,
+}
 
-#[derive(Clone, Serialize, Deserialize)]
+impl Serialize for ResumePositions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some((key, latest)) = &self.latest else {
+            return self.saved.serialize(serializer);
+        };
+        let saved = self
+            .saved
+            .iter()
+            .filter(|(id, entry)| *id != key && entry.keep_at(latest.updated_at));
+        serializer.collect_map(saved.chain(std::iter::once((key, latest))))
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct SavedPosition {
     seconds: f64,
     updated_at: u64,
@@ -21,11 +40,18 @@ struct SavedPosition {
 }
 
 impl SavedPosition {
+    const ACCOUNT_LAG_SECS: u64 = 180;
+
+    // Completed episodes only need to override stale account progress briefly.
+    fn keep_at(&self, timestamp: u64) -> bool {
+        self.seconds > 0. || timestamp.saturating_sub(self.updated_at) < Self::ACCOUNT_LAG_SECS
+    }
+
     /// YouTube takes a while to show new progress, and a row may predate this save.
     fn is_newer_than(&self, account: f64, duration: Option<u64>) -> bool {
         // Rows give progress as a whole percentage, while a playback's start gives seconds.
         let rounding = duration.map_or(1., |duration| duration as f64 / 100.);
-        now().saturating_sub(self.updated_at) < 180
+        now().saturating_sub(self.updated_at) < Self::ACCOUNT_LAG_SECS
             || self
                 .replaces
                 .is_some_and(|replaced| (replaced - account).abs() <= rounding)
@@ -41,11 +67,22 @@ fn now() -> u64 {
 
 impl ResumePositions {
     pub fn same_snapshot(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.saved, &other.saved) && self.latest == other.latest
+    }
+
+    fn lookup(&self, key: &str) -> Option<&SavedPosition> {
+        match &self.latest {
+            Some((id, latest)) if id == key => Some(latest),
+            Some((_, latest)) => self
+                .saved
+                .get(key)
+                .filter(|entry| entry.keep_at(latest.updated_at)),
+            None => self.saved.get(key),
+        }
     }
 
     pub fn get(&self, scope: &str, track: &Track) -> f64 {
-        let local = self.0.get(&format!("{scope}:{}", track.id));
+        let local = self.lookup(&format!("{scope}:{}", track.id));
         if !resumable(track) && local.is_none() {
             return 0.;
         }
@@ -68,7 +105,8 @@ impl ResumePositions {
         completed: bool,
     ) -> bool {
         let key = format!("{scope}:{}", track.id);
-        if (!resumable(track) && !self.0.contains_key(&key)) || !seconds.is_finite() {
+        let local = self.lookup(&key);
+        if (!resumable(track) && local.is_none()) || !seconds.is_finite() {
             return false;
         }
         let now = now();
@@ -77,24 +115,25 @@ impl ResumePositions {
         } else {
             normalize(seconds, (duration > 0.).then_some(duration))
         };
-        if let Some(existing) = self.0.get(&key)
+        if let Some(existing) = local
             && (existing.seconds - next).abs() < 0.01
             && now.saturating_sub(existing.updated_at) < 30
         {
             return false;
         }
-        // Completed episodes only need to override stale account progress briefly.
-        let positions = Arc::make_mut(&mut self.0);
-        positions
-            .retain(|_, entry| entry.seconds > 0. || now.saturating_sub(entry.updated_at) < 180);
-        positions.insert(
-            key,
-            SavedPosition {
-                seconds: next,
-                updated_at: now,
-                replaces: track.details.resume_seconds,
-            },
-        );
+        let position = SavedPosition {
+            seconds: next,
+            updated_at: now,
+            replaces: track.details.resume_seconds,
+        };
+        if let Some((id, last)) = self.latest.take()
+            && id != key
+        {
+            let saved = Arc::make_mut(&mut self.saved);
+            saved.insert(id, last);
+            saved.retain(|_, entry| entry.keep_at(now));
+        }
+        self.latest = Some((key, position));
         true
     }
 }
@@ -293,12 +332,20 @@ mod tests {
             4000.
         );
         assert_eq!(restored.positions.get("guest", &track), 3330.);
-        let pending_save = restored.positions.clone();
-        restored
-            .positions
-            .set("account", &track, 9000., 9000., true);
-        assert_eq!(restored.positions.get("account", &track), 0.);
-        assert_eq!(pending_save.get("account", &track), 4000.);
+        let positions = &mut restored.positions;
+        positions.set("account", &track, 4100., 9000., false);
+        let pending_save = positions.clone();
+        positions.set("account", &track, 9000., 9000., true);
+        assert_eq!(positions.get("account", &track), 0.);
+        assert_eq!(pending_save.get("account", &track), 4100.);
+        positions.set("guest", &track, 120., 9000., false);
+        let saved = serde_json::to_value(positions).unwrap();
+        assert_eq!(saved["account:abcdefghijk"]["seconds"], 0.);
+        assert_eq!(saved["guest:abcdefghijk"]["seconds"], 120.);
+        let earlier = serde_json::to_string(&pending_save).unwrap();
+        assert_eq!(earlier.matches("account:abcdefghijk").count(), 1);
+        let earlier: ResumePositions = serde_json::from_str(&earlier).unwrap();
+        assert_eq!(earlier.get("account", &track), 4100.);
         track.details.episode = None;
         track.details.resume_seconds = None;
         track.id = "ordinary-song".into();
@@ -317,10 +364,9 @@ mod tests {
         row.details.resume_seconds = Some(3330.);
         let mut positions = ResumePositions::default();
         positions.set("account", &playing, 4000., 9000., false);
-        Arc::make_mut(&mut positions.0)
-            .get_mut("account:abcdefghijk")
-            .unwrap()
-            .updated_at -= 600;
+        let mut saved = serde_json::to_value(positions).unwrap();
+        saved["account:abcdefghijk"]["updated_at"] = json!(1);
+        let positions: ResumePositions = serde_json::from_value(saved).unwrap();
         assert_eq!(positions.get("account", &row), 4000.);
 
         // Listening on another device moved the account on.
@@ -368,20 +414,13 @@ mod tests {
             json!({"id":"abcdefghijk","title":"Episode","artist":"Show","details":{"episode":{}}}),
         )
         .unwrap();
-        let mut positions = ResumePositions::default();
-        Arc::make_mut(&mut positions.0).insert(
-            "guest:expired0001".into(),
-            SavedPosition {
-                seconds: 0.,
-                updated_at: 1,
-                replaces: None,
-            },
-        );
+        let mut positions: ResumePositions = serde_json::from_value(json!({
+            "guest:expired0001":{"seconds":0., "updated_at":1}
+        }))
+        .unwrap();
         assert!(positions.set("guest", &track, 120., 600., false));
-        assert!(
-            !positions.0.contains_key("guest:expired0001"),
-            "expired zero-second tombstones must be pruned"
-        );
+        let saved = serde_json::to_value(&positions).unwrap();
+        assert!(saved.get("guest:expired0001").is_none());
         assert!(
             !positions.set("guest", &track, 120., 600., false),
             "repeating an unchanged position within 30s must not trigger a disk rewrite"
