@@ -1960,6 +1960,37 @@ fn error_text(image: &image::RgbaImage) -> Vec<(u32, u32)> {
         .collect()
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn cached_music_keeps_its_place_when_a_refresh_fails_offline() -> anyhow::Result<()> {
+    use super::navigation::{deliver_page, take_page_request};
+
+    check_cache_window(async |mut ui| {
+        let shelf_top = ui.update(|view, _, cx| {
+            let top = view.shelf_scroll[&0].bounds().top();
+            view.revalidate_page(cx);
+            let refresh = take_page_request(view);
+            deliver_page(view, refresh, Err("Connection refused".into()), cx);
+            top
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert_eq!(view.shelf_scroll[&0].bounds().top(), shelf_top);
+            view.error = Some("Could not save this playlist".into());
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(
+                view.shelf_scroll[&0].bounds().top() > shelf_top,
+                "A failed action still needs its own message"
+            );
+            view.back_online(cx);
+            take_page_request(view);
+        });
+    })
+}
+
 /// The full-window player page hides the player bar and the page under it, so it has to
 /// show why playback stopped itself, over the art and in the raised sheet.
 #[test]
