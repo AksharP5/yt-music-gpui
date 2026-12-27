@@ -305,14 +305,9 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         const WIDTH: f32 = 320.;
-        let (title, description) = prompt.copy();
+        let message = prompt.message();
         let ink = rgb(0x0f0f0f);
         let viewport = window.viewport_size();
-        let (title_size, title_line) = if viewport.width < px(616.) {
-            (24., 32.)
-        } else {
-            (28., 38.)
-        };
         let body = overlay_surface()
             .id("overlay-body")
             .w(px(WIDTH))
@@ -321,45 +316,38 @@ impl Music {
             .bg(rgb(0x3ea6ff))
             .text_color(ink)
             .flex()
-            .flex_col()
+            .items_center()
+            .gap(px(16.))
             .child(
                 div()
-                    .text_size(px(title_size))
-                    .line_height(px(title_line))
-                    .font_weight(FontWeight::BOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .mt(px(4.))
-                    .text_size(px(14.))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(15.))
                     .line_height(px(20.))
-                    .child(description),
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(message),
             )
             .child(
-                div().mt(px(16.)).flex().justify_end().child(
-                    div()
-                        .id("prompt-sign-in")
-                        .role(Role::Button)
-                        .aria_label("Sign in")
-                        .keyboard_control(self.theme)
-                        .h(px(36.))
-                        .px(px(16.))
-                        .rounded_full()
-                        .bg(rgb(0xf1f1f1))
-                        .hover(|button| button.bg(rgb(0xd9d9d9)))
-                        .text_color(ink)
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child("Sign in")
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
-                        ),
-                ),
+                div()
+                    .id("prompt-sign-in")
+                    .role(Role::Button)
+                    .aria_label("Sign in")
+                    .keyboard_control(self.theme)
+                    .flex_shrink_0()
+                    .h(px(36.))
+                    .px(px(16.))
+                    .rounded_full()
+                    .bg(rgb(0xf1f1f1))
+                    .hover(|button| button.bg(rgb(0xd9d9d9)))
+                    .text_color(ink)
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child("Sign in")
+                    .on_click(cx.listener(|view, _, window, cx| view.connect_account(window, cx))),
             );
         let body = Self::over_live_page(body, cx);
         // The web hangs the prompt from the menu button that opened it: below the button,
@@ -389,7 +377,7 @@ impl Music {
                 )
                 .id("dialog-focus")
                 .role(Role::Dialog)
-                .aria_label(title)
+                .aria_label(message)
                 .into_any_element();
         }
         let ratings = self.rating_bounds.get();
@@ -407,7 +395,7 @@ impl Music {
             .child(self.anchored_body(position, anchor, px(8.), body))
             .id("dialog-focus")
             .role(Role::Dialog)
-            .aria_label(title)
+            .aria_label(message)
             .into_any_element()
     }
 }

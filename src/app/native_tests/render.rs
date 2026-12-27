@@ -1472,7 +1472,7 @@ fn tab_keeps_a_song_mixes_column_in_view() -> Result<()> {
 }
 
 /// A guest's Dislike opens its sign-in prompt over the button under the still pointer, and
-/// the prompt's heading must not sit under the button's "Dislike song" tooltip.
+/// the prompt's message must not sit under the button's "Dislike song" tooltip.
 #[test]
 #[ignore = "requires an isolated native window and isolated guest data"]
 fn dislike_tooltip_stays_off_the_sign_in_prompt() -> Result<()> {
