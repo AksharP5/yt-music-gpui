@@ -1200,7 +1200,7 @@ impl Music {
                     _ => {}
                 }
                 self.account_generation = self.account_generation.wrapping_add(1);
-                let mutation = *mutation;
+                let mut mutation = *mutation;
                 let key = mutation.key();
                 let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();
                 if matches!(mutation, Mutation::RateSong { .. }) {
@@ -1230,6 +1230,15 @@ impl Music {
                                 self.show_library_toast(*save, cx)
                             }
                             _ => {}
+                        }
+                        if let Effect::EditedPlaylist(page) = &effect
+                            && let Mutation::EditPlaylist {
+                                id, description, ..
+                            } = &mut mutation
+                        {
+                            // The links are ranges of the description as YouTube saved it.
+                            description.clone_from(&page.description);
+                            self.patch_edited_header(id, page);
                         }
                         let dismissed = match &mutation {
                             Mutation::DismissCard { dismissal } => {
@@ -1275,7 +1284,7 @@ impl Music {
                                     self.navigate_with_page(route, page.map(|page| *page), cx);
                                 }
                             }
-                            Effect::CommentPosted(_) => {}
+                            Effect::CommentPosted(_) | Effect::EditedPlaylist(_) => {}
                             Effect::AlreadyAdded => {
                                 if let Mutation::AddToPlaylist { id, tracks, .. } = mutation {
                                     self.show_action_toast(

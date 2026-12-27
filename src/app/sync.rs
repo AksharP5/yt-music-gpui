@@ -935,6 +935,23 @@ impl Music {
         }
     }
 
+    /// The parts of a playlist's header that YouTube writes from its details.
+    pub(super) fn patch_edited_header(&mut self, id: &str, edited: &Page) {
+        let Some(edited) = &edited.header else {
+            return;
+        };
+        for (page, route) in self.visited_pages_mut() {
+            if matches_playlist(route, id)
+                && let Some(header) = &mut page.header
+            {
+                header.subtitle.clone_from(&edited.subtitle);
+                header
+                    .description_links
+                    .clone_from(&edited.description_links);
+            }
+        }
+    }
+
     fn visited_pages_mut(&mut self) -> impl Iterator<Item = (&mut Page, &Route)> {
         std::iter::once((&mut self.page, &self.route)).chain(
             self.back

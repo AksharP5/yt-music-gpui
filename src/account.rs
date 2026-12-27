@@ -249,6 +249,8 @@ pub enum Effect {
         /// Missing when YouTube made the playlist but does not show it yet.
         page: Option<Box<Page>>,
     },
+    /// The playlist as YouTube shows it after the edit.
+    EditedPlaylist(Box<Page>),
     PlaylistAdded {
         additions: Vec<Track>,
         /// The confirmation YouTube Music shows for this save, such as "Saved to Road trip".
@@ -1185,7 +1187,7 @@ impl Catalog {
                 page: page.ok().map(Box::new),
             })
         } else {
-            page.map(|_| Effect::Changed)
+            page.map(|page| Effect::EditedPlaylist(Box::new(page)))
         }
     }
 
