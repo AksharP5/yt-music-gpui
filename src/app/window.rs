@@ -981,6 +981,11 @@ impl Render for Music {
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
         let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
         let overlay = self.render_overlay(window, cx);
+        // A previous save can finish while the next playlist dialog is already open.
+        let playlist_dialog = matches!(
+            self.overlay_kind(),
+            Some(Overlay::PlaylistPicker { .. } | Overlay::PlaylistForm { .. })
+        );
         self.cut_covers_from_video(window, cx);
         let live_page = self.overlay_kind().is_some_and(Overlay::leaves_page_live);
         let overlay = overlay.map(|overlay| {
@@ -1131,7 +1136,7 @@ impl Render for Music {
             .children(autoplay_notice)
             .children(stats)
             .children(overlay)
-            .child(self.toast_view.clone())
+            .when(!playlist_dialog, |view| view.child(self.toast_view.clone()))
             .when(show_scrollbars, |view| view.child(self.scrollbars.clone()))
     }
 }
