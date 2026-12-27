@@ -845,10 +845,11 @@ impl Music {
             .into_any_element()
     }
 
-    /// A playback error over the media, unless Up next or a dialog already shows it.
+    /// Keep page errors on the page behind the player and show playback failures once.
     fn player_error(&self, cx: &mut Context<Self>) -> Option<Div> {
         let error = self.error.as_deref().filter(|error| {
             !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
+                && self.sync.page_error.as_deref() != Some(*error)
                 && self.visible_queue_error() != Some(*error)
         })?;
         Some(
