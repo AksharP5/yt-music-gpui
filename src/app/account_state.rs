@@ -142,6 +142,7 @@ impl Music {
         self.discard_pending_playback();
         self.now_playing = None;
         self.media_pair = None;
+        self.age_restricted = None;
         self.drop_overlay(cx);
         self.library.clear_saved_actions();
         self.library.queue.clear_account_state();
