@@ -2753,6 +2753,41 @@ fn library_selections_request_their_own_sections_and_open_the_saved_show() -> Re
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn unsubscribing_in_the_library_removes_the_channel() -> Result<()> {
+    use crate::catalog::{Row, parse_page};
+    use serde_json::json;
+
+    check_cache(|view, window, cx| {
+        for section in [Section::Channels, Section::Profiles] {
+            view.navigate(Route::Library(section), cx);
+            let data = json!({"contents":[{"gridRenderer":{"items":[
+                {"musicTwoRowItemRenderer":{
+                    "title":{"simpleText":"Channel"},
+                    "navigationEndpoint":{"browseEndpoint":{"browseId":"UCchannel"}}
+                }}
+            ]}}]});
+            reply(view, parse_page(&data, section.title()).unwrap(), cx);
+            let Row::Collection(channel) = view.row_at(0) else {
+                panic!("expected a channel in {section:?}")
+            };
+            let collection = channel.clone();
+            assert!(view.is_saved(&collection), "{section:?} offered Subscribe");
+            confirm(
+                view,
+                window,
+                Mutation::CollectionLibrary {
+                    collection,
+                    save: false,
+                },
+                cx,
+            );
+            assert!(view.rows.is_empty(), "{section:?} kept the channel");
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()> {
     check_cache(|view, _, cx| {
         let songs = LIBRARY_SONGS;

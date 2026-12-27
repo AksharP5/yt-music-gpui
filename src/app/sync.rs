@@ -661,19 +661,7 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
                     collection,
                     save: false,
                 },
-            ) if matches!(
-                route,
-                Route::Saved
-                    | Route::Library(
-                        Section::Albums
-                            | Section::Playlists
-                            | Section::Subscriptions
-                            | Section::Podcasts
-                    )
-            ) =>
-            {
-                current.id != collection.id
-            }
+            ) if route.lists_saved_collections() => current.id != collection.id,
             (current, Mutation::DismissCard { dismissal }) => !current
                 .dismissals()
                 .iter()
@@ -1773,8 +1761,12 @@ fn mutation_cache_targets(mutation: &Mutation) -> MutationCacheTargets {
             if collection.id.starts_with("MPRE") {
                 sections.push(Section::Albums);
             } else if collection.id.starts_with("UC") {
-                sections.push(Section::Artists);
-                sections.push(Section::Subscriptions);
+                sections.extend([
+                    Section::Artists,
+                    Section::Subscriptions,
+                    Section::Profiles,
+                    Section::Channels,
+                ]);
             } else if collection.id.starts_with("MPSP") {
                 sections.push(Section::Podcasts);
             } else {

@@ -134,6 +134,22 @@ impl Route {
             )
     }
 
+    /// Whether this Library page lists only collections the account saved or follows.
+    pub(in crate::app) fn lists_saved_collections(&self) -> bool {
+        matches!(
+            self,
+            Self::Saved
+                | Self::Library(
+                    Section::Albums
+                        | Section::Playlists
+                        | Section::Subscriptions
+                        | Section::Profiles
+                        | Section::Podcasts
+                        | Section::Channels
+                )
+        )
+    }
+
     pub(in crate::app) fn is_liked(&self) -> bool {
         matches!(self, Self::Liked | Self::Library(Section::Liked))
             || matches!(

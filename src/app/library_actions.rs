@@ -193,15 +193,9 @@ impl Music {
         if self.account.is_none() {
             return self.library.saved.iter().any(|c| c.id == collection.id);
         }
-        collection.details.saved.unwrap_or(matches!(
-            self.route,
-            Route::Saved
-                | Route::Library(
-                    Section::Albums
-                        | Section::Playlists
-                        | Section::Subscriptions
-                        | Section::Podcasts
-                )
-        ))
+        collection
+            .details
+            .saved
+            .unwrap_or_else(|| self.route.lists_saved_collections())
     }
 }
