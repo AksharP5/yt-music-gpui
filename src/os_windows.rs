@@ -149,19 +149,17 @@ fn start_menu_shortcut() -> Result<()> {
     let result = (|| {
         let programs = unsafe { SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None) }
             .context("Could not find the Start menu")?;
-        let link = PathBuf::from(String::from_utf16_lossy(unsafe { programs.as_wide() }))
-            .join("YouTube Music.lnk");
+        let directory = PathBuf::from(String::from_utf16_lossy(unsafe { programs.as_wide() }));
         unsafe { CoTaskMemFree(Some(programs.0.cast())) };
-        point_shortcut(&link, &exe)
+        point_shortcut(&directory, &exe)
     })();
     unsafe { CoUninitialize() };
     result.map(|_| ())
 }
 
-/// Points the shortcut at `target`, creating it if needed, and returns whether it wrote
-/// the file. A shortcut of the same name to another program, such as a browser's YouTube
-/// Music web app, stays as it is.
-fn point_shortcut(link: &Path, target: &Path) -> Result<bool> {
+/// Windows uses the filename as the display name. A separate folder lets the browser
+/// and the native player both keep a shortcut named YouTube Music.
+fn point_shortcut(programs: &Path, target: &Path) -> Result<bool> {
     use windows::{
         Win32::{
             System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ},
@@ -170,26 +168,47 @@ fn point_shortcut(link: &Path, target: &Path) -> Result<bool> {
         core::{HSTRING, Interface},
     };
 
-    let shortcut: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
-        .context("Could not create a shortcut")?;
-    let file: IPersistFile = shortcut.cast().context("Could not open a shortcut file")?;
-    let link = HSTRING::from(link);
-    if unsafe { file.Load(&link, STGM_READ) }.is_ok() {
-        let mut current = vec![0; 32_768];
-        unsafe { shortcut.GetPath(&mut current, null_mut(), SLGP_RAWPATH.0 as u32) }
-            .context("Could not read the shortcut's target")?;
-        let length = current
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(current.len());
-        let current = PathBuf::from(String::from_utf16_lossy(&current[..length]));
-        if current == target || current.file_name() != target.file_name() {
-            return Ok(false);
-        }
+    const NAME: &str = "YouTube Music.lnk";
+    let fallback = programs.join("YouTube Music GPUI");
+    let mut folders = [programs, fallback.as_path()];
+    // Reuse our existing shortcut even if the browser app was later removed.
+    if fallback.join(NAME).try_exists()? {
+        folders.reverse();
     }
-    unsafe { shortcut.SetPath(&HSTRING::from(target)) }.context("Could not set the shortcut")?;
-    unsafe { file.Save(&link, true) }.context("Could not save the shortcut")?;
-    Ok(true)
+    for folder in folders {
+        let shortcut: IShellLinkW =
+            unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+                .context("Could not create a shortcut")?;
+        let file: IPersistFile = shortcut.cast().context("Could not open a shortcut file")?;
+        let path = folder.join(NAME);
+        let link = HSTRING::from(path.as_path());
+        if path.try_exists()? {
+            if unsafe { file.Load(&link, STGM_READ) }.is_err() {
+                continue;
+            }
+            let mut current = vec![0; 32_768];
+            unsafe { shortcut.GetPath(&mut current, null_mut(), SLGP_RAWPATH.0 as u32) }
+                .context("Could not read the shortcut's target")?;
+            let length = current
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(current.len());
+            let current = PathBuf::from(String::from_utf16_lossy(&current[..length]));
+            if current == target {
+                return Ok(false);
+            }
+            if current.file_name() != target.file_name() {
+                continue;
+            }
+        } else {
+            std::fs::create_dir_all(folder).context("Could not create the Start menu folder")?;
+        }
+        unsafe { shortcut.SetPath(&HSTRING::from(target)) }
+            .context("Could not set the shortcut")?;
+        unsafe { file.Save(&link, true) }.context("Could not save the shortcut")?;
+        return Ok(true);
+    }
+    anyhow::bail!("Both YouTube Music shortcut names are already in use")
 }
 
 /// Windows has no anonymous RAM files. This one lives in the per-user temp
@@ -1273,19 +1292,37 @@ mod tests {
 
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
         let folder = tempfile::tempdir().unwrap();
-        let link = folder.path().join("YouTube Music.lnk");
-        let first = folder.path().join("é first").join("yt-music-gpui.exe");
-        let moved = folder.path().join("moved").join("yt-music-gpui.exe");
+        let programs = folder.path();
+        let first = programs.join("é first").join("yt-music-gpui.exe");
+        let moved = programs.join("moved").join("yt-music-gpui.exe");
 
-        assert!(point_shortcut(&link, &first).unwrap());
-        assert!(!point_shortcut(&link, &first).unwrap());
-        assert!(point_shortcut(&link, &moved).unwrap());
-        assert!(!point_shortcut(&link, &moved).unwrap());
+        assert!(point_shortcut(programs, &first).unwrap());
+        assert!(!point_shortcut(programs, &first).unwrap());
+        assert!(point_shortcut(programs, &moved).unwrap());
+        assert!(!point_shortcut(programs, &moved).unwrap());
+    }
 
-        let web_app = folder.path().join("msedge_proxy.exe");
-        let theirs = folder.path().join("Their YouTube Music.lnk");
-        assert!(point_shortcut(&theirs, &web_app).unwrap());
-        assert!(!point_shortcut(&theirs, &first).unwrap());
-        assert!(!point_shortcut(&theirs, &web_app).unwrap());
+    #[test]
+    fn the_media_flyout_keeps_its_name_alongside_a_browser_shortcut() {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let programs = folder.path();
+        let browser = programs.join("YouTube Music.lnk");
+        let player = programs
+            .join("YouTube Music GPUI")
+            .join("YouTube Music.lnk");
+        let exe = programs.join("yt-music-gpui.exe");
+        point_shortcut(programs, &programs.join("msedge_proxy.exe")).unwrap();
+        let original = std::fs::read(&browser).unwrap();
+
+        assert!(point_shortcut(programs, &exe).unwrap());
+        assert!(player.is_file());
+        assert_eq!(std::fs::read(&browser).unwrap(), original);
+
+        std::fs::remove_file(&browser).unwrap();
+        assert!(!point_shortcut(programs, &exe).unwrap());
+        assert!(!browser.exists());
     }
 }
