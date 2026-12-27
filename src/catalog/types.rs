@@ -47,6 +47,14 @@ pub struct Track {
 }
 
 impl Track {
+    pub(crate) fn same_playlist_entry(&self, other: &Track) -> bool {
+        self.id == other.id
+            && match (&self.details.set_video_id, &other.details.set_video_id) {
+                (Some(a), Some(b)) => a == b,
+                _ => self.details.playlist_row == other.details.playlist_row,
+            }
+    }
+
     pub(crate) fn matches_playback(&self, current: &Track) -> bool {
         if self.id != current.id {
             return false;
@@ -54,7 +62,10 @@ impl Track {
         let (Some(row), Some(playing)) =
             (&self.details.set_video_id, &current.details.set_video_id)
         else {
-            return true;
+            return match (&self.details.playlist_row, &current.details.playlist_row) {
+                (Some((a, row)), Some((b, playing))) => a != b || row == playing,
+                _ => true,
+            };
         };
         fn playlist(track: &Track) -> Option<&str> {
             track.details.watch.as_ref()?.playlist_id()
@@ -424,6 +435,10 @@ pub struct TrackDetails {
     pub dismissals: Arc<[Dismissal]>,
     #[serde(skip)]
     pub set_video_id: Option<String>,
+    /// Match a cached row to its live copy even when only the latter has an edit ID.
+    /// This is the unfiltered position and is never sent to YouTube.
+    #[serde(skip)]
+    pub(crate) playlist_row: Option<(Arc<str>, usize)>,
     /// The song and video of a queue row YouTube Music offers as both.
     #[serde(skip)]
     pub(crate) pair: Option<Arc<MediaPair>>,
@@ -483,6 +498,7 @@ impl TrackDetails {
             || self.remove_history.is_some()
             || !self.dismissals.is_empty()
             || self.set_video_id.is_some()
+            || self.playlist_row.is_some()
             || self.pair.is_some()
             || self.episode.as_ref().is_some_and(|episode| {
                 episode.watch_params.is_some() || episode.saved_for_later.is_some()
@@ -499,6 +515,7 @@ impl TrackDetails {
         self.remove_history = None;
         self.dismissals = Arc::default();
         self.set_video_id = None;
+        self.playlist_row = None;
         self.pair = None;
         if let Some(episode) = &mut self.episode {
             episode.watch_params = None;

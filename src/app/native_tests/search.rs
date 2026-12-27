@@ -235,11 +235,11 @@ fn the_current_songs_number_or_art_pauses_and_resumes_in_place() -> anyhow::Resu
     })
 }
 
-fn repeated_songs() -> crate::catalog::Page {
+fn repeated_songs(with_ids: bool) -> crate::catalog::Page {
     use serde_json::json;
     let row = |video, title, set| {
         json!({"musicResponsiveListItemRenderer":{
-            "playlistItemData":{"videoId":video,"playlistSetVideoId":set},
+            "playlistItemData":{"videoId":video,"playlistSetVideoId":with_ids.then_some(set)},
             "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{
                 "text":title,"navigationEndpoint":{"watchEndpoint":{"videoId":video,"playlistId":"PLrepeat"}}
             }]}}}]
@@ -269,7 +269,7 @@ fn a_playlist_title_stays_clickable_beside_the_controls_at_minimum_width() -> an
             window.resize(size(px(360.), px(800.)));
             view.navigate_with_page(
                 Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
-                Some(repeated_songs()),
+                Some(repeated_songs(true)),
                 cx,
             );
         });
@@ -298,24 +298,34 @@ fn a_playlist_title_stays_clickable_beside_the_controls_at_minimum_width() -> an
 #[test]
 #[ignore = "requires an isolated native window"]
 fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()> {
-    check_cache_window(async |mut ui| {
+    check_repeated_songs(true)
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn repeated_playlist_songs_without_occurrence_ids_select_and_play_independently()
+-> anyhow::Result<()> {
+    check_repeated_songs(false)
+}
+
+fn check_repeated_songs(with_ids: bool) -> anyhow::Result<()> {
+    check_cache_window(async move |mut ui| {
         let requests = ui.update(|view, _, cx| {
             super::isolate_playback(view);
             view.account = None;
             let (player, requests) = crate::player::record_play_requests();
             view.player = Some(player);
-            let page = repeated_songs();
-            view.library.queue.replace(page.tracks(), 1);
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
+                Some(repeated_songs(with_ids)),
+                cx,
+            );
+            view.library.queue.replace(view.page.tracks(), 1);
             view.active_id = Some(42);
             view.playback = crate::app::Playback::Loaded {
                 paused: false,
                 buffering: false,
             };
-            view.navigate_with_page(
-                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
-                Some(page),
-                cx,
-            );
             requests
         });
         ui.frame().await;
@@ -329,6 +339,16 @@ fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()>
                 assert_eq!(view.is_selected(&view.page.tracks()[2]), i == 1);
             });
         }
+        if !with_ids {
+            ui.update(|view, _, cx| {
+                view.revalidate_page(cx);
+                let job = super::navigation::take_page_request(view);
+                super::navigation::deliver_page(view, job, Ok(repeated_songs(true)), cx);
+                assert!(view.is_selected(view.row_at(1).track().unwrap()));
+                assert!(view.is_selected(view.row_at(2).track().unwrap()));
+            });
+            ui.frame().await;
+        }
         ui.click(point(px(730.), px(660.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| {
@@ -336,7 +356,7 @@ fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()>
             assert_eq!(view.library.queue.tracks.len(), 5);
             assert_eq!(
                 [2, 3].map(|i| view.library.queue.tracks[i].details.set_video_id.as_deref()),
-                [Some("second"), Some("third")]
+                [with_ids.then_some("second"), with_ids.then_some("third")]
             );
         });
         let art = point(px(695.), px(314.));
@@ -369,7 +389,7 @@ fn a_guest_liked_copy_pauses_the_other_playing_copy_from_liked_music() -> anyhow
             view.account = None;
             let (player, requests) = crate::player::record_play_requests();
             view.player = Some(player);
-            let tracks = repeated_songs().tracks();
+            let tracks = repeated_songs(true).tracks();
             view.toggle_like(&tracks[1], cx);
             view.library.queue.replace(tracks, 2);
             view.active_id = Some(42);

@@ -142,6 +142,7 @@ impl LikedSongs {
             // A like belongs to the song, not to an occurrence in a playlist.
             let mut track = track.clone();
             track.details.set_video_id = None;
+            track.details.playlist_row = None;
             let track = Arc::new(track);
             if let Some(index) = self.by_id.get_mut() {
                 index.insert(LikedTrack(track.clone()));

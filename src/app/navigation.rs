@@ -1641,10 +1641,8 @@ impl Music {
             && let Overlay::Track { track, index, .. } = &mut overlay.kind
         {
             *index = self.rows.iter(&self.page.shelves).position(|item| {
-                item.track().is_some_and(|current| {
-                    current.id == track.id
-                        && current.details.set_video_id == track.details.set_video_id
-                })
+                item.track()
+                    .is_some_and(|current| current.same_playlist_entry(track))
             });
         }
     }
@@ -1691,10 +1689,17 @@ impl Music {
         let browse_sections = self.browse_sections();
         let search_all =
             matches!(&self.route, Route::Search(search) if search.filter == SearchFilter::All);
-        for (index, shelf) in self.page.shelves.iter().enumerate().skip(first_shelf) {
+        let history = self.history_groups();
+        let playlist = match &self.route {
+            Route::Browse(link) if link.id.starts_with("VL") || link.id.starts_with("MPRE") => {
+                Some(Arc::<str>::from(link.id.as_str()))
+            }
+            _ => None,
+        };
+        for (index, shelf) in self.page.shelves.iter_mut().enumerate().skip(first_shelf) {
             let first = self.rows.len();
             self.rows.push(shelf);
-            if self.history_groups() {
+            if history {
                 continue;
             }
             let featured = search_all && shelf.layout == ShelfLayout::Featured;
@@ -1726,9 +1731,13 @@ impl Music {
             } else if !shelf.title.is_empty() {
                 self.list_rows.push(ListRow::Heading(index));
             }
-            for item_index in 0..shelf.items.len() {
+            for (item_index, item) in shelf.items.iter_mut().enumerate() {
                 if !carousel && !(featured && item_index <= 3) {
-                    self.list_rows.push(ListRow::Item(first + item_index));
+                    let row = first + item_index;
+                    if let (Some(id), Item::Track(track)) = (&playlist, item) {
+                        track.details.playlist_row = Some((id.clone(), row));
+                    }
+                    self.list_rows.push(ListRow::Item(row));
                 }
             }
             if sectioned && !carousel && matches!(shelf.more, Some(ShelfMore::Browse(_))) {
@@ -1747,7 +1756,7 @@ impl Music {
         if self.route.is_artist() && !self.page.description.is_empty() {
             self.list_rows.push(ListRow::ArtistAbout);
         }
-        if self.history_groups() {
+        if history {
             build_history_list_rows(&self.page.shelves, &mut self.list_rows);
         }
         if let Some(find) = self.playlist_find.as_ref().filter(|find| find.filtering()) {
