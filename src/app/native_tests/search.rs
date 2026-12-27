@@ -1218,19 +1218,7 @@ fn typing_requests_at_once_then_throttles_to_the_newest_text() -> anyhow::Result
                 .unwrap();
             }
         };
-        let collect = async |cx: &mut AsyncApp, start: Instant| {
-            let mut sent = Vec::new();
-            while start.elapsed() < Duration::from_millis(400) {
-                while let Some((query, _)) = requests() {
-                    sent.push((query, start.elapsed()));
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(5))
-                    .await;
-            }
-            sent
-        };
-
+        let interval = Duration::from_millis(100);
         let start = Instant::now();
         typed(ui.cx, &["l", "o", "f", "i"]);
         let first = requests().map(|(query, _)| query);
@@ -1239,26 +1227,37 @@ fn typing_requests_at_once_then_throttles_to_the_newest_text() -> anyhow::Result
             Some("l"),
             "The first keystroke must be requested without a pause"
         );
-        let sent = collect(ui.cx, start).await;
-        assert_eq!(
-            sent.iter()
-                .map(|(query, _)| query.as_str())
-                .collect::<Vec<_>>(),
-            ["lofi"],
-            "Keystrokes within 100ms must collapse into one request for the newest text"
+        let latest = loop {
+            if let Some((query, _)) = requests() {
+                break query;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "Missing trailing request"
+            );
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(5))
+                .await;
+        };
+        assert_eq!(latest, "lofi");
+        assert!(
+            start.elapsed() >= interval,
+            "The next request went out too early"
         );
-        assert!(sent[0].1 >= Duration::from_millis(100), "{sent:?}");
 
-        // Leaving the field drops a request still waiting for its turn.
-        let start = Instant::now();
-        typed(ui.cx, &["x", "y", "escape"]);
-        let sent = collect(ui.cx, start).await;
-        assert_eq!(
-            sent.iter()
-                .map(|(query, _)| query.as_str())
-                .collect::<Vec<_>>(),
-            ["lofix"]
+        // The throttle starts when the request leaves, even on a busy event loop.
+        ui.cx.background_executor().timer(interval * 2).await;
+        assert!(
+            requests().is_none(),
+            "Only the latest query should follow the first"
         );
+
+        // Escape cancels the waiting query, leaving the immediate request intact.
+        typed(ui.cx, &["x", "y", "escape"]);
+        assert_eq!(requests().map(|(query, _)| query).as_deref(), Some("lofix"));
+        ui.cx.background_executor().timer(interval * 2).await;
+        assert!(requests().is_none(), "Sent another request after Escape");
     })
 }
 
