@@ -897,7 +897,7 @@ struct Hint {
     anchor: HintAnchor,
 }
 impl Render for Hint {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let text = self
             .label
             .get()
@@ -910,8 +910,8 @@ impl Render for Hint {
         crate::app::native_tests::layout::observe_hint(&text, _cx);
         HintPlacement::new(
             &self.anchor,
+            window,
             div()
-                .max_w(px(480.))
                 .px(px(10.))
                 .py(px(7.))
                 .rounded(px(5.))
@@ -937,12 +937,12 @@ impl HintPlacement {
     const GAP: Pixels = px(8.);
     const MARGIN: Pixels = px(8.);
 
-    pub(in crate::app) fn new(anchor: &HintAnchor, child: impl IntoElement) -> Self {
+    pub(in crate::app) fn new(anchor: &HintAnchor, window: &Window, child: Div) -> Self {
+        let width = (window.viewport_size().width - Self::MARGIN * 2.).clamp(px(0.), px(480.));
         Self {
             anchor: anchor.get(),
-            // GPUI lays tooltips out outside the window's element tree, so they
-            // don't inherit its font and would draw in the system font.
-            child: div().font(roboto()).child(child).into_any_element(),
+            // Tooltips render outside the window's element tree and don't inherit its font.
+            child: child.max_w(width).font(roboto()).into_any_element(),
         }
     }
 
