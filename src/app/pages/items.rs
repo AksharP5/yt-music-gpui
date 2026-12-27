@@ -1117,8 +1117,7 @@ impl Music {
             .flex()
             .justify_end()
             .overflow_hidden()
-            .w(px(if keyboard_controls { width } else { 0. }))
-            .group_hover("music-row", move |slot| slot.w(px(width)))
+            .w(px(width))
             .child(
                 menu.size(px(width))
                     .flex_shrink_0()
@@ -1364,6 +1363,44 @@ impl Music {
         (like, dislike)
     }
 
+    // Group hover changes layout on pointer movement. After a scroll, use
+    // this frame's row bounds so a stationary pointer gets the right buttons.
+    fn row_with_hover(
+        render: impl FnOnce(bool, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Canvas<AnyElement> {
+        canvas(
+            move |bounds, window, cx| {
+                let mouse = window.mouse_position();
+                let hovered = !window.last_input_was_keyboard()
+                    && !window.last_input_was_touch()
+                    && !cx.has_active_drag()
+                    && bounds.contains(&mouse)
+                    && window.content_mask().bounds.contains(&mouse);
+                let mut row = render(hovered, window, cx);
+                row.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                row
+            },
+            |_, mut row, window, cx| row.paint(window, cx),
+        )
+    }
+
+    pub(in crate::app) fn shelf_song_row(
+        row: Stateful<Div>,
+        controls: Stateful<Div>,
+        collapsed: Pixels,
+        focused: bool,
+    ) -> Canvas<AnyElement> {
+        Self::row_with_hover(move |hovered, _, _| {
+            row.child(controls.when(!focused && !hovered, |slot| slot.w(collapsed)))
+                .into_any_element()
+        })
+    }
+
     /// A shelf song row's Like, Dislike and More, which the web shows on hover or while
     /// the row holds keyboard focus, taking the title's room only then.
     pub(in crate::app) fn song_row_controls(
@@ -1374,7 +1411,7 @@ impl Music {
         menu: Stateful<Div>,
         keyboard_controls: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
         let (like, dislike) = self.rating_buttons(Rc::new(track.clone()), id as u64, cx);
         div()
@@ -1386,12 +1423,12 @@ impl Music {
             .h(px(36.))
             .overflow_hidden()
             .pr(px(8.))
-            .w(px(if keyboard_controls { WIDTH } else { 8. }))
-            .group_hover(group, |style| style.w(px(WIDTH)))
+            .w(px(WIDTH))
+            .when(!keyboard_controls, |slot| slot.opacity(0.))
+            .group_hover(group, |style| style.opacity(1.))
             .child(like)
             .child(dislike.ml(px(2.5)))
             .child(menu.size(px(36.)).opacity(1.).ml(px(16.)))
-            .into_any_element()
     }
 
     /// A shelf arrow pressed from the keyboard focuses the item it brought in, once drawn.
@@ -1513,19 +1550,6 @@ impl Music {
                 && focus
                     .as_ref()
                     .is_some_and(|focus| focus.contains_focused(window, cx));
-            let controls = match rated {
-                Some(track) => {
-                    let menu = self.item_row_menu("quick-menu", id, "music-row", cx);
-                    self.song_row_controls(track, id, "music-row", menu, keyboard_controls, cx)
-                }
-                None if unavailable => div().into_any_element(),
-                // The web gives titles the menu's room until the row is hovered.
-                None => {
-                    let menu = self.item_row_menu("quick-menu", id, "music-row", cx);
-                    self.row_menu_slot(id, menu, 40., keyboard_controls)
-                        .into_any_element()
-                }
-            };
             let row = self
                 .item_row(
                     div()
@@ -1544,18 +1568,32 @@ impl Music {
                 .rounded(px(4.))
                 .when(active, |row| row.bg(gpui::white().opacity(0.1)))
                 .child(self.ranked(art, item.rank(), text_size))
-                .child(text)
-                .child(controls);
-            if song {
-                return self.song_row_click(row, id, cx).into_any_element();
+                .child(text);
+            let row = if song {
+                self.song_row_click(row, id, cx)
+            } else {
+                row.role(Role::Link)
+                    .page_link(self.row_route(id), cx)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.focus, cx);
+                        view.play_item(id, cx);
+                    }))
+            };
+            if unavailable {
+                return row.into_any_element();
             }
-            return row
-                .role(Role::Link)
-                .page_link(self.row_route(id), cx)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    window.focus(&view.focus, cx);
-                    view.play_item(id, cx);
-                }))
+            let menu = self.item_row_menu("quick-menu", id, group, cx);
+            let (controls, collapsed) = if let Some(track) = rated {
+                (
+                    self.song_row_controls(track, id, group, menu, keyboard_controls, cx),
+                    px(8.),
+                )
+            } else {
+                (self.row_menu_slot(id, menu, 40., keyboard_controls), px(0.))
+            };
+            return Self::shelf_song_row(row, controls, collapsed, keyboard_controls)
+                .w(px(width))
+                .h(px(row_height))
                 .into_any_element();
         }
         let title = item.title().to_owned();
@@ -1943,17 +1981,17 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let item = self.row_at(index).into_item();
-        if let Item::Navigation(link) = item {
+        let item = self.row_at(index);
+        if let Row::Navigation(link) = item {
             return self
-                .navigation(link, ("browse-link", index), cx)
+                .navigation(link.clone(), ("browse-link", index), cx)
                 .w_full()
                 .h(px(64.))
                 .px(px(inset))
                 .into_any_element();
         }
+        let track = item.track().is_some();
         let page = self.page_layout(window);
-        let text_size = page.text_size();
         let song_table = self.song_table();
         let style = if self.route.is_artist() || song_table {
             // Below 936px the web stacks Top songs' columns under the title.
@@ -1962,8 +2000,7 @@ impl Music {
             } else {
                 RowStyle::ArtistTable
             }
-        } else if matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE"))
-            && matches!(item, Item::Track(_))
+        } else if matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")) && track
         {
             RowStyle::Album
         } else if self.page.header.is_some() {
@@ -1973,6 +2010,46 @@ impl Music {
         } else {
             RowStyle::List
         };
+        let divider = track
+            && if song_table {
+                index + 1 < self.rows.len()
+            } else {
+                style.artist() && has_next_item
+            };
+        let divided =
+            matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
+        let render = cx.processor(move |view, hovered, window, cx| {
+            view.row_content(index, style, page, hovered, window, cx)
+        });
+        let row = Self::row_with_hover(render).w_full().h(px(style.height()));
+        div()
+            .w_full()
+            .px(px(inset))
+            .child(row)
+            // The web's Find in playlist results sit edge to edge.
+            .when(
+                track && style.gap() > 0. && self.playlist_find.is_none(),
+                |d| d.pb(px(style.gap())),
+            )
+            .when(divided || divider, |d| {
+                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
+            })
+            .into_any_element()
+    }
+
+    fn row_content(
+        &mut self,
+        index: usize,
+        style: RowStyle,
+        page: PageLayout,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = self.row_at(index).into_item();
+        let hovered = hovered && self.overlay.is_none();
+        let text_size = page.text_size();
+        let song_table = self.song_table();
         let track = item.track();
         let explicit = item.explicit();
         let wide = item.wide_thumbnail();
@@ -2343,19 +2420,12 @@ impl Music {
             )
         };
         const MENU_WIDTH: f32 = 36.;
-        // A category's results are divided; the web's mixed results are not.
-        let divided =
-            matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
-        let wrap_row = |row| {
-            div().w_full().px(px(inset)).child(row).when(divided, |d| {
-                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
-            })
-        };
         let Item::Track(track) = item else {
             // The web gives titles the menu's room until the row is hovered.
             let menu = self.item_row_menu("collection-menu", index, "music-row", cx);
-            row = row.child(self.row_menu_slot(index, menu, MENU_WIDTH, keyboard_controls));
-            return wrap_row(row).into_any_element();
+            let slot = self.row_menu_slot(index, menu, MENU_WIDTH, keyboard_controls);
+            row = row.child(slot.when(!keyboard_controls && !hovered, |slot| slot.w(px(0.))));
+            return row.into_any_element();
         };
         let track = Rc::new(track);
         let artist_table = style.artist();
@@ -2372,7 +2442,9 @@ impl Music {
         // The duration takes the buttons' place when the pointer leaves the row.
         // Keep the menu anchored until the click on its action has finished.
         let menu_id = ("track-menu", row_id).into();
-        let show_controls = keyboard_controls || self.open_menu_anchor(&menu_id).is_some();
+        let show_controls = keyboard_controls
+            || (hovered && song && !selecting)
+            || self.open_menu_anchor(&menu_id).is_some();
         let table_controls = song_table && style == RowStyle::ArtistTable;
         let narrow = page.tier == Tier::Narrow;
         let duration = (style != RowStyle::Search && !(artist_table && !song_table)).then(|| {
@@ -2442,9 +2514,7 @@ impl Music {
             }
             // Only the checkbox needs the duration's space while the buttons show.
             let width = px(if selectable { 28. } else { 0. });
-            cell.id(("row-duration", row_id))
-                .when(show_controls, |cell| cell.w(width))
-                .group_hover("music-row", move |cell| cell.w(width))
+            cell.when(show_controls, |cell| cell.w(width))
                 .into_any_element()
         });
         // Wide album and playlist rows reserve the controls' space even
@@ -2484,9 +2554,13 @@ impl Music {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .w(px(if row_focused || reserve { width } else { 0. }))
+                    .w(px(if row_focused || hovered || reserve {
+                        width
+                    } else {
+                        0.
+                    }))
                     .when(reserve && !row_focused, |controls| controls.opacity(0.))
-                    .group_hover(group, move |style| style.w(px(width)).opacity(1.))
+                    .group_hover(group, |style| style.opacity(1.))
                     .child(menu.when(!self.quiet_menu_button, |menu| {
                         menu.inset_keyboard_control(self.theme)
                     }));
@@ -2548,9 +2622,7 @@ impl Music {
                             0.
                         }))
                         .when(reserve && !show_controls, |controls| controls.opacity(0.))
-                        .group_hover("music-row", move |style| {
-                            style.w(px(controls_width)).opacity(1.)
-                        })
+                        .group_hover("music-row", |style| style.opacity(1.))
                         .child(
                             div()
                                 .flex()
@@ -2572,20 +2644,7 @@ impl Music {
                 }
             }
         }
-        let divider = if song_table {
-            index + 1 < self.rows.len()
-        } else {
-            artist_table && has_next_item
-        };
-        wrap_row(row)
-            // The web's Find in playlist results sit edge to edge.
-            .when(style.gap() > 0. && self.playlist_find.is_none(), |d| {
-                d.pb(px(style.gap()))
-            })
-            .when(divider, |d| {
-                d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
-            })
-            .into_any_element()
+        row.into_any_element()
     }
 }
 

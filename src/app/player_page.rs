@@ -1821,8 +1821,6 @@ impl Music {
                         let id = (index, column_index * rows + row);
                         if songs {
                             self.related_song(item, id, focus, text_size, window, cx)
-                                .pl(px(if width < 936. { 0. } else { 8. }))
-                                .into_any_element()
                         } else {
                             self.related_card(item, id, focus, column, text_size, window, cx)
                         }
@@ -1966,7 +1964,7 @@ impl Music {
         text_size: f32,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
         let active = matches!(item, Item::Track(_)) && self.item_active(item);
         let art = self
@@ -2025,22 +2023,24 @@ impl Music {
             cx,
             move |view, window, cx| view.open_related_menu(&menu_item, window, cx),
         );
+        let keyboard = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
         let controls = match item {
             Item::Track(track) => {
-                let keyboard =
-                    window.last_input_was_keyboard() && focus.contains_focused(window, cx);
                 self.song_row_controls(track, row_id, "related-row", menu, keyboard, cx)
             }
             _ => menu
+                .w(px(40.))
                 .opacity(0.)
-                .w(px(8.))
-                .group_hover("related-row", |style| style.opacity(1.).w(px(40.)))
+                .group_hover("related-row", |style| style.opacity(1.))
                 .menu_focus_style(self.theme, self.quiet_menu_button, |style| {
-                    style.opacity(1.).w(px(40.))
-                })
-                .into_any_element(),
+                    style.opacity(1.)
+                }),
         };
-        div()
+        let row = div()
+            .w_full()
+            .when(window.viewport_size().width >= px(936.), |row| {
+                row.pl(px(8.))
+            })
             .id(("related-song", row_id))
             .role(Role::ListItem)
             .aria_label(item.spoken_name())
@@ -2083,14 +2083,17 @@ impl Music {
                     ))
                     .child(byline),
             )
-            .child(controls)
             .on_click(cx.listener(move |view, click: &ClickEvent, window, cx| {
                 if !click.is_keyboard() {
                     return;
                 }
                 window.focus(&view.focus, cx);
                 view.open_related(&target, cx)
-            }))
+            }));
+        Self::shelf_song_row(row, controls, px(8.), keyboard)
+            .w_full()
+            .h(px(48.))
+            .into_any_element()
     }
 
     #[expect(
