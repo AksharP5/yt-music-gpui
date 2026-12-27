@@ -1039,10 +1039,11 @@ fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
 #[ignore = "requires a native window with isolated guest data"]
 fn pressing_add_to_queue_keeps_the_song_menu_under_the_pointer() -> Result<()> {
     check_cache_window(async |mut ui| {
-        // First song in Quick picks, then the same action beside a duration in Liked Music.
-        for (route, width, more) in [
-            (Route::Home, 1200., point(px(756.), px(204.))),
-            (Route::Liked, 360., point(px(309.), px(240.))),
+        for (route, width, more, song) in [
+            (Route::Home, 1200., point(px(756.), px(204.)), 0),
+            (Route::Liked, 360., point(px(309.), px(240.)), 0),
+            (Route::Home, 1200., point(px(756.), px(204.)), 3),
+            (Route::Liked, 1200., point(px(1002.), px(244.)), 3),
         ] {
             let expected = ui.update(|view, window, cx| {
                 window.resize(size(px(width), px(750.)));
@@ -1052,16 +1053,29 @@ fn pressing_add_to_queue_keeps_the_song_menu_under_the_pointer() -> Result<()> {
                 if route == Route::Home {
                     view.route = Route::Home;
                     view.page = songs;
+                    // Keep enough shelves below Quick picks to scroll three rows.
+                    view.page.shelves.resize(3, view.page.shelves[0].clone());
                     view.rebuild_rows();
                 } else {
                     view.library.liked = songs.tracks().into();
                     view.navigate(Route::Liked, cx);
                 }
                 cx.notify();
-                view.row_at(0).id().to_owned()
+                view.row_at(song).id().to_owned()
             });
             ui.frame().await;
             ui.hover(more).await;
+            if song != 0 {
+                // Scroll three rows under the pointer without moving it again.
+                ui.dispatch([gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: more,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-192.))),
+                    modifiers: Default::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                    source: gpui::ScrollSource::Pointer,
+                })]);
+                ui.frame().await;
+            }
             ui.click(more, gpui::MouseButton::Left);
             ui.frame().await;
             let add = ui.update(|view, _, _| {
@@ -1078,7 +1092,7 @@ fn pressing_add_to_queue_keeps_the_song_menu_under_the_pointer() -> Result<()> {
                 assert_eq!(
                     view.library.queue.current().map(|song| &song.id),
                     Some(&expected),
-                    "the menu moved during the click at {width} px"
+                    "Add to queue missed song {song} at {width} px"
                 );
             });
         }
