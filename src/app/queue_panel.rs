@@ -159,11 +159,9 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.follow_current_row();
         let floating = self.floating_queue_row(window, cx);
         let rows = self.up_next_layout().rows();
         self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
-        let bounds = self.player_page.queue_bounds.clone();
         // Playing from, Save and Autoplay scroll with the rows on the web, so the
         // list reserves their height, measured on the last frame, as top padding.
         let header = self.player_page.queue_header.get();
@@ -187,9 +185,12 @@ impl Music {
                         // The rows' area before scrolling, below the header and beside the
                         // gutter, less what the stacked page has scrolled out of view.
                         canvas(
-                            move |rect, window, _| {
-                                bounds.set(rect.intersect(&window.content_mask().bounds));
-                            },
+                            cx.processor(|view, rect: Bounds<Pixels>, window, _| {
+                                view.player_page
+                                    .queue_bounds
+                                    .set(rect.intersect(&window.content_mask().bounds));
+                                view.follow_current_row(rect.size.height);
+                            }),
                             |_, _, _, _| {},
                         )
                         .absolute()
@@ -1119,7 +1120,7 @@ impl Music {
 
     /// When another song starts, music.youtube.com centers its row if the row is out
     /// of view and leaves the list alone otherwise, even after the list was scrolled away.
-    fn follow_current_row(&mut self) {
+    fn follow_current_row(&mut self, below_header: Pixels) {
         let queue = &self.library.queue;
         let (Some(index), Some(current)) = (queue.index, queue.current()) else {
             return;
@@ -1130,34 +1131,40 @@ impl Music {
             .replace((index, current.id.clone()));
         // Removing or moving a row above the song shifts its index without starting
         // another song. Only a different song, or another copy of it, is followed.
-        if previous.is_some_and(|(row, id)| {
+        let same_song = previous.is_some_and(|(row, id)| {
             id == current.id
                 && (row == index || queue.tracks.get(row).is_none_or(|track| track.id != id))
-        }) {
-            return;
-        }
+        });
         let scroll = self.player_page.queue_scroll.0.borrow();
         // A scroll asked for this frame, such as opening the page or moving focus, wins.
         // The stacked page, which scrolls as a whole on the web, doesn't follow at all.
         if scroll.deferred_scroll_to_item.is_some() || self.player_page.stacked {
             return;
         }
-        let Some(size) = scroll.last_item_size else {
-            drop(scroll);
-            self.player_page
-                .queue_scroll
-                .scroll_to_item(index, ScrollStrategy::Center);
-            return;
-        };
         // Rows start below the header, which scrolls away with them, so the web's
         // viewport is the header plus GPUI's padded list area.
         let header = self.player_page.queue_header.get();
-        let below_header = size.item.height;
         let row = px(self.up_next_row_height());
         let row_top = row * index as f32;
         let offset = scroll.base_handle.offset();
         let top = -offset.y;
-        if row_top >= top - header && row_top + row <= top + below_header {
+        let bottom = row_top + row - top;
+        if same_song {
+            // Before the list lays out, the handle still has the old height. Only
+            // follow a row that the resize itself would push below the player.
+            if self.player_page.reorder.is_none()
+                && bottom > below_header
+                && scroll
+                    .last_item_size
+                    .is_some_and(|old| bottom <= old.item.height)
+            {
+                scroll
+                    .base_handle
+                    .set_offset(point(offset.x, below_header - row_top - row));
+            }
+            return;
+        }
+        if row_top >= top - header && bottom <= below_header {
             return;
         }
         let end = (row * self.up_next_layout().rows() as f32 - below_header).max(px(0.));
