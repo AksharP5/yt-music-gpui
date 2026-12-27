@@ -382,6 +382,49 @@ fn check_repeated_songs(with_ids: bool) -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn resuming_a_playlist_marks_only_the_saved_copy_as_playing() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let requests = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let (player, requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let mut page = repeated_songs(false);
+            let crate::catalog::Item::Track(first) = &mut page.shelves[0].items[0] else {
+                panic!("Expected a song")
+            };
+            first.details.unavailable = true;
+            view.library.queue.replace(page.tracks(), 0);
+            view.library.queue.playing_from = Some(page.title.clone());
+            let saved = serde_json::to_vec(&view.library.queue).unwrap();
+            view.library.queue = serde_json::from_slice(&saved).unwrap();
+            view.active_id = Some(42);
+            view.playback = crate::app::Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
+                Some(page),
+                cx,
+            );
+            assert!(view.item_active(&view.row_at(1).into_item()));
+            requests
+        });
+        ui.frame().await;
+        let art = point(px(695.), px(314.));
+        ui.hover(art).await;
+        ui.click(art, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.queue.index, Some(1));
+            assert_eq!(requests(), [(0., false)]);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn a_guest_liked_copy_pauses_the_other_playing_copy_from_liked_music() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let requests = ui.update(|view, _, cx| {
