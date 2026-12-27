@@ -2439,15 +2439,13 @@ impl Music {
                 style == RowStyle::Search && track.details.episode.is_none(),
             )
         };
-        // The duration takes the buttons' place when the pointer leaves the row.
-        // Keep the menu anchored until the click on its action has finished.
         let menu_id = ("track-menu", row_id).into();
-        let show_controls = keyboard_controls
-            || (hovered && song && !selecting)
-            || self.open_menu_anchor(&menu_id).is_some();
+        let show_controls = row_focused || hovered || self.open_menu_anchor(&menu_id).is_some();
         let table_controls = song_table && style == RowStyle::ArtistTable;
         let narrow = page.tier == Tier::Narrow;
         let duration = (style != RowStyle::Search && !(artist_table && !song_table)).then(|| {
+            // An unavailable song keeps its duration beside More, even while the menu is open.
+            let show_ratings = show_controls && controls_mode == TrackControls::Full;
             let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
                 track
                     .details
@@ -2480,7 +2478,7 @@ impl Music {
                     .justify_center()
                     .cursor_pointer()
                     .hover(|checkbox| checkbox.bg(gpui::white().opacity(0.1)))
-                    .when(!selecting && !show_controls, |checkbox| {
+                    .when(!selecting && !show_ratings, |checkbox| {
                         checkbox
                             .invisible()
                             .group_hover("music-row", |style| style.visible())
@@ -2504,7 +2502,7 @@ impl Music {
                 .text_color(self.theme.muted)
                 .child(
                     div()
-                        .when(show_controls || selecting, |text| text.invisible())
+                        .when(show_ratings || selecting, |text| text.invisible())
                         .group_hover("music-row", |style| style.invisible())
                         .child(duration),
                 )
@@ -2514,7 +2512,7 @@ impl Music {
             }
             // Only the checkbox needs the duration's space while the buttons show.
             let width = px(if selectable { 28. } else { 0. });
-            cell.when(show_controls, |cell| cell.w(width))
+            cell.when(show_ratings, |cell| cell.w(width))
                 .into_any_element()
         });
         // Wide album and playlist rows reserve the controls' space even
@@ -2554,12 +2552,8 @@ impl Music {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .w(px(if row_focused || hovered || reserve {
-                        width
-                    } else {
-                        0.
-                    }))
-                    .when(reserve && !row_focused, |controls| controls.opacity(0.))
+                    .w(px(if show_controls || reserve { width } else { 0. }))
+                    .when(reserve && !show_controls, |controls| controls.opacity(0.))
                     .group_hover(group, |style| style.opacity(1.))
                     .child(menu.when(!self.quiet_menu_button, |menu| {
                         menu.inset_keyboard_control(self.theme)
