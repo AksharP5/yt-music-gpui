@@ -36,7 +36,42 @@ pub(in crate::app) struct PageCoverage {
 
 pub(super) enum PageChange {
     Confirmed(Box<Mutation>),
+    EditedHeader(EditedHeader),
     PlaylistEdits(PlaylistRefresh, Option<Box<PlaylistMetadata>>),
+}
+
+/// The parts of a playlist's header that YouTube writes from its details.
+#[derive(Clone)]
+pub(super) struct EditedHeader {
+    id: String,
+    subtitle: Option<String>,
+    description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
+}
+
+impl EditedHeader {
+    pub(super) fn new(id: &str, page: &Page) -> Self {
+        let header = page.header.as_ref();
+        Self {
+            id: id.to_owned(),
+            subtitle: header.map(|header| header.subtitle.clone()),
+            description_links: header
+                .map(|header| header.description_links.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn apply(&self, page: &mut Page, route: &Route) -> bool {
+        if matches_playlist(route, &self.id)
+            && let Some(header) = &mut page.header
+        {
+            if let Some(subtitle) = &self.subtitle {
+                header.subtitle.clone_from(subtitle);
+            }
+            header.description_links.clone_from(&self.description_links);
+            return true;
+        }
+        false
+    }
 }
 
 impl PageChange {
@@ -50,6 +85,7 @@ impl PageChange {
         match self {
             Self::Confirmed(mutation) if first_page => patch_page(page, route, &mutation),
             Self::Confirmed(mutation) => patch_rows(page, route, &mutation),
+            Self::EditedHeader(header) => header.apply(page, route),
             Self::PlaylistEdits(refresh, metadata) => {
                 let patched = refresh.apply(page, route, first_page, retained);
                 (first_page && metadata.is_some_and(|metadata| metadata.apply(page, route)))
@@ -935,20 +971,14 @@ impl Music {
         }
     }
 
-    /// The parts of a playlist's header that YouTube writes from its details.
-    pub(super) fn patch_edited_header(&mut self, id: &str, edited: &Page) {
-        let Some(edited) = &edited.header else {
-            return;
-        };
+    pub(super) fn patch_edited_header(&mut self, edited: EditedHeader) {
         for (page, route) in self.visited_pages_mut() {
-            if matches_playlist(route, id)
-                && let Some(header) = &mut page.header
-            {
-                header.subtitle.clone_from(&edited.subtitle);
-                header
-                    .description_links
-                    .clone_from(&edited.description_links);
-            }
+            edited.apply(page, route);
+        }
+        if self.catalog_requests.is_loading(CatalogTarget::Page) {
+            self.sync
+                .page_changes
+                .push(PageChange::EditedHeader(edited));
         }
     }
 

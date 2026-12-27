@@ -1238,7 +1238,7 @@ impl Music {
                         {
                             // The links are ranges of the description as YouTube saved it.
                             description.clone_from(&page.description);
-                            self.patch_edited_header(id, page);
+                            self.patch_edited_header(sync::EditedHeader::new(id, page));
                         }
                         let dismissed = match &mutation {
                             Mutation::DismissCard { dismissal } => {
