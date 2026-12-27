@@ -92,23 +92,21 @@ impl Music {
         event: media_controls::Event,
         cx: &mut Context<Self>,
     ) {
+        use media_controls::{Event, PlaybackStatus};
+
         match event {
-            media_controls::Event::Next => return self.skip_next(cx),
-            media_controls::Event::Previous => self.previous(cx),
-            media_controls::Event::Play
-                if self.transport().status != media_controls::PlaybackStatus::Playing =>
-            {
+            Event::Next => self.skip_next(cx),
+            Event::Previous => self.previous(cx),
+            Event::Play if self.transport().status != PlaybackStatus::Playing => {
                 self.toggle_play(cx)
             }
-            media_controls::Event::Pause
-                if self.transport().status == media_controls::PlaybackStatus::Playing =>
-            {
+            Event::Pause if self.transport().status == PlaybackStatus::Playing => {
                 self.toggle_play(cx)
             }
-            media_controls::Event::Play | media_controls::Event::Pause => {}
-            media_controls::Event::PlayPause => self.toggle_play(cx),
-            media_controls::Event::Stop => self.stop_playback(cx),
-            media_controls::Event::Seek { track_id, offset }
+            Event::Play | Event::Pause => {}
+            Event::PlayPause => self.toggle_play(cx),
+            Event::Stop => self.stop_playback(cx),
+            Event::Seek { track_id, offset }
                 if Some(track_id) == self.active_id && self.seekable =>
             {
                 let seconds = (self.playback_position() + offset).max(0.);
@@ -116,36 +114,32 @@ impl Music {
                 if duration > 0. && seconds > duration {
                     return self.skip_next(cx);
                 }
-                return self.seek_current(seconds, cx);
+                self.seek_current(seconds, cx);
             }
-            media_controls::Event::SetPosition { track_id, seconds }
+            Event::SetPosition { track_id, seconds }
                 if Some(track_id) == self.active_id && self.seekable =>
             {
                 let duration = self.transport().duration;
                 if duration <= 0. || seconds <= duration {
                     self.seek_current(seconds, cx);
                 }
-                return;
             }
-            media_controls::Event::Seek { .. } | media_controls::Event::SetPosition { .. } => {
-                return;
-            }
-            media_controls::Event::Volume(volume) => return self.set_volume(volume, cx),
-            media_controls::Event::Rate(speed) => return self.set_playback_speed(speed, cx),
-            media_controls::Event::LoopStatus(repeat) => return self.set_repeat(repeat, cx),
-            media_controls::Event::Shuffle(shuffle) => {
+            Event::Seek { .. } | Event::SetPosition { .. } => {}
+            Event::Volume(volume) => self.set_volume(volume, cx),
+            Event::Rate(speed) => self.set_playback_speed(speed, cx),
+            Event::LoopStatus(repeat) => self.set_repeat(repeat, cx),
+            Event::Shuffle(shuffle) => {
                 if self.shuffle_state().is_some_and(|active| active != shuffle) {
                     self.shuffle_queue(cx);
                 }
-                return;
             }
-            media_controls::Event::Error(error) => {
+            Event::Error(error) => {
                 self.media_controls = None;
                 self.error = Some(error);
+                self.notify_playback(cx);
             }
             // Bootstrap handles these outside Music.
-            media_controls::Event::Raise | media_controls::Event::Quit => return,
+            Event::Raise | Event::Quit => {}
         }
-        self.notify_playback(cx);
     }
 }
