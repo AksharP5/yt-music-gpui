@@ -1022,6 +1022,9 @@ impl Music {
         device: Option<AudioDevice>,
         cx: &mut Context<Self>,
     ) {
+        if self.library.audio_device == device {
+            return;
+        }
         self.library.audio_device = device;
         self.sync_audio_device();
         self.save_preferences();
