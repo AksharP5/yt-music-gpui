@@ -297,6 +297,46 @@ fn a_playlist_title_stays_clickable_beside_the_controls_at_minimum_width() -> an
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn the_last_song_scrolls_clear_of_the_selection_bar() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            window.resize(size(px(360.), px(480.)));
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
+                Some(repeated_songs(true)),
+                cx,
+            );
+            let first = view.row_at(0).track().unwrap().clone();
+            view.toggle_selected(&first, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            let list = &view.detail_list.state;
+            list.scroll_to(gpui::ListOffset {
+                item_ix: list.item_count() - 1,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        let checkbox = ui.update(|view, _, _| {
+            let list = &view.detail_list.state;
+            let row = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(px(316.), row.top() + px(34.))
+        });
+        ui.click(checkbox, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.is_selected(view.row_at(2).track().unwrap()));
+            assert_eq!(view.selected_songs.len(), 2);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()> {
     check_repeated_songs(true)
 }
