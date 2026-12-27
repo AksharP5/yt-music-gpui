@@ -467,8 +467,15 @@ impl Music {
 
     /// Off, all, one, as the repeat button cycles on the web.
     pub(in crate::app) fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
-        self.library.repeat = self.library.repeat.next();
-        self.save_preferences();
+        self.set_repeat(self.library.repeat.next(), cx);
+    }
+
+    pub(in crate::app) fn set_repeat(&mut self, repeat: Repeat, cx: &mut Context<Self>) {
+        if self.library.repeat == repeat {
+            return;
+        }
+        self.library.repeat = repeat;
+        self.save_preferences_after_input();
         self.notify_playback(cx);
     }
 

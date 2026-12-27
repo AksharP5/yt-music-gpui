@@ -3597,6 +3597,40 @@ fn check_older_watch_reply_after_song_menu_edit(library: bool, refresh: bool) ->
 
 #[test]
 #[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native window and guest data"]
+fn desktop_speed_and_repeat_survive_quitting_before_the_player_replies() -> Result<()> {
+    use crate::{
+        library::{LibraryWriter, Repeat, Store},
+        media_controls::Event,
+        player::PlaybackSpeed,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let (store, _) = Store::load().unwrap();
+            store.save(&view.library).unwrap();
+            view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
+            let (player, commands) = crate::player::record_mpv_commands();
+            view.player = Some(player);
+            let speed = PlaybackSpeed::try_from(1.75).unwrap();
+            for _ in 0..2 {
+                view.desktop_event(Event::Rate(speed), cx);
+                view.desktop_event(Event::LoopStatus(Repeat::One), cx);
+            }
+            drop(view.store.take());
+            let (_, saved) = Store::load().unwrap();
+            assert_eq!(saved.speed, speed);
+            assert_eq!(saved.repeat, Repeat::One);
+            assert_eq!(
+                commands(),
+                [serde_json::json!(["set_property", "speed", 1.75])]
+            );
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn settings_speed_and_radio_shuffle_sync_to_desktop_controls() -> Result<()> {
     use crate::{library::RadioShuffle, media_controls::Event, player::PlaybackSpeed};

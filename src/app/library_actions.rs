@@ -80,6 +80,12 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn save_preferences_after_input(&self) {
+        if let Some(store) = &self.store {
+            store.save_preferences_after_input(&self.library);
+        }
+    }
+
     pub(in crate::app) fn is_liked(&self, track: &Track) -> bool {
         if self.account.is_some() {
             self.ratings

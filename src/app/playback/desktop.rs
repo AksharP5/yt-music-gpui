@@ -128,17 +128,9 @@ impl Music {
                 }
             }
             media_controls::Event::Seek { .. } | media_controls::Event::SetPosition { .. } => {}
-            media_controls::Event::Volume(volume) => {
-                self.set_volume(volume, cx);
-                return;
-            }
-            media_controls::Event::Rate(speed) => {
-                self.player_command(|player| player.set_speed(speed))
-            }
-            media_controls::Event::LoopStatus(repeat) => {
-                self.library.repeat = repeat;
-                self.save_preferences();
-            }
+            media_controls::Event::Volume(volume) => return self.set_volume(volume, cx),
+            media_controls::Event::Rate(speed) => return self.set_playback_speed(speed, cx),
+            media_controls::Event::LoopStatus(repeat) => return self.set_repeat(repeat, cx),
             media_controls::Event::Shuffle(shuffle) => {
                 if self.shuffle_state().is_some_and(|active| active != shuffle) {
                     self.shuffle_queue(cx);
