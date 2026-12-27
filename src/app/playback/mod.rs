@@ -609,9 +609,10 @@ impl Music {
             self.notify_playback(cx);
             return;
         }
+        let displayed = self.playback_position();
         let Some(track_id) = self.active_id else {
             if self.seek_restored(seconds) {
-                self.notify_playback(cx);
+                self.notify_seek(displayed, cx);
             }
             return;
         };
@@ -642,6 +643,7 @@ impl Music {
                         revision,
                         seconds,
                     });
+                    return self.notify_seek(displayed, cx);
                 }
                 Err(error) => self.error = Some(error.to_string()),
             }
@@ -796,8 +798,41 @@ impl Music {
         true
     }
 
-    /// Keep player preparation and desktop controls current even when no frame is drawn.
     pub(in crate::app) fn notify_playback(&mut self, cx: &mut Context<Self>) {
+        self.sync_playback(cx);
+        cx.notify();
+    }
+
+    fn notify_seek(&mut self, displayed: f64, cx: &mut Context<Self>) {
+        self.sync_playback(cx);
+        if self.error.is_some() || (!self.player_bar_shown && !self.player_open) {
+            cx.notify();
+        } else if self.playback_position() != displayed {
+            // The player can confirm a target we already drew, or correct it.
+            self.redraw_position(true, cx);
+        }
+    }
+
+    /// A seek moves the time and the progress bar immediately. Between whole seconds,
+    /// only a change of the highlighted lyric needs a frame.
+    fn redraw_position(&mut self, progress_changed: bool, cx: &mut Context<Self>) {
+        if progress_changed {
+            // This redraw shows the latest buffering too.
+            self.buffered_redraw = None;
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
+        if (progress_changed && self.mobile_page_shows_progress())
+            || (self.player_open
+                && self
+                    .player_page
+                    .lyrics_line_changed(self.current_watch(), self.playback_position()))
+        {
+            self.content_view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Keep player preparation and desktop controls current even when no frame is drawn.
+    fn sync_playback(&mut self, cx: &mut Context<Self>) {
         if let Some(Overlay::Track {
             track,
             queue_entry: Some(entry),
@@ -819,7 +854,6 @@ impl Music {
         self.sync_high_res_position();
         self.publish_desktop();
         self.update_background_lifetime(cx);
-        cx.notify();
     }
 
     /// Whether positions should arrive several times a second, so timed lyrics on screen move
@@ -1314,7 +1348,6 @@ impl Music {
 
     pub(in crate::app) fn player_event(&mut self, event: PlayerEvent, cx: &mut Context<Self>) {
         let mut changed = true;
-        let mut seeked = None;
         match event {
             PlayerEvent::Stopped { track_id } if Some(track_id) == self.active_id => {
                 self.stop_playback(cx);
@@ -1478,21 +1511,7 @@ impl Music {
                 } else if changed && self.library.discord_presence {
                     self.publish_discord();
                 }
-                if changed || previous_changed {
-                    // This redraw shows the latest buffering too.
-                    self.buffered_redraw = None;
-                    self.player_bar.update(cx, |_, cx| cx.notify());
-                    if self.mobile_page_shows_progress() {
-                        self.content_view.update(cx, |_, cx| cx.notify());
-                    }
-                }
-                if self.player_open
-                    && self
-                        .player_page
-                        .lyrics_line_changed(self.current_watch(), seconds)
-                {
-                    self.content_view.update(cx, |_, cx| cx.notify());
-                }
+                self.redraw_position(changed || previous_changed, cx);
                 self.sync_high_res_position();
                 return;
             }
@@ -1501,6 +1520,7 @@ impl Music {
                 revision,
                 result,
             } if Some(track_id) == self.active_id => {
+                let displayed = self.playback_position();
                 let latest = self
                     .pending_seek
                     .is_some_and(|seek| seek.track_id == track_id && seek.revision == revision);
@@ -1518,7 +1538,11 @@ impl Music {
                         self.position = seconds;
                         self.sample_listening();
                         self.checkpoint_listening();
-                        seeked = Some((track_id, seconds));
+                        self.notify_seek(displayed, cx);
+                        if let Some(service) = &self.media_controls {
+                            service.seeked(track_id, seconds);
+                        }
+                        return;
                     }
                     Err(error) if latest => self.error = Some(error),
                     Err(_) => changed = false,
@@ -1621,11 +1645,6 @@ impl Music {
         }
         if changed {
             self.notify_playback(cx);
-        }
-        if let Some((track_id, seconds)) = seeked
-            && let Some(service) = &self.media_controls
-        {
-            service.seeked(track_id, seconds);
         }
     }
 

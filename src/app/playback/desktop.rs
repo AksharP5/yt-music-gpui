@@ -115,9 +115,8 @@ impl Music {
                 let duration = self.transport().duration;
                 if duration > 0. && seconds > duration {
                     return self.skip_next(cx);
-                } else {
-                    self.seek_current(seconds, cx);
                 }
+                return self.seek_current(seconds, cx);
             }
             media_controls::Event::SetPosition { track_id, seconds }
                 if Some(track_id) == self.active_id && self.seekable =>
@@ -126,8 +125,11 @@ impl Music {
                 if duration <= 0. || seconds <= duration {
                     self.seek_current(seconds, cx);
                 }
+                return;
             }
-            media_controls::Event::Seek { .. } | media_controls::Event::SetPosition { .. } => {}
+            media_controls::Event::Seek { .. } | media_controls::Event::SetPosition { .. } => {
+                return;
+            }
             media_controls::Event::Volume(volume) => return self.set_volume(volume, cx),
             media_controls::Event::Rate(speed) => return self.set_playback_speed(speed, cx),
             media_controls::Event::LoopStatus(repeat) => return self.set_repeat(repeat, cx),
