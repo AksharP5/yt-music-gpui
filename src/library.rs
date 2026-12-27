@@ -1780,7 +1780,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_queues_keep_videos_out_of_song_credits() {
+    fn saved_queues_preserve_video_thumbnails_and_song_credits() {
         // A queue file written before videos were marked, as the app saved it then.
         let old: Library = serde_json::from_value(serde_json::json!({
             "queue": {
@@ -1795,11 +1795,13 @@ mod tests {
         .unwrap();
         let song = old.queue.current().unwrap();
         assert_eq!(song.title, "Song");
+        assert!(!song.details.wide_thumbnail);
         assert_eq!(song.credits_id().as_deref(), Some("MPTCabcdefghijk"));
 
         let mut library = Library::default();
         let mut video = track("lmnopqrstuv");
         video.details.video = true;
+        video.details.wide_thumbnail = true;
         assert_eq!(video.credits_id(), None);
         library.queue.replace(vec![video, track("abcdefghijk")], 0);
         // A restored queue is saved again on the next change, then restored on the next launch.
@@ -1807,6 +1809,8 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(library).unwrap()).unwrap()
         };
         let restored = restore(&restore(&library));
+        assert!(restored.queue.tracks[0].details.wide_thumbnail);
+        assert!(!restored.queue.tracks[1].details.wide_thumbnail);
         assert_eq!(restored.queue.tracks[0].credits_id(), None);
         assert_eq!(
             restored.queue.tracks[1].credits_id().as_deref(),
