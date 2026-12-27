@@ -562,12 +562,19 @@ fn scrollbar(
     let source = music.clone();
     canvas(
         move |_, window, cx| {
+            let source = source.upgrade()?;
+            let music = source.read(cx);
             let ScrollbarArea {
                 scroller,
                 spans_window,
                 visit,
                 seek,
-            } = source.upgrade()?.read(cx).scrollbar_area(surface, window)?;
+            } = music.scrollbar_area(surface, window)?;
+            let covered = match surface {
+                Surface::Page => music.overlay.is_some() || music.guide_drawer,
+                Surface::Guide => music.overlay.is_some(),
+                Surface::Dialog => false,
+            };
             let now = Instant::now();
             let mut bar = state.borrow_mut();
             let (offset, max) = scroller.position();
@@ -586,7 +593,7 @@ fn scrollbar(
             };
             let height = track.size.height;
             let opacity = bar.opacity(now, always_shown);
-            if max <= px(0.) || viewport.size.height <= px(0.) || opacity == 0. {
+            if covered || max <= px(0.) || viewport.size.height <= px(0.) || opacity == 0. {
                 bar.hovered = false;
                 if bar.press.take().is_some() {
                     scroller.set_dragging(false);

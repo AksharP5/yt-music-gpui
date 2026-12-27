@@ -1626,6 +1626,37 @@ fn dragging_the_seek_thumb_seeks_to_its_released_position() -> anyhow::Result<()
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn clicking_the_dialog_backdrop_leaves_the_playlist_in_place() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (list, edge) = ui.update(|view, window, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPLscroll", "Playlist"));
+            view.page = page(80, false);
+            view.rebuild_rows();
+            view.open_overlay(Overlay::Help, window, cx);
+            let size = window.viewport_size();
+            (
+                view.detail_list.state.clone(),
+                point(size.width - px(4.), size.height - px(80.)),
+            )
+        });
+        ui.frame().await;
+        ui.hover(edge).await;
+        ui.click(edge, MouseButton::Left);
+        ui.frame().await;
+        assert_eq!(list.scroll_px_offset_for_scrollbar().y, px(0.));
+        ui.update(|view, _, _| assert!(view.overlay.is_none()));
+
+        if crate::app::scrolling::scrollbars_always_shown() {
+            ui.hover(edge).await;
+            ui.click(edge, MouseButton::Left);
+            ui.frame().await;
+            assert!(list.scroll_px_offset_for_scrollbar().y < px(0.));
+        }
+    })
+}
+
 /// The phone-width player bar has no seek bar, so the page scrollbar keeps the strip a wider
 /// window's seek bar took.
 #[test]
