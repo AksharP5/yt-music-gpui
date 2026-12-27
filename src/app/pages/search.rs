@@ -100,6 +100,7 @@ impl Music {
                 .is_some_and(|track| track.details.wide_thumbnail);
             let shape = ArtworkShape::Rounded(2.);
             self.row_thumbnail(item.thumbnail(), art_size, shape, wide, None, false)
+                .into_any_element()
         };
         let art = div()
             .relative()
@@ -138,14 +139,16 @@ impl Music {
                 .clone();
             // Keyboard focus anywhere in the row reveals what hovering it does.
             let focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
-            let art = self.row_thumbnail(
-                item.thumbnail(),
-                56.,
-                ArtworkShape::Square,
-                track.is_some_and(|track| track.details.wide_thumbnail),
-                (!active).then_some("featured-row"),
-                focused,
-            );
+            let art = self
+                .row_thumbnail(
+                    item.thumbnail(),
+                    56.,
+                    ArtworkShape::Square,
+                    track.is_some_and(|track| track.details.wide_thumbnail),
+                    (!active).then_some("featured-row"),
+                    focused,
+                )
+                .into_any_element();
             let art = if active {
                 self.current_song_button(art, true, 24., cx)
             } else if song {
