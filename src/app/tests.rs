@@ -512,7 +512,7 @@ fn acknowledged_library_changes_update_visible_songs_without_copying_the_queue()
     let mut page = super::sync::tests::page(1, false);
     let mut queue = Queue::default();
     queue.replace(page.tracks(), 0);
-    page.shelves[0].items[0] = Item::Track(song.clone());
+    page.shelves[0].items[0] = Item::from(song.clone());
     let mut back = page.clone();
     let snapshot = queue.tracks.clone();
     let mut ratings = HashMap::new();
@@ -546,7 +546,7 @@ fn playlist_move_targets_use_occurrences_and_respect_the_loaded_boundary() {
         }))
         .unwrap();
         track.details.set_video_id = occurrence.map(str::to_owned);
-        Item::Track(track)
+        Item::from(track)
     };
     let more = || Item::Navigation(BrowseLink::new("VLrelated", "Related"));
     let mut rows = [

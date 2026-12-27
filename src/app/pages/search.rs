@@ -339,7 +339,7 @@ impl Music {
                                     }
                                     return;
                                 }
-                                view.playlist_picker(vec![track.clone()], window, cx);
+                                view.playlist_picker(vec![track.as_ref().clone()], window, cx);
                             },
                         )),
                     );

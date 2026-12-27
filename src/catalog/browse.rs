@@ -6,7 +6,7 @@ use super::{
     podcast::podcast_controls,
     types::{
         ArtistRecommendations, ArtistSubscription, BrowseChoice, BrowseLink, Continuation,
-        DescriptionSection, HeaderArtist, Item, LibraryFilters, Page, PageHeader, PlaylistTarget,
+        DescriptionSection, HeaderArtist, LibraryFilters, Page, PageHeader, PlaylistTarget,
         SortChoice,
     },
 };
@@ -303,7 +303,9 @@ pub(super) struct AlbumMetadata {
 impl AlbumMetadata {
     pub(super) fn apply(&self, page: &mut Page) {
         for item in page.shelves.iter_mut().flat_map(|shelf| &mut shelf.items) {
-            let Item::Track(track) = item else { continue };
+            let Some(track) = item.track_mut() else {
+                continue;
+            };
             if track.details.episode.is_some() {
                 continue;
             }

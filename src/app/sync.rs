@@ -644,7 +644,7 @@ fn insert_saved_song(page: &mut Page, route: &Route, mutation: &Mutation) {
             }
             _ => {}
         }
-        page.shelves[0].items.insert(0, Item::Track(track));
+        page.shelves[0].items.insert(0, Item::from(track));
     }
 }
 
@@ -715,9 +715,10 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
             match item {
                 Item::Track(current) => match mutation {
                     Mutation::RateSong { track, rating } if current.id == track.id => {
-                        current.details.rating = Some(*rating)
+                        Arc::make_mut(current).details.rating = Some(*rating)
                     }
                     Mutation::SongLibrary { track, save } if current.id == track.id => {
+                        let current = Arc::make_mut(current);
                         current
                             .details
                             .set_library_from(&track.details, Some(*save));
@@ -728,14 +729,14 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
                         }
                     }
                     Mutation::EpisodeForLater { track, save } if current.id == track.id => {
-                        if let Some(episode) = &mut current.details.episode {
+                        if let Some(episode) = &mut Arc::make_mut(current).details.episode {
                             episode.saved_for_later = Some(*save);
                         }
                     }
                     Mutation::RemoveFromPlaylist { id, video_id, .. }
                         if id.trim_start_matches("VL") == "SE" && current.id == *video_id =>
                     {
-                        if let Some(episode) = &mut current.details.episode {
+                        if let Some(episode) = &mut Arc::make_mut(current).details.episode {
                             episode.saved_for_later = Some(false);
                         }
                     }
@@ -948,7 +949,8 @@ fn finish_playlist_additions(page: &mut Page) -> bool {
                     .as_mut()
                     .is_none_or(|ids| ids.remove(&track.details.set_video_id))
             })
-            .map(|track| Item::Track(Track::clone(track))),
+            .cloned()
+            .map(Item::Track),
     );
     true
 }
@@ -1923,7 +1925,7 @@ pub(super) mod tests {
         let mut page = crate::catalog::parse_page(&json!({"contents":[],"nextContinuationData":if continuation { json!({"continuation":"next"}) } else { serde_json::Value::Null }}), "Playlist").unwrap();
         page.shelves.push(Shelf { rows_per_column: None, strapline: String::new(), link: None, title: "Songs".into(), thumbnail: None, layout: ShelfLayout::Songs, more: None, items:(0..count).map(|index| {
             let mut track: Track = serde_json::from_value(json!({"id":format!("{index:011}"),"title":format!("Song {}",index+1),"artist":"Synthetic artist"})).unwrap();
-            track.details.set_video_id = Some(format!("occurrence-{index}")); Item::Track(track)
+            track.details.set_video_id = Some(format!("occurrence-{index}")); Item::from(track)
         }).collect() });
         page
     }
@@ -2298,9 +2300,9 @@ pub(super) mod tests {
             Some("tail"),
             true,
         );
-        let Item::Track(repeated) = &mut loaded.shelves[1].items[2] else {
-            panic!("track fixture")
-        };
+        let repeated = loaded.shelves[1].items[2]
+            .track_mut()
+            .expect("track fixture");
         repeated.id = format!("{:011}", 3);
         let mut coverage = PageCoverage {
             first_page_len: 1,
@@ -2909,7 +2911,7 @@ pub(super) mod tests {
         let mut mped_page = Page {
             shelves: vec![Shelf {
                 layout: ShelfLayout::Songs,
-                items: vec![Item::Track(episode.clone())],
+                items: vec![Item::from(episode.clone())],
                 ..Default::default()
             }],
             ..Default::default()

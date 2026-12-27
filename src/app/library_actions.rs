@@ -41,7 +41,7 @@ impl Music {
                 _ => None,
             })
         {
-            track.details.rating = ratings.get(&track.id).copied();
+            Arc::make_mut(track).details.rating = ratings.get(&track.id).copied();
         }
     }
 
@@ -64,7 +64,7 @@ impl Music {
                 _ => None,
             })
         {
-            track.details.rating = rating(track);
+            Arc::make_mut(track).details.rating = rating(track);
         }
     }
 

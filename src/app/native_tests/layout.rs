@@ -1304,7 +1304,7 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
             .unwrap()
             .header;
             for item in &mut playlist.shelves[0].items {
-                if let crate::catalog::Item::Track(track) = item {
+                if let Some(track) = item.track_mut() {
                     track.title = title.clone();
                     // A self-titled song still has two separate tooltip targets.
                     track.artist = title.clone();
@@ -1371,7 +1371,7 @@ fn a_hebrew_titles_tooltip_reads_left_to_right_like_its_row() -> anyhow::Result<
             view.sidebar_collapsed = true;
             let mut playlist = page(8, false);
             for item in &mut playlist.shelves[0].items {
-                if let crate::catalog::Item::Track(track) = item {
+                if let Some(track) = item.track_mut() {
                     track.title = title.to_owned();
                 }
             }
@@ -1407,9 +1407,9 @@ fn clicking_an_artist_credit_leaves_no_tooltip_on_the_artist_page() -> anyhow::R
     check_cache_window(async |mut ui| {
         let mut songs = page(1, false);
         let artist = BrowseLink::new("UCartist", "Synthetic artist");
-        let crate::catalog::Item::Track(track) = &mut songs.shelves[0].items[0] else {
-            panic!("expected a song");
-        };
+        let track = songs.shelves[0].items[0]
+            .track_mut()
+            .expect("expected a song");
         track
             .details
             .credits

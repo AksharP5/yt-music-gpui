@@ -1021,7 +1021,7 @@ impl Music {
             shelf.items.iter().find_map(|item| {
                 item.playable_track()
                     .filter(|track| watch.video_id() == Some(track.id.as_str()))
-                    .cloned()
+                    .map(|track| track.as_ref().clone())
             })
         });
         let Some(mut track) = first else {

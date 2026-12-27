@@ -225,7 +225,7 @@ impl Rows {
 
     pub(in crate::app) fn get<'a>(&'a self, shelves: &'a [Shelf], row: usize) -> Option<Row<'a>> {
         match &self.guest {
-            Some(GuestRows::Likes(songs)) => songs.get(row).map(|song| Row::Track(song)),
+            Some(GuestRows::Likes(songs)) => songs.get(row).map(Row::Track),
             Some(GuestRows::Saved(cards)) => cards.get(row).map(|card| Row::Collection(card)),
             None => self.shelf_item(shelves, row).map(Row::from),
         }
@@ -252,7 +252,7 @@ impl Rows {
         songs
             .iter()
             .skip(start)
-            .map(|song| Row::Track(song))
+            .map(Row::Track)
             .chain(cards.iter().skip(start).map(|card| Row::Collection(card)))
     }
 
@@ -2146,7 +2146,7 @@ mod tests {
     }
 
     fn track_item(id: &str) -> Item {
-        Item::Track(Track {
+        Item::from(Track {
             id: id.into(),
             title: id.into(),
             artist: String::new(),

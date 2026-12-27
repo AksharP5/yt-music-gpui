@@ -1735,7 +1735,10 @@ impl Music {
                 if !carousel && !(featured && item_index <= 3) {
                     let row = first + item_index;
                     if let (Some(id), Item::Track(track)) = (&playlist, item) {
-                        track.details.playlist_row = Some((id.clone(), row));
+                        let position = (id.clone(), row);
+                        if track.details.playlist_row.as_ref() != Some(&position) {
+                            Arc::make_mut(track).details.playlist_row = Some(position);
+                        }
                     }
                     self.list_rows.push(ListRow::Item(row));
                 }
@@ -1805,7 +1808,8 @@ impl Music {
                 self.library
                     .recent
                     .iter()
-                    .map(|track| Item::Track(track.as_ref().clone()))
+                    .cloned()
+                    .map(Item::Track)
                     .collect(),
                 None,
             ),

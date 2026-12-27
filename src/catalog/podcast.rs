@@ -245,7 +245,7 @@ pub(super) fn apply_episode_page(page: &mut Page, data: &Value, browse_id: &str)
             .description
             .clone();
         page.shelves = vec![Shelf {
-            items: vec![Item::Track(track)],
+            items: vec![Item::from(track)],
             layout: ShelfLayout::Songs,
             ..Default::default()
         }];
@@ -261,7 +261,7 @@ pub(super) fn apply_episode_page(page: &mut Page, data: &Value, browse_id: &str)
 
 pub(super) fn associate_show(page: &mut Page, show_id: &str, title: &str) {
     for item in page.shelves.iter_mut().flat_map(|shelf| &mut shelf.items) {
-        if let Item::Track(track) = item
+        if let Some(track) = item.track_mut()
             && let Some(episode) = &mut track.details.episode
             && episode.show_id.is_none()
         {

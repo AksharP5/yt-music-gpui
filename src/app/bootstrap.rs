@@ -809,7 +809,9 @@ impl Music {
                         view.toggle_dislike(track, window, cx);
                     }
                     SearchBoxEvent::Menu(item) => match item.as_ref().clone() {
-                        Item::Track(track) => view.open_track_menu(track, None, window, cx),
+                        Item::Track(track) => {
+                            view.open_track_menu(Arc::unwrap_or_clone(track), None, window, cx)
+                        }
                         Item::Collection(collection) => {
                             view.open_collection_menu(collection, window, cx)
                         }

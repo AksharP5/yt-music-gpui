@@ -1141,7 +1141,7 @@ fn startup_result(job: &Job) -> CatalogResult {
     let mut page = crate::app::sync::tests::page(3, false);
     page.title = "Restored Home".into();
     for item in &mut page.shelves[0].items {
-        if let Item::Track(track) = item {
+        if let Some(track) = item.track_mut() {
             track.details.rating = Some(Rating::Like);
         }
     }

@@ -1333,7 +1333,7 @@ mod focus_return {
             link: None,
             title: String::new(),
             thumbnail: None,
-            items: vec![Item::Track(track)],
+            items: vec![Item::from(track)],
             layout: ShelfLayout::Songs,
             more: None,
         }];
@@ -2557,7 +2557,7 @@ fn shift_tab_reveals_the_last_country_at_fractional_scale() -> anyhow::Result<()
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
-    use crate::{app::Music, catalog::Item};
+    use crate::app::Music;
     use gpui::{px, size};
 
     check_cache_window(async |mut ui| {
@@ -2580,9 +2580,9 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
             view.page =
                 crate::app::sync::tests::response(&[("Songs", vec![0, 1, 2, 3])], None, true);
             view.page.editable = true;
-            let Item::Track(song) = &mut view.page.shelves[0].items[1] else {
-                panic!("Expected a song");
-            };
+            let song = view.page.shelves[0].items[1]
+                .track_mut()
+                .expect("Expected a song");
             song.details.add_library = Some("test-save".into());
             song.details.album_id = Some("MPREcompact".into());
             song.details.artist_id = Some("UCcompact".into());
@@ -2855,7 +2855,7 @@ fn queue_menu_actions_show_the_first_song_without_starting_playback() -> anyhow:
 #[ignore = "requires a private native desktop and D-Bus"]
 fn tab_moves_past_the_visible_podcast_episodes() -> anyhow::Result<()> {
     use crate::app::sync::tests::response;
-    use crate::catalog::{EpisodeContext, Item};
+    use crate::catalog::EpisodeContext;
     use gpui::px;
 
     check_cache_window(async |mut ui| {
@@ -2880,9 +2880,7 @@ fn tab_moves_past_the_visible_podcast_episodes() -> anyhow::Result<()> {
             .unwrap()
             .header;
             for item in &mut page.shelves[0].items {
-                let Item::Track(track) = item else {
-                    panic!("Expected an episode");
-                };
+                let track = item.track_mut().expect("Expected an episode");
                 track.details.episode = Some(Box::new(EpisodeContext {
                     description: "More about this episode.".into(),
                     duration_text: "40 min".into(),
@@ -3029,7 +3027,7 @@ fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
 #[ignore = "requires a private native desktop and D-Bus"]
 fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
     use crate::app::sync::tests::response;
-    use crate::catalog::{EpisodeContext, Item};
+    use crate::catalog::EpisodeContext;
     use gpui::px;
 
     check_cache_window(async |mut ui| {
@@ -3058,9 +3056,9 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
             .unwrap()
             .header;
             assert!(page.header.is_some());
-            let Item::Track(track) = &mut page.shelves[0].items[0] else {
-                panic!("Expected an episode");
-            };
+            let track = page.shelves[0].items[0]
+                .track_mut()
+                .expect("Expected an episode");
             track.details.episode = Some(Box::new(EpisodeContext {
                 description,
                 description_links: vec![
@@ -3238,7 +3236,7 @@ pub(in crate::app) fn observe_episode_notes(layout: &gpui::TextLayout, cx: &mut 
 #[ignore = "requires a native window and isolated guest data"]
 fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::Result<()> {
     use crate::app::sync::tests::response;
-    use crate::catalog::{EpisodeContext, Item};
+    use crate::catalog::EpisodeContext;
     use gpui::{MouseButton, px};
 
     check_cache_window(async |mut ui| {
@@ -3260,9 +3258,9 @@ fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::R
             )
             .unwrap()
             .header;
-            let Item::Track(track) = &mut episode_page.shelves[0].items[0] else {
-                panic!("Expected an episode");
-            };
+            let track = episode_page.shelves[0].items[0]
+                .track_mut()
+                .expect("Expected an episode");
             track.details.episode = Some(Box::new(EpisodeContext {
                 description: "Jump to 07:16".into(),
                 description_timestamps: vec![(8..13, 436)],

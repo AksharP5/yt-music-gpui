@@ -187,9 +187,7 @@ fn playlist_add_does_not_copy_a_saved_song_from_an_invalidated_page() -> Result<
                 cx,
             );
             let mut unsaved = page("Unsaved song", "search-tail");
-            let crate::catalog::Item::Track(track) = &mut unsaved.shelves[0].items[0] else {
-                panic!()
-            };
+            let track = unsaved.shelves[0].items[0].track_mut().unwrap();
             track.details.in_library = Some(false);
             let mut track = track.clone();
             reply(view, unsaved, cx);
@@ -740,7 +738,7 @@ fn confirmed_edits_keep_other_saved_pages_opening_at_once() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_dismissed_home_card_leaves_and_undo_puts_it_back_in_its_place() -> Result<()> {
-    use crate::catalog::{Dismissal, DismissalKind, DismissalUndo, Item};
+    use crate::catalog::{Dismissal, DismissalKind, DismissalUndo};
 
     check_cache(|view, window, cx| {
         let (commands, sent) = async_channel::unbounded();
@@ -770,9 +768,9 @@ fn a_dismissed_home_card_leaves_and_undo_puts_it_back_in_its_place() -> Result<(
         };
         view.navigate(Route::Home, cx);
         let mut home = page("Home", "home-tail");
-        let Item::Track(card) = &mut home.shelves[0].items[1] else {
-            panic!("Expected a song card")
-        };
+        let card = home.shelves[0].items[1]
+            .track_mut()
+            .expect("Expected a song card");
         card.details.dismissals = [dismissal.clone()].into();
         reply(view, home, cx);
         let before = ids(view);
@@ -1569,16 +1567,16 @@ fn playlist_edits_and_account_switches_keep_stale_pages_off_disk() -> Result<()>
         view.navigate(Route::Explore, cx);
         let key = CacheKey::browse_id("VLPLedited");
         assert!(view.disk_page_cache.has_entry(&view.cache_scope(), key));
-        let song = view.row_items().find_map(|item| match item {
-            crate::catalog::Row::Track(track) => Some(track.clone()),
-            _ => None,
-        });
+        let video_id = view
+            .row_items()
+            .find_map(|item| item.track().map(|track| track.id.clone()))
+            .unwrap_or_default();
         confirm(
             view,
             window,
             Mutation::RemoveFromPlaylist {
                 id: "PLedited".into(),
-                video_id: song.map_or_else(String::new, |song| song.id),
+                video_id,
                 set_video_id: "occurrence".into(),
             },
             cx,
@@ -4324,7 +4322,7 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
                 .enumerate()
                 .map(|(index, mut track)| {
                     track.details.set_video_id = Some(format!("created-occurrence-{index}"));
-                    crate::catalog::Item::Track(track)
+                    crate::catalog::Item::from(track)
                 })
                 .collect();
             view.account_event(
@@ -4918,9 +4916,9 @@ fn an_unavailable_songs_menu_stays_on_its_button_in_a_narrow_playlist() -> Resul
             view.route = Route::Browse(BrowseLink::new("VLtest", "Editable playlist"));
             view.page = super::sync::playlist(5, false, "5 songs");
             view.page.editable = true;
-            let crate::catalog::Item::Track(track) = &mut view.page.shelves[0].items[1] else {
-                panic!("Expected a playlist song");
-            };
+            let track = view.page.shelves[0].items[1]
+                .track_mut()
+                .expect("Expected a playlist song");
             track.details.unavailable = true;
             track.duration = Some(203);
             view.rebuild_rows();
@@ -4948,8 +4946,6 @@ fn an_unavailable_songs_menu_stays_on_its_button_in_a_narrow_playlist() -> Resul
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_song_menu_moves_the_selected_occurrence_across_shelves() -> Result<()> {
-    use crate::catalog::Item;
-
     check_cache_window(async |mut ui| {
         let (commands, submitted) = async_channel::bounded(2);
         for (offset, destination) in [(5, "occurrence-0"), (6, "occurrence-3")] {
@@ -4964,9 +4960,9 @@ fn playlist_song_menu_moves_the_selected_occurrence_across_shelves() -> Result<(
                 );
                 view.page.editable = true;
                 // Two occurrences of the same video, each with its own playlist ID.
-                let Item::Track(duplicate) = &mut view.page.shelves[0].items[1] else {
-                    panic!("The fixture must contain song rows");
-                };
+                let duplicate = view.page.shelves[0].items[1]
+                    .track_mut()
+                    .expect("The fixture must contain song rows");
                 duplicate.id = "00000000000".into();
                 view.rebuild_rows();
                 view.open_item_menu(1, window, cx);
@@ -5129,9 +5125,9 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
             .header;
             assert!(view.page.header.is_some());
             view.page.editable = true;
-            let crate::catalog::Item::Track(duplicate) = &mut view.page.shelves[0].items[1] else {
-                panic!("Expected a song");
-            };
+            let duplicate = view.page.shelves[0].items[1]
+                .track_mut()
+                .expect("Expected a song");
             duplicate.id = "00000000000".into();
             view.rebuild_rows();
             cx.notify();
