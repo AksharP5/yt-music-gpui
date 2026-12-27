@@ -4,21 +4,32 @@
 use super::*;
 use std::cell::RefCell;
 
-/// GPUI's scroll_to_item uses the previous viewport on resize. Keep a visible
-/// choice on screen without pulling a manually scrolled menu back to it.
 pub(crate) fn keep_menu_focus(
     scroll: &ScrollHandle,
     height: Pixels,
     focused: impl FnOnce() -> Option<usize>,
 ) {
+    keep_scroll_focus(scroll, Axis::Vertical, height, px(0.), focused);
+}
+
+/// GPUI's scroll_to_item uses the previous viewport on resize. Keep a visible
+/// choice on screen without pulling a manually scrolled list back to it.
+pub(in crate::app) fn keep_scroll_focus(
+    scroll: &ScrollHandle,
+    axis: Axis,
+    length: Pixels,
+    inset: Pixels,
+    focused: impl FnOnce() -> Option<usize>,
+) {
     let previous = scroll.bounds();
-    if height < previous.size.height
-        && let Some(row) = focused().and_then(|index| scroll.bounds_for_item(index))
+    let old_length = previous.size.along(axis);
+    if length < old_length
+        && let Some(item) = focused().and_then(|index| scroll.bounds_for_item(index))
     {
         let offset = scroll.offset();
-        let bottom = row.bottom() + offset.y - previous.top();
-        if bottom > height && bottom <= previous.size.height {
-            scroll.set_offset(point(offset.x, offset.y + height - bottom));
+        let end = (item.bottom_right() + offset - previous.origin).along(axis) + inset;
+        if end > length && end <= old_length {
+            scroll.set_offset(offset.apply_along(axis, |start| start + length - end));
         }
     }
 }
