@@ -2244,6 +2244,50 @@ fn home_reaches_the_queue_controls_in_a_short_tile() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_short_desktop_tile_keeps_the_video_and_the_first_song_visible() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.network = crate::app::window::Network::Offline(
+                std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(1))
+                    .unwrap(),
+            );
+            view.library.queue.replace(page(30, false).tracks(), 29);
+            view.library.queue.playing_from = Some("Synthetic playlist".into());
+            view.library.video = true;
+            view.toggle_player_page(cx);
+        });
+        // At the narrower width the Autoplay description wraps to two lines.
+        for (width, height) in [(1920., 281.), (936., 426.)] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+            ui.frame().await;
+            ui.key("home").await;
+            ui.frame().await;
+            let first = ui.update(|view, win, _| {
+                let video = view.player_page.video_bounds.get().expect("visible video");
+                let list = view.player_page.queue_bounds.get();
+                assert!(video.size.height >= px(90.), "{video:?}");
+                assert!(
+                    win.pixel_snap(list.size.height) >= win.pixel_snap(px(57.)),
+                    "{list:?}"
+                );
+                list.origin + point(px(72.), px(26.))
+            });
+            ui.click(first, MouseButton::Right);
+            ui.update(|view, _, _| {
+                let Some(Overlay::Track { track, .. }) = view.overlay_kind() else {
+                    panic!("expected the first queued song's menu");
+                };
+                assert_eq!(track.id, view.library.queue.tracks[0].id);
+            });
+            ui.key("escape").await;
+        }
+    })
+}
+
 /// A Hyprland tile can be shorter than the app's requested minimum. The video
 /// used to have zero height there, and the title covered the collapse button.
 #[test]

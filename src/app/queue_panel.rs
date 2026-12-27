@@ -7,8 +7,31 @@ use crate::catalog::CreditRun;
 const ROW_HEIGHT: f32 = 57.;
 /// Below 616 px the web's rows are 64 px, with 48 px art and no divider.
 const PHONE_ROW_HEIGHT: f32 = 64.;
+pub(super) const DEFAULT_HEADER: f32 = 132.;
+const AUTOPLAY_LINE: f32 = 18.;
 const COMPACT_SOURCE: f32 = 40.;
 const COMPACT_FILTERS: f32 = 36.;
+const COMPACT_HEADER: f32 = COMPACT_SOURCE + COMPACT_FILTERS;
+pub(super) const MIN_QUEUE_HEIGHT: f32 = COMPACT_HEADER + ROW_HEIGHT;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueueHeader {
+    Full,
+    Compact,
+    Beside,
+}
+
+impl QueueHeader {
+    pub(super) fn above(height: f32) -> Self {
+        // In narrow panels the Autoplay description wraps onto a second line.
+        if height < DEFAULT_HEADER + AUTOPLAY_LINE + ROW_HEIGHT {
+            Self::Compact
+        } else {
+            Self::Full
+        }
+    }
+}
+
 /// The web's grey for Up next's artists, durations and Autoplay description.
 const SECONDARY: u32 = 0xaaaaaa;
 /// The width the web's scrollbar takes from the rows when it is always shown. Its
@@ -158,6 +181,7 @@ impl Music {
 
     pub(in crate::app) fn up_next(
         &mut self,
+        placement: QueueHeader,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -168,13 +192,12 @@ impl Music {
         // list reserves their height, measured on the last frame, as top padding.
         // The header hangs above row zero. If its padding fills the list, GPUI
         // draws no rows at the top and the header itself becomes unreachable.
-        let compact = self.compact_player_sheet(window);
-        if compact {
-            self.player_page
-                .queue_header
-                .set(px(COMPACT_SOURCE + COMPACT_FILTERS));
-        }
-        let header = self.player_page.queue_header.get();
+        let header = match placement {
+            QueueHeader::Beside => px(0.),
+            QueueHeader::Compact => px(COMPACT_HEADER),
+            QueueHeader::Full => self.player_page.queue_header.get(),
+        };
+        self.player_page.queue_header.set(header);
         let theme = self.theme;
         let gutter = if scrolling::scrollbars_always_shown() {
             px(SCROLLBAR_GUTTER)
@@ -222,7 +245,7 @@ impl Music {
                                 range
                                     .map(|row| {
                                         let element = view.up_next_list_row(row, text, cx);
-                                        if row > 0 {
+                                        if row > 0 || placement == QueueHeader::Beside {
                                             return element;
                                         }
                                         // The header hangs above the first row, in the list's
@@ -236,7 +259,10 @@ impl Music {
                                                     .bottom_full()
                                                     .left_0()
                                                     .right_0()
-                                                    .child(view.up_next_header(compact, cx)),
+                                                    .child(view.up_next_header(
+                                                        placement == QueueHeader::Compact,
+                                                        cx,
+                                                    )),
                                             )
                                             .child(element)
                                             .into_any_element()
@@ -331,7 +357,7 @@ impl Music {
         }
     }
 
-    fn up_next_header(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn up_next_header(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let save_bounds = HintAnchor::default();
         let measured = save_bounds.clone();
@@ -500,7 +526,7 @@ impl Music {
                         label.child(
                             div()
                                 .text_size(px(12.))
-                                .line_height(px(18.))
+                                .line_height(px(AUTOPLAY_LINE))
                                 .text_color(rgb(SECONDARY))
                                 .child("Add similar content to the end of the queue"),
                         )
