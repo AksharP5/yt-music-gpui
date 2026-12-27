@@ -1,8 +1,8 @@
 # Performance
 
-The [v0.2.94 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.94) is **26.0 MB**. The timings below identify the build tested in each run.
+The [v0.2.95 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.95) is **26.0 MB**. The timings below identify the build tested in each run.
 
-[Startup and playback](#startup-and-playback) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
+[Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
 ## Startup and playback
 
@@ -17,6 +17,17 @@ The [v0.2.94 Linux executable](https://github.com/AksharP5/yt-music-gpui/release
 These timings come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and both Home timings measure elapsed time from launch over eight runs each. Home can appear before artwork finishes loading.
 
 The resume and Next tests each ran seven times via MPRIS with muted output. The resume test sent Play about five seconds after Home appeared and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
+
+## Playback controls
+
+| Median time from keypress to the next frame | v0.2.94 | v0.2.95 |
+| --- | ---: | ---: |
+| Seek forward five seconds (`Right`) | 4.84&nbsp;ms | **3.63&nbsp;ms** |
+| Change repeat mode (`r`) | 4.77&nbsp;ms | **3.60&nbsp;ms** |
+
+We alternated the published Linux builds for six runs each with 10,000 songs liked and queued. Each run started on Liked Music, paused and offline in guest mode. We timed 20 presses of `Right` and 12 of `r` from the Wayland key event to the next frame submitted to Sway (1200 × 750). We checked each position and repeat mode through MPRIS.
+
+After a volume change, the [library writer](https://github.com/AksharP5/yt-music-gpui/pull/1321) made **128 write calls** per save, down from 1,022. Both versions wrote 8.36 MB. These are medians over 24 saves per build on Btrfs.
 
 ## Liked Music
 
