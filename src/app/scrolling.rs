@@ -844,9 +844,13 @@ impl Music {
         let control_focused = window
             .focused(cx)
             .is_some_and(|focused| focused != self.focus);
-        self.guide_takes_scroll_keys = self.sidebar_focus.focused(window).is_some()
-            || (self.guide_takes_scroll_keys && !control_focused);
-        if self.guide_drawer || self.guide_takes_scroll_keys {
+        let guide_shown = self.guide_shown(window);
+        if guide_shown && self.sidebar_focus.focused(window).is_some() {
+            self.guide_scroll_origin = Some(window.mouse_position());
+        } else if !guide_shown || control_focused {
+            self.guide_scroll_origin = None;
+        }
+        if self.guide_drawer || self.guide_scroll_origin.is_some() {
             return Some((Surface::Guide, guide));
         }
         let page = self.scroll_areas.page.clone();
@@ -854,7 +858,7 @@ impl Music {
             return page.map(|scroller| (Surface::Page, scroller));
         }
         let pointer = window.mouse_position();
-        self.guide_shown(window)
+        guide_shown
             .then_some((Surface::Guide, guide))
             .into_iter()
             .chain(

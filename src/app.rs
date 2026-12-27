@@ -203,10 +203,9 @@ pub struct Music {
     recent_save_ids: Vec<String>,
     sidebar_error: Option<String>,
     sidebar_scroll: UniformListScrollHandle,
-    /// Scroll keys moved the guide from a focused playlist. Focus leaves the playlist once it
-    /// scrolls out of view; as in a browser, the keys keep moving the guide until the pointer
-    /// moves or clicks.
-    guide_takes_scroll_keys: bool,
+    /// Keep scrolling the guide after the focused playlist leaves the viewport.
+    /// Wayland can send mouse motion at the same position between keystrokes.
+    guide_scroll_origin: Option<Point<Pixels>>,
     back: Vec<NavigationState>,
     forward: Vec<NavigationState>,
     page_cache: VecDeque<CachedPage>,
