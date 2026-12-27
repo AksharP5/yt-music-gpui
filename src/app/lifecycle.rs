@@ -291,7 +291,7 @@ fn saved_window(cx: &App) -> Option<(Option<DisplayId>, WindowBounds)> {
     let saved = read_saved_window(&crate::dirs::data()?, WINDOW_FILE)?;
     // Wayland ignores a window's position, and X11 reports it inconsistently.
     if cfg!(target_os = "linux") {
-        let bounds = Bounds::centered(None, saved.bounds.size.max(&WINDOW_MIN_SIZE), cx);
+        let bounds = centered_bounds(saved.bounds.size.max(&WINDOW_MIN_SIZE), cx);
         return Some((None, saved.window_bounds(bounds)));
     }
     reopened_window(&saved, &screens(cx)).map(|(id, bounds)| (Some(id), bounds))
@@ -376,7 +376,17 @@ fn centered(cx: &App) -> WindowBounds {
         let frame = px(crate::os::frame_height());
         preferred.min(&size(visible.width, visible.height - frame))
     });
-    WindowBounds::Windowed(Bounds::centered(None, preferred, cx))
+    WindowBounds::Windowed(centered_bounds(preferred, cx))
+}
+
+fn centered_bounds(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    // Wayland has no primary display. With one output we can still fit the
+    // first frame to it before the compositor sends the actual window size.
+    #[cfg(target_os = "linux")]
+    if let [display] = cx.displays().as_slice() {
+        return Bounds::centered(Some(display.id()), size, cx);
+    }
+    Bounds::centered(None, size, cx)
 }
 
 fn window_options(display_id: Option<DisplayId>, bounds: WindowBounds) -> WindowOptions {
