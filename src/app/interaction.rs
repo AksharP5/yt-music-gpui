@@ -204,7 +204,6 @@ impl Music {
                 }
             }
             Some(Drag::Volume) => {
-                self.save_preferences();
                 self.player_bar.update(cx, |_, cx| cx.notify());
                 return;
             }

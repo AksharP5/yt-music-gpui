@@ -129,9 +129,7 @@ impl Music {
             }
             media_controls::Event::Seek { .. } | media_controls::Event::SetPosition { .. } => {}
             media_controls::Event::Volume(volume) => {
-                if self.set_volume(volume, cx) {
-                    self.save_preferences();
-                }
+                self.set_volume(volume, cx);
                 return;
             }
             media_controls::Event::Rate(speed) => {

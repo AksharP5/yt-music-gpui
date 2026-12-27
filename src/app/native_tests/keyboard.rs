@@ -1931,6 +1931,35 @@ fn volume_shortcuts_change_the_level_by_ten_points() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn quitting_during_a_volume_drag_keeps_the_last_level() -> anyhow::Result<()> {
+    use crate::library::{LibraryWriter, Store};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            let track = music.page.tracks()[0].clone();
+            music.library.queue.replace([track], 0);
+            music.library.volume = 10.;
+            let (store, _) = Store::load().unwrap();
+            store.save(&music.library).unwrap();
+            music.store = Some(LibraryWriter::with_initial(store, music.library.clone()).0);
+            cx.notify();
+        });
+        ui.frame().await;
+        let slider = ui.update(|music, _, _| music.volume_bounds.get());
+        assert!(slider.size.width > gpui::px(0.));
+        ui.hover(slider.center()).await;
+        ui.press(slider.center()).await;
+        ui.update(|music, _, _| {
+            assert_eq!(music.library.effective_volume(), 50.);
+            drop(music.store.take());
+            let (_, saved) = Store::load().unwrap();
+            assert_eq!(saved.effective_volume(), 50.);
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
@@ -1947,7 +1976,7 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
             music.player = Some(player);
             let track = music.page.tracks()[0].clone();
             music.library.queue.replace(vec![track], 0);
-            assert!(music.set_volume(25., cx));
+            music.set_volume(25., cx);
             window.focus(&music.focus, cx);
         });
         ui.frame().await;
@@ -2019,7 +2048,7 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
             assert_eq!(music.library.effective_volume(), 25.);
             expect_volume(25.);
             super::render::capture(window, "volume-unmuted");
-            assert!(music.set_volume(0., cx));
+            music.set_volume(0., cx);
             expect_volume(0.);
             window.focus(&music.focus, cx);
         });

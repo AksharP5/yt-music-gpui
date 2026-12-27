@@ -451,7 +451,7 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                 let (writer, errors) = LibraryWriter::new(store);
                 view.store = Some(writer);
                 view.save();
-                assert!(view.set_volume(40., cx));
+                view.set_volume(40., cx);
                 view.drag = Some(Drag::Volume);
                 view.end_drag(cx);
                 drop(view.store.take());
