@@ -1749,6 +1749,34 @@ fn unreadable_library_warning_survives_an_offline_page_until_dismissed() -> Resu
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn offline_retry_stays_above_the_player_in_a_short_window() -> Result<()> {
+    use crate::app::window::Network;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(360.), px(480.)));
+            view.account = None;
+            view.library.queue.replace(view.page.tracks(), 0);
+            view.player_open = false;
+            view.navigate(Route::Explore, cx);
+            let request = take_page_request(view);
+            deliver_page(view, request, Err("Connection refused".into()), cx);
+            view.network =
+                Network::Offline(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+        });
+        ui.frame().await;
+        let retry = point(px(180.), px(354.));
+        ui.hover(retry).await;
+        ui.click(retry, gpui::MouseButton::Left);
+        ui.update(|view, _, cx| {
+            reply(view, page("Recovered", "tail"), cx);
+            assert_eq!(view.page.title, "Recovered");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn retry_reloads_explore_after_the_first_request_fails() -> Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
