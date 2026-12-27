@@ -828,7 +828,7 @@ impl Music {
     ) -> AnyElement {
         let video_width = width.min(height * 16. / 9.).max(0.);
         if media.age_check {
-            return self.age_check(video_width, cx);
+            return self.age_check(video_width, video_width * 9. / 16., cx);
         }
         if media.video {
             return self
@@ -881,63 +881,76 @@ impl Music {
     }
 
     /// The web player's "Sign in to confirm your age" screen, in place of the media.
-    fn age_check(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn age_check(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        const TITLE: &str = "Sign in to confirm your age";
+        const WARNING: &str = "This video may be inappropriate for some users.";
         self.player_page.video_bounds.set(None);
-        div()
-            .w(px(width))
-            .h(px(width * 9. / 16.))
-            .flex_shrink_0()
-            .p(px(24.))
-            .bg(rgb(0x000000))
+        // Two lines each of title and warning, 16 px of spacing and the 36 px button.
+        let short = height < 156.;
+        let wide = !short && width >= 480.;
+        let label = if short { TITLE } else { "Sign in" };
+        let sign_in = div()
+            .id("age-check-sign-in")
+            .role(Role::Button)
+            .when(short, |button| button.hint(WARNING, self.theme))
+            .aria_label(label)
+            .aria_description(WARNING)
+            .keyboard_control(self.theme)
+            .when(wide, |button| button.ml(px(12.)))
+            .h(px(36.))
+            .px(px(16.))
+            .rounded_full()
+            .bg(rgb(0x3ea6ff))
+            .hover(|button| button.bg(rgb(0x65b8ff)))
+            .text_color(rgb(0x0f0f0f))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
             .flex()
             .items_center()
-            .justify_center()
-            .child(icon("error", 144., rgb(0xffffff).into()).flex_shrink_0())
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(|view, _, window, cx| view.connect_account(window, cx)));
+        let prompt = div()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        if short {
+            return prompt.child(sign_in).into_any_element();
+        }
+        prompt
+            .when(wide, |prompt| {
+                prompt
+                    .bg(rgb(0x000000))
+                    .px(px(24.))
+                    .gap(px(24.))
+                    .child(icon("error", 144., gpui::white()).flex_shrink_0())
+            })
             .child(
                 div()
-                    .pl(px(24.))
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .items_start()
-                    .text_color(rgb(0xffffff))
+                    .when(wide, |message| message.items_start())
+                    .when(!wide, |message| message.items_center().text_center())
+                    .text_color(gpui::white())
                     .child(
                         div()
                             .text_size(px(24.))
                             .line_height(px(32.))
                             .font_weight(FontWeight::BOLD)
-                            .child("Sign in to confirm your age"),
+                            .child(TITLE),
                     )
                     .child(
                         div()
                             .my(px(8.))
                             .text_size(px(14.))
                             .line_height(px(20.))
-                            .child("This video may be inappropriate for some users."),
+                            .child(WARNING),
                     )
-                    .child(
-                        div()
-                            .id("age-check-sign-in")
-                            .role(Role::Button)
-                            .aria_label("Sign in")
-                            .keyboard_control(self.theme)
-                            .ml(px(12.))
-                            .h(px(36.))
-                            .px(px(16.))
-                            .rounded_full()
-                            .bg(rgb(0x3ea6ff))
-                            .hover(|button| button.bg(rgb(0x65b8ff)))
-                            .text_color(rgb(0x0f0f0f))
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .child("Sign in")
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
-                            ),
-                    ),
+                    .child(sign_in),
             )
             .into_any_element()
     }
