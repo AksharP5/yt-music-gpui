@@ -189,7 +189,7 @@ pub(in crate::app) struct OpenOverlay {
     pub(in crate::app) opened_by_click: bool,
     /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
     pub(in crate::app) menu_tab_target: Option<FocusHandle>,
-    focused_menu_row: Option<usize>,
+    focused_scroll_item: Option<usize>,
     /// Enter went to a page control while a sign-in prompt stayed open. Like a click
     /// outside, it closes the prompt once the control has acted, as on the web.
     pub(in crate::app) prompt_enter: bool,
@@ -204,7 +204,7 @@ impl OpenOverlay {
             opener: None,
             opened_by_click: false,
             menu_tab_target: None,
-            focused_menu_row: None,
+            focused_scroll_item: None,
             prompt_enter: false,
             _subscription: None,
         }
@@ -803,7 +803,7 @@ impl Music {
             let row = next + first;
             scroll.scroll_to_item(row);
             if let Some(overlay) = &mut self.overlay {
-                overlay.focused_menu_row = Some(row);
+                overlay.focused_scroll_item = Some(row);
             }
             cx.notify();
         }
@@ -819,13 +819,23 @@ impl Music {
             self.reveal_share_target(next - 1);
             cx.notify();
         }
-        if picker && self.picker_focus.focused(window).is_some() {
-            let index = if backward {
-                self.playlist_picker_choices().len().saturating_sub(1)
+        if picker && let Some(overlay) = &mut self.overlay {
+            if self.picker_focus.focused(window).is_some() {
+                overlay.focused_scroll_item = None;
+                let index = if backward {
+                    self.playlist_picker_choices().len().saturating_sub(1)
+                } else {
+                    0
+                };
+                self.focus_picker_choice(index, window, cx);
             } else {
-                0
-            };
-            self.focus_picker_choice(index, window, cx);
+                // Recent cards follow Close and precede the virtual list.
+                overlay.focused_scroll_item = next.checked_sub(1);
+                if let Some(index) = overlay.focused_scroll_item {
+                    reveal_with_ring(&self.overlay_scroll, index);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -1403,7 +1413,7 @@ impl Music {
 
     fn menu_scroll_handle(&self, height: Pixels) -> &ScrollHandle {
         keep_menu_focus(&self.menu_scroll, height, || {
-            self.overlay.as_ref()?.focused_menu_row
+            self.overlay.as_ref()?.focused_scroll_item
         });
         &self.menu_scroll
     }
@@ -2121,6 +2131,13 @@ impl Music {
                     ),
             );
         if !recent.is_empty() {
+            scrolling::keep_scroll_focus(
+                &self.overlay_scroll,
+                Axis::Horizontal,
+                width - px(2.),
+                FOCUS_RING,
+                || self.overlay.as_ref()?.focused_scroll_item,
+            );
             let cards: Vec<_> = recent
                 .into_iter()
                 .map(|choice| {
@@ -2190,17 +2207,15 @@ impl Music {
                         .w_full()
                         .overflow_x_scroll()
                         .restrict_scroll_to_axis()
+                        .track_scroll(&self.overlay_scroll)
                         .border_b_1()
                         .border_color(divider)
-                        .child(
-                            div()
-                                .px(px(24.))
-                                .pt(px(if compact { 4. } else { 12. }))
-                                .pb(px(spacing))
-                                .flex()
-                                .gap(px(16.))
-                                .children(cards),
-                        ),
+                        .px(px(24.))
+                        .pt(px(if compact { 4. } else { 12. }))
+                        .pb(px(spacing))
+                        .flex()
+                        .gap(px(16.))
+                        .children(cards),
                 );
         }
         if count > 0 {

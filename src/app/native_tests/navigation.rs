@@ -3147,6 +3147,35 @@ fn keyboard_reaches_offscreen_save_destinations() -> Result<()> {
             matches!(&*mutation, Mutation::AddToPlaylist { id, .. } if id == "PLkeyboard-0"),
             "A refreshed list must not move focus to a different playlist"
         );
+
+        ui.update(|view, window, cx| {
+            view.recent_playlists = (0..8).map(|i| format!("PLkeyboard-{i}")).collect();
+            let tracks = view.page.tracks()[..2].to_vec();
+            view.playlist_picker(tracks, window, cx);
+        });
+        ui.frame().await;
+        // Close, then the eight Recent cards.
+        for _ in 0..9 {
+            ui.key("tab").await;
+        }
+        ui.update(|_, window, _| window.resize(size(px(360.), px(480.))));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let strip = &view.overlay_scroll;
+            let card = strip.bounds_for_item(7).expect("Last Recent playlist");
+            let right = card.right() + strip.offset().x;
+            assert!(
+                right < strip.bounds().right(),
+                "The focused playlist and its ring must fit after resize"
+            );
+        });
+        ui.key("enter").await;
+        let account::Command::Apply { mutation, .. } =
+            submitted.try_recv().expect("Recent playlist save")
+        else {
+            panic!("Expected the add-to-playlist command");
+        };
+        assert!(matches!(&*mutation, Mutation::AddToPlaylist { id, .. } if id == "PLkeyboard-7"));
     })
 }
 

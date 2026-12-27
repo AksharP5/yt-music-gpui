@@ -584,7 +584,7 @@ impl Music {
             move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let selected = view.setting_index(kind);
                 if let Some(overlay) = &mut view.overlay {
-                    overlay.focused_menu_row = selected;
+                    overlay.focused_scroll_item = selected;
                     overlay.kind =
                         Overlay::SettingChoices(kind, window.focused(cx), field_bounds.clone());
                 }
