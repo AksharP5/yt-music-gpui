@@ -1753,6 +1753,10 @@ impl Music {
         {
             self.list_rows.push(ListRow::EmptyPodcast);
         }
+        if let Some(id) = playlist {
+            self.rows
+                .match_restored_queue(&id, &self.page, &self.library.queue);
+        }
         if self.route.is_artist() && !self.page.description.is_empty() {
             self.list_rows.push(ListRow::ArtistAbout);
         }

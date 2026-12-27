@@ -115,6 +115,8 @@ pub(in crate::app) struct Rows {
     len: usize,
     /// First shelf containing a non-collection item, if any.
     first_non_collection: Option<usize>,
+    /// Queue index to original playlist row, excluding unavailable songs.
+    restored_rows: Option<(u64, Vec<usize>)>,
 }
 
 impl Rows {
@@ -162,6 +164,47 @@ impl Rows {
         self.starts.clear();
         self.len = 0;
         self.first_non_collection = None;
+        self.restored_rows = None;
+    }
+
+    /// Saved queues omit playlist entry IDs. Recover positions only when the
+    /// playlist still has the same playable songs in the same order.
+    pub(in crate::app) fn match_restored_queue(&mut self, id: &str, page: &Page, queue: &Queue) {
+        self.restored_rows = None;
+        let Some(current) = queue.current() else {
+            return;
+        };
+        if current.details.playlist_row.is_some() || queue.shuffled || queue.tracks.len() > self.len
+        {
+            return;
+        }
+        let source = queue
+            .collection
+            .as_ref()
+            .map(|c| c.id())
+            .or_else(|| queue.source.as_ref()?.browse_id());
+        let same = match source {
+            Some(source) => source == id,
+            None => queue.playing_from.as_deref() == Some(&page.title),
+        };
+        let songs = page.playable_tracks().map(|t| &t.id);
+        if !same || !songs.eq(queue.iter().map(|t| &t.id)) {
+            return;
+        }
+        let positions = self
+            .shelf_items(&page.shelves)
+            .enumerate()
+            .filter_map(|(row, item)| item.playable_track().map(|_| row))
+            .collect();
+        self.restored_rows = Some((queue.arrangement, positions));
+    }
+
+    fn restored_row(&self, queue: &Queue) -> Option<usize> {
+        let (arrangement, positions) = self.restored_rows.as_ref()?;
+        if *arrangement != queue.arrangement {
+            return None;
+        }
+        positions.get(queue.index?).copied()
     }
 
     /// Numbers the next shelf's items.
