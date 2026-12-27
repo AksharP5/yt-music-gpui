@@ -1056,7 +1056,7 @@ impl Render for Music {
             .capture_any_mouse_down(cx.listener(|view, _, _, _| {
                 view.keyboard_in_use = false;
                 view.focus_page = false;
-                view.guide_takes_scroll_keys = false;
+                view.guide_scroll_origin = None;
                 // A press whose release never reached the window ends here.
                 view.drop_press();
             }))
@@ -1064,8 +1064,9 @@ impl Render for Music {
                 view.reveal_fullscreen_controls(cx);
                 Self::end_press(window, cx);
             }))
-            .on_mouse_move(cx.listener(|view, _, _, cx| {
-                view.guide_takes_scroll_keys = false;
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                view.guide_scroll_origin
+                    .take_if(|origin| *origin != event.position);
                 view.reconnect(cx);
             }))
             .child(

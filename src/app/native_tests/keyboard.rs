@@ -3545,9 +3545,12 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
 fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -> anyhow::Result<()>
 {
     use crate::catalog::Collection;
+    use gpui::px;
 
     check_cache_window(async |mut ui| {
-        ui.update(|view, window, cx| {
+        ui.update(|view, _, cx| {
+            view.navigate(Route::Browse(BrowseLink::new("VLPLlong", "Playlist")), cx);
+            reply(view, crate::app::sync::tests::page(100, false), cx);
             view.sidebar_playlists = (0..60)
                 .map(|index| Collection {
                     id: format!("VLPLguide{index}"),
@@ -3557,6 +3560,10 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
                     details: Default::default(),
                 })
                 .collect();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, window, cx| {
             view.sidebar_focus.focus(0, window, cx);
             cx.notify();
         });
@@ -3564,15 +3571,12 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
         let (guide, page) = ui.update(|view, _, _| {
             (
                 view.sidebar_scroll.0.borrow().base_handle.clone(),
-                view.scroll_areas.page.clone().unwrap(),
+                view.detail_list.state.clone(),
             )
         });
-        let page_offset = || match &page {
-            crate::app::Scroller::List(list) => list.scroll_px_offset_for_scrollbar().y,
-            crate::app::Scroller::Div(handle) | crate::app::Scroller::Stacked(handle, _) => {
-                handle.offset().y
-            }
-        };
+        let page_offset = || page.scroll_px_offset_for_scrollbar().y;
+        let pointer = point(px(82.), px(90.));
+        ui.hover(pointer).await;
         let page_before = page_offset();
         let mut previous = guide.offset().y;
         for press in ["pagedown", "pagedown", "end"] {
@@ -3588,6 +3592,21 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
                 window.pixel_snap(-guide.max_offset().y)
             );
         });
+
+        // Wayland can report the same pointer position between key presses.
+        ui.hover(pointer).await;
+        ui.key("home").await;
+        assert_eq!(guide.offset().y, px(0.));
+        assert_eq!(page_offset(), page_before);
+
+        ui.update(|_, window, _| window.resize(gpui::size(px(850.), px(560.))));
+        ui.frame().await;
+        ui.key("end").await;
+        assert!(
+            page_offset() < page_before,
+            "End scrolls the visible playlist"
+        );
+        assert_eq!(guide.offset().y, px(0.));
     })
 }
 

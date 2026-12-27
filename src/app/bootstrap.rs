@@ -512,7 +512,7 @@ impl Music {
             recent_save_ids: Vec::new(),
             sidebar_error: None,
             sidebar_scroll: UniformListScrollHandle::new(),
-            guide_takes_scroll_keys: false,
+            guide_scroll_origin: None,
             back: Vec::new(),
             forward: Vec::new(),
             page_cache: VecDeque::new(),
