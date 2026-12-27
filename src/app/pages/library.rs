@@ -128,22 +128,15 @@ impl Music {
         )
     }
 
-    /// Whether this empty page should show the web's signed-out sign-in prompt
-    /// instead of a local heading or plain empty message. Guests save albums,
-    /// playlists and podcasts locally, so only those filters promise a local save;
-    /// following an artist needs an account.
     pub(in crate::app) fn guest_empty_prompt(&self) -> bool {
-        if self.account.is_some() || !self.rows.is_empty() {
-            return false;
-        }
-        match self.route {
-            Route::Recent | Route::Library(Section::History | Section::Artists) => true,
-            Route::Saved => guest_collections(&self.library.saved).next().is_none(),
-            _ => false,
-        }
+        self.account.is_none()
+            && self.rows.is_empty()
+            && matches!(
+                self.route,
+                Route::Recent | Route::Library(Section::History | Section::Artists)
+            )
     }
 
-    /// The web's signed-out Library and History prompts.
     pub(in crate::app) fn guest_empty_state(
         &self,
         layout: super::PageLayout,
@@ -152,22 +145,18 @@ impl Music {
         if !self.guest_empty_prompt() {
             return None;
         }
-        let history = matches!(self.route, Route::Recent | Route::Library(Section::History));
-        let (glyph, title, detail) = if history {
+        let history = self.history_groups();
+        let (title, detail) = if history {
             (
-                Some("history"),
-                "Sign in to view your history",
-                "Revisit old favorites and discover new songs",
+                "No history on this device",
+                "Sign in to see your YouTube Music history.",
             )
         } else {
-            (
-                None,
-                "Explore your favorites",
-                "Sign in to access tracks that you liked or saved",
-            )
+            ("Sign in to see artists you follow", "")
         };
         let sign_in = div()
             .id("guest-empty-sign-in")
+            .flex_shrink_0()
             .role(Role::Button)
             .aria_label("Sign in")
             .keyboard_control(self.theme)
@@ -192,17 +181,18 @@ impl Music {
             div()
                 .flex_1()
                 .w_full()
-                .pt(px(140.))
+                .min_h_0()
+                .justify_center()
                 .px(px(layout.inset))
                 .flex()
                 .flex_col()
                 .items_center()
                 .text_center()
-                .when_some(glyph, |empty, glyph| {
+                .when(history, |empty| {
                     empty.child(
                         div()
-                            .mb(px(40.))
-                            .child(icon(glyph, 120., rgb(0xaaaaaa).into())),
+                            .mb(px(20.))
+                            .child(icon("history", 72., rgb(0xaaaaaa).into())),
                     )
                 })
                 .child(
@@ -213,14 +203,16 @@ impl Music {
                         .text_color(self.theme.text)
                         .child(title),
                 )
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(layout.text_size()))
-                        .line_height(relative(1.2))
-                        .text_color(self.theme.muted)
-                        .child(detail),
-                )
+                .when(!detail.is_empty(), |empty| {
+                    empty.child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(layout.text_size()))
+                            .line_height(relative(1.2))
+                            .text_color(self.theme.muted)
+                            .child(detail),
+                    )
+                })
                 .child(sign_in)
                 .into_any_element(),
         )

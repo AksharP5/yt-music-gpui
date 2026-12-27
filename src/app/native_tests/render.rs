@@ -1824,6 +1824,36 @@ fn home_song_mixes_mark_the_current_song() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to check keyboard focus"]
+fn guest_history_sign_in_stays_above_the_player() -> Result<()> {
+    use crate::app::window::Network;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (360., 480.), |music, window, cx| {
+            music.account = None;
+            music.clear_account_state(cx);
+            music.library.queue.replace(music.page.tracks(), 0);
+            music.navigate(Route::Recent, cx);
+            music.network =
+                Network::Offline(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+            window.focus(&music.focus, cx);
+        });
+        ui.frame().await;
+        let before = capture_frame(ui.window, ui.cx, "empty-history");
+        // Sign in is the only page control between the header and the raised player.
+        for _ in 0..10 {
+            ui.key("tab").await;
+            let after = capture_frame(ui.window, ui.cx, "history-sign-in");
+            if let Some((l, t, r, b)) = new_ring_bounds(&before, &after, (90, 64, 270, 388)) {
+                assert!(r - l >= 87 && b - t >= 35, "Sign in focus is clipped");
+                return;
+            }
+        }
+        panic!("Tab never showed focus on the History sign-in button");
+    })
+}
+
 /// A guest's Library adds History beside Sign in. At the 360px minimum window the whole
 /// pill still fits, as it does on Home.
 #[test]
