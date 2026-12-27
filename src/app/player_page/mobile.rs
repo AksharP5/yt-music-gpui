@@ -142,9 +142,10 @@ impl Music {
             }
         } else if media.video {
             let video_width = w.min(h * 16. / 9.);
-            self.video_viewport(window, cx)
+            let video_height = video_width * 9. / 16.;
+            self.video_viewport(video_height, window, cx)
                 .w(px(video_width))
-                .h(px(video_width * 9. / 16.))
+                .h(px(video_height))
                 .into_any_element()
         } else {
             // Keep the full-size image as it shrinks: a video's small thumbnails are letterboxed.
