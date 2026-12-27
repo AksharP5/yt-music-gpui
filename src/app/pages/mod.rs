@@ -1428,29 +1428,53 @@ impl Music {
         if (!guest_empty || filtered) && !title_scrolls {
             content = self.library_filters(content, inset, false, cx);
         }
-        let error_banner = |message: Stateful<Div>, close: Stateful<Div>| {
-            div()
-                .mx(px(inset))
-                .mb(px(16.))
-                .min_w_0()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .text_color(rgb(0xf1a6ae))
-                .text_size(px(14.))
-                .child(message.flex_1())
-                .child(close.flex_shrink_0())
-        };
+        let error_banner =
+            |message: Stateful<Div>, retry: Option<Stateful<Div>>, close: Stateful<Div>| {
+                div()
+                    .mx(px(inset))
+                    .mb(px(16.))
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .text_color(rgb(0xf1a6ae))
+                    .text_size(px(14.))
+                    .child(message.flex_1())
+                    .children(retry)
+                    .child(close.flex_shrink_0())
+            };
         let signing_in = matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }));
         if !signing_in && let Some(detail) = &self.library_error {
+            let message = if self.store.is_some() {
+                "Could not save your library."
+            } else {
+                "Could not load your library. Local changes are temporary."
+            };
+            let retry = self.store.as_ref().map(|_| {
+                div()
+                    .id("retry-library-save")
+                    .role(Role::Button)
+                    .aria_label("Retry saving your library")
+                    .keyboard_control(self.theme)
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .py(px(8.))
+                    .rounded(px(3.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0x3ea6ff))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(gpui::white().opacity(0.1)))
+                    .child("Retry")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        window.focus(&view.focus, cx);
+                        view.save();
+                    }))
+            });
             content = content.child(
                 error_banner(
-                    error_with_details(
-                        "Could not load your library. Local changes are temporary.",
-                        detail,
-                        self.theme,
-                    ),
+                    error_with_details(message, detail, self.theme),
+                    retry,
                     button(
                         "dismiss-library-error",
                         "close",
@@ -1544,6 +1568,7 @@ impl Music {
             }
             content = content.child(error_banner(
                 error_message(error, theme),
+                None,
                 button("dismiss-error", "close", "Close or remove", self.theme).on_click(
                     cx.listener(move |view, _, _, cx| {
                         if page_error {

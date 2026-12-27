@@ -885,13 +885,16 @@ pub struct LibraryWriter {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
+// A successful retry clears the warning. Routine saves never wake the UI.
+type SaveWarnings = async_channel::Receiver<Option<String>>;
+
 impl LibraryWriter {
     #[cfg(test)]
-    pub fn new(store: Store) -> (Self, async_channel::Receiver<String>) {
+    pub fn new(store: Store) -> (Self, SaveWarnings) {
         Self::with_save_and_initial(store, None, Store::save)
     }
 
-    pub fn with_initial(store: Store, initial: Library) -> (Self, async_channel::Receiver<String>) {
+    pub fn with_initial(store: Store, initial: Library) -> (Self, SaveWarnings) {
         Self::with_save_and_initial(store, Some(initial), Store::save)
     }
 
@@ -899,7 +902,7 @@ impl LibraryWriter {
     fn with_save(
         store: Store,
         save: impl FnMut(&Store, &Library) -> Result<()> + Send + 'static,
-    ) -> (Self, async_channel::Receiver<String>) {
+    ) -> (Self, SaveWarnings) {
         Self::with_save_and_initial(store, None, save)
     }
 
@@ -911,15 +914,15 @@ impl LibraryWriter {
         store: Store,
         initial: Option<Library>,
         mut save: impl FnMut(&Store, &Library) -> Result<()> + Send + 'static,
-    ) -> (Self, async_channel::Receiver<String>) {
+    ) -> (Self, SaveWarnings) {
         let queue = Arc::new(SaveQueue::default());
         let worker_queue = queue.clone();
-        let (errors, failed) = async_channel::unbounded();
+        let (report, warnings) = async_channel::unbounded();
         let worker = std::thread::Builder::new()
             .name("library-writer".into())
             .spawn(move || {
                 let mut current = initial;
-                let mut dirty = false;
+                let mut save_failed = false;
                 loop {
                     let request = {
                         let mut pending = worker_queue
@@ -955,16 +958,16 @@ impl LibraryWriter {
                         };
                         request
                     };
+                    let mut dirty = request.snapshot.is_some();
                     if let Some(snapshot) = request.snapshot {
                         current = Some(*snapshot);
-                        dirty = true;
                     }
                     let library = match &mut current {
                         Some(library) => library,
                         None => match store.read() {
                             Ok(library) => current.insert(library),
                             Err(error) => {
-                                let _ = errors.send_blocking(format!("{error:#}"));
+                                let _ = report.send_blocking(Some(format!("{error:#}")));
                                 continue;
                             }
                         },
@@ -979,13 +982,15 @@ impl LibraryWriter {
                         library.positions = positions;
                         library.last_position = last_position;
                     }
-                    if !dirty && matches!(request.when, SaveWhen::AfterInput(_)) {
+                    if !dirty && !save_failed && matches!(request.when, SaveWhen::AfterInput(_)) {
                         continue;
                     }
-                    let result = save(&store, library);
-                    dirty = result.is_err();
-                    if let Err(error) = result {
-                        let _ = errors.send_blocking(format!("{error:#}"));
+                    if let Err(error) = save(&store, library) {
+                        save_failed = true;
+                        let _ = report.send_blocking(Some(format!("{error:#}")));
+                    } else if save_failed {
+                        save_failed = false;
+                        let _ = report.send_blocking(None);
                     }
                 }
             })
@@ -995,7 +1000,7 @@ impl LibraryWriter {
                 queue,
                 worker: Some(worker),
             },
-            failed,
+            warnings,
         )
     }
 
@@ -1462,7 +1467,8 @@ mod tests {
         first_attempt.recv_timeout(Duration::from_secs(5)).unwrap();
         writer.save_preferences_after_input(&library);
         drop(writer);
-        assert_eq!(errors.try_recv().unwrap(), "disk full");
+        assert_eq!(errors.try_recv().unwrap().as_deref(), Some("disk full"));
+        assert_eq!(errors.try_recv().unwrap(), None);
         assert_eq!(
             Store::open(path).unwrap().1.queue.current().unwrap().id,
             "first"
