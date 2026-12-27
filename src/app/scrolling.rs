@@ -865,7 +865,10 @@ impl Music {
                 Scroller::from(&self.sidebar_scroll)
             }
             Surface::Guide => return None,
-            Surface::Dialog => self.dialog_scroller()?,
+            Surface::Dialog => match self.scrollable_menu() {
+                Some((menu, _)) => Scroller::Div(menu.clone()),
+                None => self.dialog_scroller()?,
+            },
         };
         let page = matches!(surface, Surface::Page);
         let spans_window = page && !(self.player_open && self.library.queue.current().is_some());
