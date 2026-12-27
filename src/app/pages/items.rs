@@ -2166,6 +2166,10 @@ impl Music {
             } else {
                 16.
             }))
+            .when(
+                page.window < 616. && matches!(style, RowStyle::Album | RowStyle::Playlist),
+                |row| row.px(px(8.)).gap(px(8.)),
+            )
             .when(style == RowStyle::ArtistTable, |row| row.gap(px(24.)))
             .rounded(px(4.))
             .when(style.artist(), |row| row.rounded_none())
@@ -2369,6 +2373,7 @@ impl Music {
             )
         };
         let table_controls = song_table && style == RowStyle::ArtistTable;
+        let narrow = page.tier == Tier::Narrow;
         let duration = (style != RowStyle::Search && !(artist_table && !song_table)).then(|| {
             let duration = track.duration.map(|s| clock(s as f64)).unwrap_or_else(|| {
                 track
@@ -2413,7 +2418,7 @@ impl Music {
                         view.toggle_selected(&song, cx);
                     }))
             });
-            div()
+            let cell = div()
                 .relative()
                 .w(px(58.))
                 .when(table_controls, |cell| cell.ml(px(16.)).w(px(54.)))
@@ -2430,11 +2435,21 @@ impl Music {
                         .group_hover("music-row", |style| style.invisible())
                         .child(duration),
                 )
-                .children(checkbox)
+                .children(checkbox);
+            if !narrow {
+                return cell.into_any_element();
+            }
+            // Only the checkbox needs the duration's space while the buttons show.
+            let width = px(if selectable { 28. } else { 0. });
+            cell.id(("row-duration", row_id))
+                .when(keyboard_controls, |cell| cell.w(width))
+                .group_hover("music-row", move |cell| cell.w(width))
+                .into_any_element()
         });
         // Wide album and playlist rows reserve the controls' space even
         // when the pointer leaves. Narrower rows give it back to the text.
-        const CONTROLS_WIDTH: f32 = 126.5;
+        let menu_gap = if narrow { 2.5 } else { 16. };
+        let controls_width = 36. + 2.5 + 36. + menu_gap + MENU_WIDTH;
         let reserve = table_controls
             || (matches!(style, RowStyle::Album | RowStyle::Playlist) && page.tier >= Tier::Large);
         match controls_mode {
@@ -2447,7 +2462,7 @@ impl Music {
                             .items_center()
                             .when(table_controls, |controls| controls.ml(px(-8.)))
                             .when(reserve, |controls| {
-                                controls.child(div().w(px(CONTROLS_WIDTH)).h(px(36.)))
+                                controls.child(div().w(px(controls_width)).h(px(36.)))
                             })
                             .children(duration),
                     );
@@ -2460,7 +2475,7 @@ impl Music {
                         view.open_track_menu(menu_track.clone(), Some(index), window, cx);
                     })
                     .size(px(36.));
-                let width = if reserve { CONTROLS_WIDTH } else { MENU_WIDTH };
+                let width = if reserve { controls_width } else { MENU_WIDTH };
                 let controls = div()
                     .id(("track-controls", row_id))
                     .h(px(36.))
@@ -2527,14 +2542,16 @@ impl Music {
                         .h(px(36.))
                         .overflow_hidden()
                         .w(px(if keyboard_controls || reserve {
-                            CONTROLS_WIDTH
+                            controls_width
                         } else {
                             0.
                         }))
                         .when(reserve && !keyboard_controls, |controls| {
                             controls.opacity(0.)
                         })
-                        .group_hover("music-row", |style| style.w(px(CONTROLS_WIDTH)).opacity(1.))
+                        .group_hover("music-row", move |style| {
+                            style.w(px(controls_width)).opacity(1.)
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2542,7 +2559,7 @@ impl Music {
                                 // The slot clips at the buttons' edges, so their rings sit inside them.
                                 .child(like.inset_keyboard_control(self.theme))
                                 .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
-                                .child(menu.ml(px(16.)).inset_keyboard_control(self.theme)),
+                                .child(menu.ml(px(menu_gap)).inset_keyboard_control(self.theme)),
                         );
                     row = row.child(
                         div()
