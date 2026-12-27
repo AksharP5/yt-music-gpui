@@ -737,7 +737,7 @@ impl Music {
                             0x3ea6ff,
                         )
                         .on_click(cx.listener(|view, _, window, cx| {
-                            view.library.recent.clear();
+                            view.library.recent = Default::default();
                             view.save();
                             if view.route == Route::Recent {
                                 view.reload_current_page(cx);
