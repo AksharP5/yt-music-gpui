@@ -18,6 +18,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       # Release builds start clean: other jobs, including the weekly test of
       # unreviewed yt-dlp releases, share the build cache.
       - uses: ./.github/actions/setup
