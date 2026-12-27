@@ -40,6 +40,10 @@ fn now() -> u64 {
 }
 
 impl ResumePositions {
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn get(&self, scope: &str, track: &Track) -> f64 {
         let local = self.0.get(&format!("{scope}:{}", track.id));
         if !resumable(track) && local.is_none() {
