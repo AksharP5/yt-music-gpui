@@ -901,25 +901,14 @@ fn assert_page_retained(baseline: &image::RgbaImage, image: &image::RgbaImage) {
 async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes: &Cell<u64>) {
     use crate::app::{ListRow, Route};
     use crate::catalog::{BrowseLink, Collection, Item, PageHeader, Shelf, ShelfLayout};
-    use sha1::{Digest, Sha1};
 
-    // Seed the real artwork loader's private disk cache, keeping the pixel test
-    // offline while exercising decoded textures as well as text and SVG glyphs.
-    let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap())
-        .join("yt-music-gpui/artwork");
-    std::fs::create_dir_all(&cache).unwrap();
     let urls = (0..6)
         .map(|index| {
             let url = format!("https://i.ytimg.com/vi/native-tab-{index}/cover.png");
             let image = image::RgbaImage::from_fn(96, 96, |x, y| {
                 image::Rgba([80 + index * 25, (x * 2) as u8, (y * 2) as u8, 255])
             });
-            image
-                .save_with_format(
-                    cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
-                    image::ImageFormat::Png,
-                )
-                .unwrap();
+            super::cache_artwork(&url, image);
             url
         })
         .collect::<Vec<_>>();
@@ -2585,19 +2574,11 @@ fn restored_video_uses_its_song_counterpart_in_the_song_bar() -> Result<()> {
     use crate::app::{PlaybackResult, QueueUpdate};
     use crate::catalog::{Credits, Track};
     use crate::watch::MediaPair;
-    use sha1::{Digest, Sha1};
 
     super::run_window_test("Paired song player bar", None, |cx| {
-        let cache = crate::dirs::cache().unwrap().join("artwork");
-        std::fs::create_dir_all(&cache).unwrap();
         let track = |id, url: &str, width, color, byline| {
             let image = image::RgbaImage::from_pixel(width, 100, image::Rgba(color));
-            image
-                .save_with_format(
-                    cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
-                    image::ImageFormat::Png,
-                )
-                .unwrap();
+            super::cache_artwork(url, image);
             let mut track: Track = serde_json::from_value(serde_json::json!({
                 "id":id,"title":"One More Time","artist":"Daft Punk","thumbnail":url,
             }))
@@ -2847,32 +2828,20 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated XDG runtime/data; set YT_MUSIC_NATIVE_TESTS=1"]
 fn position_samples_only_render_the_player_bar() -> Result<()> {
-    use sha1::{Digest, Sha1};
-
     super::run_window_test(
         "Render isolation",
         // A debug run draws and samples real frames for more than two minutes.
         Some(Duration::from_secs(300)),
         move |cx| {
             // Seed before the artwork workers first scan the private disk cache.
-            let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap())
-                .join("yt-music-gpui/artwork");
-            std::fs::create_dir_all(&cache).unwrap();
-            image::RgbaImage::from_fn(1280, 720, |x, _| {
+            let image = image::RgbaImage::from_fn(1280, 720, |x, _| {
                 image::Rgba(if x < 640 {
                     [200, 40, 20, 255]
                 } else {
                     [20, 60, 200, 255]
                 })
-            })
-            .save_with_format(
-                cache.join(format!(
-                    "{:x}",
-                    Sha1::digest(HOME_BACKGROUND_URL.as_bytes())
-                )),
-                image::ImageFormat::Png,
-            )
-            .unwrap();
+            });
+            super::cache_artwork(HOME_BACKGROUND_URL, image);
             let window = cx
                 .open_window(
                     super::popup(
@@ -4625,19 +4594,13 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks and covers only"]
 fn the_player_page_has_the_next_songs_cover_ready() -> Result<()> {
-    use sha1::{Digest, Sha1};
-
     super::navigation::check_cache_window(async |mut ui| {
-        let cache = crate::dirs::cache().unwrap().join("artwork");
-        std::fs::create_dir_all(&cache).unwrap();
         let covers = [[200, 40, 20, 255], [20, 60, 200, 255]].map(|color| {
             let url = format!("https://i.ytimg.com/vi/native-cover-{}/cover.png", color[0]);
-            image::RgbaImage::from_pixel(800, 800, image::Rgba(color))
-                .save_with_format(
-                    cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
-                    image::ImageFormat::Png,
-                )
-                .unwrap();
+            super::cache_artwork(
+                &url,
+                image::RgbaImage::from_pixel(800, 800, image::Rgba(color)),
+            );
             url
         });
         ui.update(|music, _, cx| {
@@ -4715,19 +4678,12 @@ fn the_playing_row_shows_pause_only_over_its_artwork() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated X11 desktop and ImageMagick to read the header over artist artwork"]
 fn header_focus_keeps_the_artist_artwork_visible() -> Result<()> {
-    use sha1::{Digest, Sha1};
-
     super::navigation::check_cache_window(async |mut ui| {
         let url = "https://i.ytimg.com/vi/native-header-focus/cover.png";
-        let cache = std::path::PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap())
-            .join("yt-music-gpui/artwork");
-        std::fs::create_dir_all(&cache).unwrap();
-        image::RgbaImage::from_pixel(96, 96, image::Rgba([180, 100, 50, 255]))
-            .save_with_format(
-                cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
-                image::ImageFormat::Png,
-            )
-            .unwrap();
+        super::cache_artwork(
+            url,
+            image::RgbaImage::from_pixel(96, 96, image::Rgba([180, 100, 50, 255])),
+        );
         let mut page = crate::catalog::parse_page(
             &serde_json::json!({"header":{"musicImmersiveHeaderRenderer":{
                 "title":{"simpleText":"Artist"}

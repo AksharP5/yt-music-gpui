@@ -25,6 +25,20 @@ use gpui::{
 };
 use std::{fs, io::Write, os::unix::fs::MetadataExt, path::PathBuf, process::Command};
 
+/// Exercise the artwork worker and decoder without making a network request.
+fn cache_artwork(url: &str, image: image::RgbaImage) {
+    use sha1::{Digest, Sha1};
+
+    let cache = crate::dirs::cache().unwrap().join("artwork");
+    fs::create_dir_all(&cache).unwrap();
+    image
+        .save_with_format(
+            cache.join(format!("{:x}", Sha1::digest(url.as_bytes()))),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+}
+
 fn restart_phase(test: &str, variable: &str, phases: &[&str]) -> Result<Option<String>> {
     isolate()?;
     if let Ok(phase) = std::env::var(variable) {

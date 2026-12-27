@@ -3023,29 +3023,52 @@ const COVERS: [(&str, &str, &str); 5] = [
     (
         "Road trip",
         "Synthetic account • 42 songs",
-        "https://yt3.googleusercontent.com/xmMiZ8JLzb6np1_Ax5DdLNK9RaSmkQynVbiVApVbmfC-2fb8-9WErSRKOjeE2eDITYYlhaR9Vo9h=s192",
+        "https://i.ytimg.com/vi/native-picker-0/cover.png",
     ),
     (
         "Late night",
         "Synthetic account • 18 songs",
-        "https://yt3.googleusercontent.com/utMZxtgiJjr_Gz-dHQv551OQC8L4LqjHT3zY92H28i1sEU0gsMjbLX6A0GAhnK5bSwTFX93tGlw=s192",
+        "https://i.ytimg.com/vi/native-picker-1/cover.png",
     ),
     (
         "Focus",
         "Synthetic account • 7 songs",
-        "https://yt3.googleusercontent.com/9E2BdLFXxqJtwG4DvuTUjYVZXB-B4EC-ZcVvLRdRH3ynbYO89O-dAdjXDRmBdo3skeJN_OLD8Zn-=s192",
+        "https://i.ytimg.com/vi/native-picker-2/cover.png",
     ),
     (
         "Gym",
         "Synthetic account • 63 songs",
-        "https://yt3.ggpht.com/jzUumXHKi5NJg8DSfKxI1s4WZsglrXlY4Iu-5KmfkuEIx6ZZh1v1aBA-iwEIDuVVm37jvzSqY8Q=s192",
+        "https://i.ytimg.com/vi/native-picker-3/cover.png",
     ),
     (
         "Sunday morning",
         "Synthetic account • 12 songs",
-        "https://i.ytimg.com/vi/lRaXPHFEbKA/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3mXdC-OEXtSBi5e2TMREUfH2T8JxQ",
+        "https://i.ytimg.com/vi/native-picker-4/cover.png",
     ),
 ];
+
+fn picker_playlists(prefix: &str) -> Vec<crate::catalog::Collection> {
+    COVERS
+        .iter()
+        .enumerate()
+        .map(|(index, &(title, subtitle, url))| {
+            let cover = image::RgbaImage::from_fn(96, 96, |x, y| {
+                image::Rgba([80 + index as u8 * 30, (x * 2) as u8, (y * 2) as u8, 255])
+            });
+            super::cache_artwork(url, cover);
+            crate::catalog::Collection {
+                id: format!("VL{prefix}{index}"),
+                title: title.into(),
+                subtitle: subtitle.into(),
+                thumbnail: Some(url.into()),
+                details: crate::catalog::CollectionDetails {
+                    editable: true,
+                    ..Default::default()
+                },
+            }
+        })
+        .collect()
+}
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
@@ -3362,27 +3385,11 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
 }
 
 #[test]
-#[ignore = "requires desktop, private D-Bus and isolated runtime/data; public artwork; synthetic accounts only"]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts and artwork only"]
 fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> Result<()> {
     check_cache_window(async |mut ui| {
-        let urls: Vec<&str> = COVERS.iter().map(|(_, _, url)| *url).collect();
         ui.update(|view, window, cx| {
-            view.sidebar_playlists = COVERS
-                .iter()
-                .enumerate()
-                .map(
-                    |(index, (title, subtitle, url))| crate::catalog::Collection {
-                        id: format!("VLsynthetic{index}"),
-                        title: (*title).into(),
-                        subtitle: (*subtitle).into(),
-                        thumbnail: Some((*url).into()),
-                        details: crate::catalog::CollectionDetails {
-                            editable: true,
-                            ..Default::default()
-                        },
-                    },
-                )
-                .collect();
+            view.sidebar_playlists = picker_playlists("synthetic");
             let track = view.page.tracks()[0].clone();
             while view.catalog_requests.pending.try_recv().is_ok() {}
             view.playlist_picker(vec![track], window, cx);
@@ -3400,8 +3407,9 @@ fn save_to_playlist_opens_from_loaded_playlists_and_confirms_with_a_toast() -> R
         for attempt in 0..250 {
             ui.frame().await;
             let loaded = ui.update(|view, _, _| {
-                urls.iter()
-                    .all(|url| view.artwork.get(url, size(px(44.), px(44.))).is_some())
+                COVERS
+                    .iter()
+                    .all(|(_, _, url)| view.artwork.get(url, size(px(44.), px(44.))).is_some())
             });
             if loaded {
                 break;
@@ -3579,7 +3587,7 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
 }
 
 #[test]
-#[ignore = "requires desktop, private D-Bus and isolated runtime/data; public artwork; synthetic accounts only"]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts and artwork only"]
 fn save_to_playlist_recent_shelf_promotes_saved_playlist_and_saves_on_click() -> Result<()> {
     use crate::playlist_choices::{Choice, Choices, Destination};
 
@@ -3587,22 +3595,7 @@ fn save_to_playlist_recent_shelf_promotes_saved_playlist_and_saves_on_click() ->
         let (commands, submitted) = async_channel::unbounded();
         ui.update(|view, window, cx| {
             view.account_commands = commands;
-            view.sidebar_playlists = COVERS
-                .iter()
-                .enumerate()
-                .map(
-                    |(index, (title, subtitle, url))| crate::catalog::Collection {
-                        id: format!("VLrecent{index}"),
-                        title: (*title).into(),
-                        subtitle: (*subtitle).into(),
-                        thumbnail: Some((*url).into()),
-                        details: crate::catalog::CollectionDetails {
-                            editable: true,
-                            ..Default::default()
-                        },
-                    },
-                )
-                .collect();
+            view.sidebar_playlists = picker_playlists("recent");
             let track = view.page.tracks()[0].clone();
             // Confirming a save to recent2 must promote it to #1 in sidebar and Recent.
             view.account_event(
