@@ -1712,6 +1712,51 @@ mod focus_return {
         })
     }
 
+    /// Left open, the prompt would hang over the next page or the search field and keep the
+    /// mouse wheel from scrolling it.
+    #[test]
+    #[ignore = "requires an isolated native window"]
+    fn going_to_another_page_or_search_closes_a_sign_in_prompt_tab_has_left() -> anyhow::Result<()>
+    {
+        use crate::app::dialogs::SignInPrompt;
+
+        check_cache_window(async |mut ui| {
+            for (keys, searches) in [
+                (&["g", "e"][..], false),
+                (&["alt-left"], false),
+                (&["/"], true),
+            ] {
+                ui.update(|view, window, cx| {
+                    view.navigate(Route::Home, cx);
+                    reply(view, page(1, false), cx);
+                    songs(view, window, cx);
+                    view.account = None;
+                    cx.notify();
+                });
+                ui.frame().await;
+                ui.key("tab").await;
+                let songs = ui.update(|view, window, cx| {
+                    view.open_sign_in_prompt(SignInPrompt::SaveToPlaylist, window, cx);
+                    view.route.clone()
+                });
+                ui.frame().await;
+                for key in ["tab", "tab"].iter().chain(keys) {
+                    ui.key(key).await;
+                }
+                ui.frame().await;
+                ui.update(|view, window, cx| {
+                    assert!(view.overlay.is_none(), "{keys:?} closes the prompt");
+                    assert_eq!(view.route == songs, searches, "{keys:?} changes the page");
+                    assert_eq!(
+                        view.search.focus_handle(cx).is_focused(window),
+                        searches,
+                        "{keys:?} opens search"
+                    );
+                });
+            }
+        })
+    }
+
     /// GPUI turns Space on a focused control into a click. On the web Space only plays or
     /// pauses: after clicking Previous, or with Previous reached by Tab, it must not go back
     /// another song, and focus stays on Previous.
