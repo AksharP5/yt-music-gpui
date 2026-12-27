@@ -2512,7 +2512,7 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn shift_tab_reveals_the_last_country_before_enter_selects_it() -> anyhow::Result<()> {
+fn shift_tab_reveals_the_last_country_at_fractional_scale() -> anyhow::Result<()> {
     use gpui::{px, size};
 
     check_cache_window(async |mut ui| {
@@ -2535,7 +2535,8 @@ fn shift_tab_reveals_the_last_country_before_enter_selects_it() -> anyhow::Resul
             let scroll = &view.menu_scroll;
             let last = scroll.bounds_for_item(11).unwrap();
             assert!(scroll.bounds().bottom() <= window.viewport_size().height);
-            assert!(last.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+            let clipped = last.bottom() + scroll.offset().y - scroll.bounds().bottom();
+            assert!(window.pixel_snap(clipped) <= px(0.));
         });
         let focused = super::render::capture_frame(ui.window, ui.cx, "country-shift-tab");
         assert!(

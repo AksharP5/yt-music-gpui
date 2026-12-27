@@ -1410,8 +1410,8 @@ impl Music {
             .child(self.overlay_header(title, false, cx))
     }
 
-    fn menu_scroll_handle(&self, height: Pixels) -> &ScrollHandle {
-        keep_menu_focus(&self.menu_scroll, height, || {
+    fn menu_scroll_handle(&self, window: &Window, height: Pixels) -> &ScrollHandle {
+        keep_menu_focus(window, &self.menu_scroll, height, || {
             self.overlay.as_ref()?.focused_scroll_item
         });
         &self.menu_scroll
@@ -1451,7 +1451,7 @@ impl Music {
             .py(px(16.))
             .rounded(px(2.))
             .max_h(place.size.height)
-            .track_scroll(self.menu_scroll_handle(place.size.height))
+            .track_scroll(self.menu_scroll_handle(window, place.size.height))
             .child(self.overlay_header(title, true, cx))
             .children(actions)
             .map(|body| Self::over_live_page(body, cx));
@@ -2131,6 +2131,7 @@ impl Music {
             );
         if !recent.is_empty() {
             scrolling::keep_scroll_focus(
+                window,
                 &self.overlay_scroll,
                 Axis::Horizontal,
                 width - px(2.),

@@ -98,7 +98,7 @@ impl Render for CountryPicker {
         // Leave room for the heading and the two one-pixel borders.
         let available = window.viewport_size().height - px(2. * Self::MARGIN + HEADING + 2.);
         let height = available.clamp(px(0.), px(LIST_HEIGHT));
-        keep_menu_focus(&self.scroll, height, || {
+        keep_menu_focus(window, &self.scroll, height, || {
             self.rows.iter().position(|row| row.is_focused(window))
         });
         let theme = self.theme;

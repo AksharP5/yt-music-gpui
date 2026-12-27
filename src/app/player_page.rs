@@ -1065,7 +1065,7 @@ impl Music {
             } else {
                 shown
             };
-            if target != shown {
+            if window.pixel_snap(target - shown) != px(0.) {
                 scroll.set_offset(point(px(0.) - target, scroll.offset().y));
             }
         }
@@ -1096,14 +1096,14 @@ impl Music {
             .sum::<Pixels>();
         let overflow = minimum > px(width);
         let shown = -scroll.offset().x;
-        let back = shown > px(0.);
+        let back = window.pixel_snap(shown) > px(0.);
         let widths = overflow.then(|| {
             let available = px(width) - arrow - margin * 2.;
             // GPUI clamps to the new end during layout. The previous end may
             // now be halfway through a label when only two tabs fit.
             if back
-                && shown == scroll.max_offset().x
-                && available.round() != scroll.bounds().size.width
+                && window.pixel_snap(shown - scroll.max_offset().x) == px(0.)
+                && window.pixel_snap(available) != scroll.bounds().size.width
             {
                 scroll.set_offset(point(-available, px(0.)));
             }
