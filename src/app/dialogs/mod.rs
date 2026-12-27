@@ -50,32 +50,14 @@ pub(in crate::app) enum SignInPrompt {
 }
 
 impl SignInPrompt {
-    pub(super) fn copy(self) -> (&'static str, &'static str) {
+    fn message(self) -> &'static str {
         match self {
-            Self::SaveToPlaylist => (
-                "Save this for later",
-                "Make playlists and share them after signing in",
-            ),
-            Self::SaveToLibrary => (
-                "Save this for later",
-                "Save favorites to your library after signing in",
-            ),
-            Self::Dislike => (
-                "Not a fan?",
-                "Improve your recommendations after signing in",
-            ),
-            Self::Subscribe => (
-                "Subscribe to this artist",
-                "Sign in to subscribe to this artist and never miss a beat",
-            ),
-            Self::FavoriteArtists => (
-                "Have a favorite?",
-                "Tell us which artists you like and we'll improve your recommendations",
-            ),
-            Self::Report => (
-                "Need to report the video?",
-                "Sign in to report inappropriate content.",
-            ),
+            Self::SaveToPlaylist => "Sign in to save to a playlist",
+            Self::SaveToLibrary => "Sign in to save to your library",
+            Self::Dislike => "Sign in to dislike this track",
+            Self::Subscribe => "Sign in to subscribe",
+            Self::FavoriteArtists => "Sign in to pick favorite artists",
+            Self::Report => "Sign in to report this video",
         }
     }
 }
