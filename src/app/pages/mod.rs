@@ -1463,10 +1463,9 @@ impl Music {
             let message = error_message(error, theme);
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
-                // An unreachable YouTube Music gets the web's offline page, without its
-                // artwork and Premium-only "Go to downloads". Like the web, it stays at a
-                // fixed distance from the top of the window, with Retry where "Go to
-                // downloads" would be.
+                // Keep the web's offline title position when it fits. On short
+                // windows only the space above the message shrinks, keeping Retry
+                // above the player and the connection banner.
                 let offline = is_offline(error);
                 let message = if offline {
                     div()
@@ -1493,10 +1492,9 @@ impl Music {
                             .flex_col()
                             .map(|page| {
                                 if offline {
-                                    page.absolute()
-                                        .top(px(OFFLINE_TITLE_TOP - HEADER_HEIGHT))
-                                        .left_0()
-                                        .right_0()
+                                    page.absolute().inset_0().pb(px(16.)).child(
+                                        div().min_h_0().h(px(OFFLINE_TITLE_TOP - HEADER_HEIGHT)),
+                                    )
                                 } else {
                                     page.justify_center()
                                 }
@@ -1505,10 +1503,11 @@ impl Music {
                             .text_center()
                             .text_size(px(14.))
                             .line_height(px(20.))
-                            .child(message)
+                            .child(message.flex_shrink_0())
                             .child(
                                 div()
                                     .id("retry-page")
+                                    .flex_shrink_0()
                                     .role(Role::Button)
                                     .aria_label("Retry")
                                     .keyboard_control(theme)
