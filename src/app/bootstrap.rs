@@ -128,9 +128,16 @@ impl Music {
         let restore_operation = session_prefetch
             .as_ref()
             .map(account::SessionPrefetch::operation);
-        let (store, library, error) = match library {
+        let (store, library, library_error) = match library {
             Ok((s, l)) => (Some(s), l, None),
-            Err(e) => (None, Library::new(), Some(format!("{e:#}"))),
+            Err(error) => {
+                let detail = error
+                    .chain()
+                    .map(|cause| cause.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (None, Library::new(), Some(detail))
+            }
         };
         crate::catalog::set_content_settings(library.content_settings());
         let current = library.queue.current();
@@ -218,7 +225,7 @@ impl Music {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
-        let mut error = player_startup_error.clone().or(error);
+        let mut error = player_startup_error.clone();
         let (artwork, loaded) = Artwork::new();
         let catalog_prefetch = catalog_prefetch
             .and_then(|prefetch| prefetch.for_content(crate::catalog::content_settings()));
@@ -545,6 +552,7 @@ impl Music {
             artwork,
             library,
             store,
+            library_error,
             player,
             player_startup_error,
             media_controls,
