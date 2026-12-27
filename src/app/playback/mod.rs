@@ -1776,7 +1776,7 @@ fn switch_media_alternative(
     enabled: bool,
     position: f64,
 ) -> Option<f64> {
-    let alternative = media_pair
+    let mut alternative = media_pair
         .and_then(|pair| {
             let current = queue.current()?;
             pair.target(&current.id, enabled)
@@ -1788,6 +1788,7 @@ fn switch_media_alternative(
     let current = queue
         .index
         .and_then(|index| queue.tracks_mut().get_mut(index))?;
+    alternative.details.playlist_row = current.details.playlist_row.clone();
     *current = Arc::new(alternative);
     Some(clamped)
 }

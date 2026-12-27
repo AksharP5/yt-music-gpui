@@ -1498,6 +1498,7 @@ pub(in crate::app) fn apply_track_details(
         matched = true;
         let mut details = source.details.clone();
         details.set_video_id = track.details.set_video_id.clone();
+        details.playlist_row = track.details.playlist_row.clone();
         details.credits_id = details
             .credits_id
             .or_else(|| track.details.credits_id.clone());
