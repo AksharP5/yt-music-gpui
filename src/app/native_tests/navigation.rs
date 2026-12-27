@@ -1037,6 +1037,56 @@ fn guest_library_edits_warn_when_the_writer_is_unavailable() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native window with isolated guest data"]
+fn pressing_add_to_queue_keeps_the_song_menu_under_the_pointer() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        // First song in Quick picks, then the same action beside a duration in Liked Music.
+        for (route, width, more) in [
+            (Route::Home, 1200., point(px(756.), px(204.))),
+            (Route::Liked, 360., point(px(309.), px(240.))),
+        ] {
+            let expected = ui.update(|view, window, cx| {
+                window.resize(size(px(width), px(750.)));
+                view.account = None;
+                view.library.queue = Default::default();
+                let songs = crate::app::sync::tests::page(12, false);
+                if route == Route::Home {
+                    view.route = Route::Home;
+                    view.page = songs;
+                    view.rebuild_rows();
+                } else {
+                    view.library.liked = songs.tracks().into();
+                    view.navigate(Route::Liked, cx);
+                }
+                cx.notify();
+                view.row_at(0).id().to_owned()
+            });
+            ui.frame().await;
+            ui.hover(more).await;
+            ui.click(more, gpui::MouseButton::Left);
+            ui.frame().await;
+            let add = ui.update(|view, _, _| {
+                let scroll = &view.menu_scroll;
+                // Start mix, Play next, Add to queue.
+                let row = scroll.bounds_for_item(3).expect("Add to queue") + scroll.offset();
+                point(row.left() + px(24.), row.center().y)
+            });
+            ui.hover(add).await;
+            ui.press(add).await;
+            ui.release(add);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(
+                    view.library.queue.current().map(|song| &song.id),
+                    Some(&expected),
+                    "the menu moved during the click at {width} px"
+                );
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window with isolated guest data"]
 fn guest_likes_redraw_shared_artwork_when_the_cover_arrives() -> Result<()> {
     check_cache(|view, window, cx| {
         view.account = None;
