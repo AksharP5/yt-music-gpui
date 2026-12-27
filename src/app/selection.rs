@@ -4,6 +4,9 @@ use super::*;
 
 /// The toolbar's size and colors, measured from music.youtube.com.
 const BAR_WIDTH: f32 = 398.;
+const BAR_BOTTOM: f32 = 32.;
+const BAR_HEIGHT: f32 = 72.;
+pub(super) const BAR_CLEARANCE: f32 = BAR_BOTTOM + BAR_HEIGHT;
 const BAR_EDGE: u32 = 0x484848;
 const BAR_FILL: u32 = 0x212121;
 const CHECKBOX: u32 = 0xaaaaaa;
@@ -159,7 +162,7 @@ impl Music {
                 .role(Role::Toolbar)
                 .aria_label(count.clone())
                 .absolute()
-                .bottom(px(bottom + 32.))
+                .bottom(px(bottom + BAR_BOTTOM))
                 .left(px(left))
                 .w(px(bar_width))
                 .p(px(1.))
@@ -173,7 +176,7 @@ impl Music {
                 .occlude()
                 .child(
                     div()
-                        .h(px(70.))
+                        .h(px(BAR_HEIGHT - 2.))
                         .px(px(padding))
                         .rounded(px(2.))
                         .bg(rgb(BAR_FILL))

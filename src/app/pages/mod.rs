@@ -1063,12 +1063,20 @@ impl Music {
             .apply(&self.detail_list.state, window);
         self.detail_list.sync_attached_focus(window, cx);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
+        let count = self.detail_list.state.item_count();
         list(
             self.detail_list.state.clone(),
             cx.processor(move |view, index: usize, window, cx| {
                 let item = render(view, index, window, cx);
                 let focus = view.detail_list.handle(index, cx);
-                div().track_focus(&focus).child(item).into_any_element()
+                div()
+                    .track_focus(&focus)
+                    .when(
+                        index + 1 == count && !view.selected_songs.is_empty(),
+                        |row| row.pb(px(selection::BAR_CLEARANCE)),
+                    )
+                    .child(item)
+                    .into_any_element()
             }),
         )
         .flex_1()
