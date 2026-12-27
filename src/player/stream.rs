@@ -993,13 +993,21 @@ YtMusicAccountIE._real_extract = extract
     }
 
     #[cfg(unix)]
+    fn resolver_test_ytdlp() -> PathBuf {
+        std::env::var_os("YT_DLP_TEST_ZIPAPP")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| find_ytdlp().unwrap())
+    }
+
+    #[cfg(unix)]
     #[test]
-    #[ignore = "requires Python with yt-dlp 2026.12.12; synthetic account and process group, no network"]
+    #[ignore = "requires the reviewed yt-dlp (synthetic account and process group, no network)"]
     fn warm_resolver_reuses_requests_and_supersession_kills_the_process_group() {
         let directory = tempfile::tempdir().unwrap();
         let plugin = synthetic_resolver_plugin(directory.path());
         let credentials = signed_in(synthetic_credentials("INVENTED_FIRST"), &plugin);
-        let ytdlp = find_ytdlp().unwrap();
+        let ytdlp = resolver_test_ytdlp();
         let mut resolver = StreamResolver::new(&ytdlp, Some(&credentials), None);
         let pid = resolver.warm.as_ref().unwrap().child.id();
         let blocked = resolver_target("blocked0000", 1);
@@ -1094,12 +1102,12 @@ YtMusicAccountIE._real_extract = extract
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "requires Python with yt-dlp 2026.12.12; synthetic accounts, no network"]
+    #[ignore = "requires the reviewed yt-dlp (synthetic accounts, no network)"]
     fn warm_credential_change_respawns_with_the_new_account() {
         let directory = tempfile::tempdir().unwrap();
         let plugin = synthetic_resolver_plugin(directory.path());
         let credentials = signed_in(synthetic_credentials("INVENTED_FIRST"), &plugin);
-        let ytdlp = find_ytdlp().unwrap();
+        let ytdlp = resolver_test_ytdlp();
         let mut resolver = StreamResolver::new(&ytdlp, Some(&credentials), None);
         resolver
             .start(resolver_target("abcdefghijk", 1), Some(&credentials))
