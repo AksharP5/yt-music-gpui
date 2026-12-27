@@ -300,7 +300,7 @@ impl ListRow {
 /// plus the web's 40px top padding.
 const STACKED_TOP: f32 = 64.;
 const DETAIL_OVERDRAW: f32 = 128.;
-/// Where the web's offline page puts "Connect to the internet", from the window's top.
+/// Position of the web's offline heading, measured from the top of the window.
 const OFFLINE_TITLE_TOP: f32 = 348.;
 const EPISODE_CONTROLS: usize = 3;
 /// Like the web, a list asks for its next page while about 3,000 px (39 rows) of
@@ -1460,27 +1460,26 @@ impl Music {
                 .or(self.sync.page_error.as_ref())
         {
             let theme = self.theme;
-            let message = error_message(error, theme);
             // Retry reloads the page, so it only belongs under the page's own error.
             if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
-                // Keep the web's offline title position when it fits. On short
-                // windows only the space above the message shrinks, keeping Retry
-                // above the player and the connection banner.
                 let offline = is_offline(error);
                 let message = if offline {
                     div()
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("Connect to the internet"),
+                                .text_size(px(20.))
+                                .line_height(px(28.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Can’t reach YouTube Music"),
                         )
                         .child(
                             div()
-                                .mt(px(16.))
-                                .child("You're offline. Check your connection."),
+                                .mt(px(8.))
+                                .text_color(theme.muted)
+                                .child("This page will reload when you reconnect."),
                         )
                 } else {
-                    div().child(message)
+                    div().child(error_message(error, theme))
                 };
                 return content
                     .child(
@@ -1490,14 +1489,16 @@ impl Music {
                             .mx(px(inset))
                             .flex()
                             .flex_col()
-                            .map(|page| {
-                                if offline {
-                                    page.absolute().inset_0().pb(px(16.)).child(
-                                        div().min_h_0().h(px(OFFLINE_TITLE_TOP - HEADER_HEIGHT)),
-                                    )
-                                } else {
-                                    page.justify_center()
-                                }
+                            .justify_center()
+                            // Center in the space above the player. On tall screens
+                            // keep the heading at the same height as on the web.
+                            .when(offline, |page| {
+                                page.absolute().inset_0().child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .max_h(px(OFFLINE_TITLE_TOP - HEADER_HEIGHT)),
+                                )
                             })
                             .items_center()
                             .text_center()
@@ -1519,18 +1520,22 @@ impl Music {
                                     .rounded_full()
                                     .font_weight(FontWeight::MEDIUM)
                                     .cursor_pointer()
-                                    .hover(|button| button.bg(gpui::white().opacity(0.1)))
+                                    .bg(theme.text)
+                                    .text_color(theme.bg)
+                                    .hover(|button| button.bg(rgb(0xe6e6e6)))
+                                    .active(|button| button.bg(rgb(0xcccccc)))
                                     .child("Retry")
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         window.focus(&view.focus, cx);
                                         view.reload_current_page(cx);
                                     })),
-                            ),
+                            )
+                            .when(offline, |page| page.child(div().flex_1().min_h_0())),
                     )
                     .into_any_element();
             }
             content = content.child(error_banner(
-                message,
+                error_message(error, theme),
                 button("dismiss-error", "close", "Close or remove", self.theme).on_click(
                     cx.listener(move |view, _, _, cx| {
                         // Close the message shown, and the one it stood in for.

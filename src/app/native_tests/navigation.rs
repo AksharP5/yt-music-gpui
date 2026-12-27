@@ -1771,7 +1771,8 @@ fn offline_retry_stays_above_the_player_in_a_short_window() -> Result<()> {
                 Network::Offline(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
         });
         ui.frame().await;
-        let retry = point(px(180.), px(354.));
+        // Retry sits below the message, centered with it between the header and the bar.
+        let retry = point(px(180.), px(266.));
         ui.hover(retry).await;
         ui.click(retry, gpui::MouseButton::Left);
         ui.update(|view, _, cx| {
