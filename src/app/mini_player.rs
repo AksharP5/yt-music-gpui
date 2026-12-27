@@ -19,9 +19,20 @@ pub(super) struct OpenMiniPlayer {
     pub(super) window: AnyWindowHandle,
     /// Where it was moved to. Linux keeps windows where the compositor puts them.
     place: Option<SavedWindow>,
+    #[cfg(target_os = "linux")]
+    layer_output: Rc<Cell<Option<DisplayId>>>,
 }
 
 impl OpenMiniPlayer {
+    #[cfg(target_os = "linux")]
+    pub(super) fn lost_output(&self, cx: &App) -> bool {
+        let Some(output) = self.layer_output.get() else {
+            return false;
+        };
+        let displays = cx.displays();
+        !displays.is_empty() && displays.iter().all(|display| display.id() != output)
+    }
+
     pub(super) fn save(&self) {
         if let Some(place) = &self.place {
             place.save(PLACE_FILE);
@@ -65,7 +76,7 @@ pub(super) fn toggle(music: Entity<Music>, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
-fn open(music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
+pub(super) fn open(music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
     if cx.compositor_name() == "Wayland" {
         // An ordinary Wayland window can't stay above the others. GNOME has no layer shell.
         let margin = px(MARGIN);
@@ -90,6 +101,10 @@ fn open(music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
 }
 
 fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    let layer = matches!(kind, WindowKind::LayerShell(_));
+    #[cfg(target_os = "linux")]
+    let layer_output = Rc::new(Cell::new(None));
     let (display_id, origin) = placement(cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, SIZE))),
@@ -117,12 +132,27 @@ fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Res
         }
         #[cfg(target_os = "macos")]
         keep_on_top(window);
+        #[cfg(target_os = "linux")]
+        if layer {
+            // Wayland can name the output after mapping the layer. Keep its last
+            // known display even if a leave event arrives before the close.
+            let output = layer_output.clone();
+            let record = move |window: &mut Window, cx: &mut App| {
+                if let Some(display) = window.display(cx) {
+                    output.set(Some(display.id()));
+                }
+            };
+            record(window, cx);
+            window.observe_window_display(record).detach();
+        }
         cx.new(|cx| MiniPlayer::new(music, window, cx))
     })?;
     music.update(cx, |music, _| {
         music.mini_player = Some(OpenMiniPlayer {
             window: window.into(),
             place: None,
+            #[cfg(target_os = "linux")]
+            layer_output,
         });
     });
     Ok(())
