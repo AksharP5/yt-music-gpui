@@ -1917,11 +1917,25 @@ fn error_text(image: &image::RgbaImage) -> Vec<(u32, u32)> {
 #[test]
 #[ignore = "requires X11 pixel capture and isolated guest data"]
 fn the_mobile_player_page_shows_a_playback_error() -> anyhow::Result<()> {
+    use super::navigation::{deliver_page, take_page_request};
+
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             win.resize(size(px(400.), px(800.)));
             view.library.queue.replace(page(1, false).tracks(), 0);
+            view.navigate(Route::Home, cx);
+            let home = take_page_request(view);
+            deliver_page(view, home, Err("Connection refused".into()), cx);
             view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, cx| {
+            assert!(view.sync.page_failed_offline());
+            assert!(
+                error_text(&capture(win, "mobile-player-offline")).is_empty(),
+                "The page behind the player must not cover the artwork with its error"
+            );
             view.error = Some("Could not play this song. Try another one.".into());
             cx.notify();
         });
