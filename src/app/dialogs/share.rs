@@ -444,19 +444,6 @@ impl Music {
         self.backdrop("Share", body.into_any_element(), cx)
     }
 
-    /// Scrolls the app at `index` into view.
-    pub(in crate::app) fn reveal_share_target(&self, index: usize) {
-        if index >= SHARE_TARGETS.len() {
-            return;
-        }
-        let scroll = &self.overlay_scroll;
-        let left = index as f32 * (TARGET_WIDTH + TARGET_GAP);
-        let right = left + TARGET_WIDTH + TARGET_GAP;
-        let shown = -f32::from(scroll.offset().x);
-        let shown = shown.max(right - f32::from(scroll.bounds().size.width));
-        scroll.set_offset(point(px(-shown.min(left)), px(0.)));
-    }
-
     /// The Share dialog's row of apps, with an arrow over each end that hides more of them.
     fn share_targets(
         &self,
@@ -469,6 +456,9 @@ impl Music {
         share
             .targets_motion
             .advance(self.list_id, viewport, scroll, window);
+        scrolling::keep_scroll_focus(scroll, Axis::Horizontal, px(viewport), px(0.), || {
+            self.overlay.as_ref()?.focused_scroll_item
+        });
         let end = TARGETS_WIDTH - viewport;
         let shown = -f32::from(scroll.offset().x);
         let targets = SHARE_TARGETS.map(|(label, glyph, page, field)| {
@@ -517,6 +507,8 @@ impl Music {
                     BoxShadow::new(px(0.), px(4.), gpui::black().opacity(0.3)).blur_radius(px(4.)),
                     BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.2)).blur_radius(px(4.)),
                 ])
+                // The outside half of the arrow sits over the dismissible backdrop.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if let Some(Overlay::Share(share)) = view.overlay_kind() {
                         let animate = !cfg!(test) && !cx.reduce_motion();
@@ -546,10 +538,10 @@ impl Music {
                     .children(targets),
             )
             .when(shown > 0., |row| {
-                row.child(arrow("share-previous", "back", "Previous", viewport).left(px(-14.)))
+                row.child(arrow("share-previous", "back", "Previous", viewport).left(px(-40.)))
             })
             .when(shown < end, |row| {
-                row.child(arrow("share-next", "forward", "Next", -viewport).right(px(-14.)))
+                row.child(arrow("share-next", "forward", "Next", -viewport).right(px(-40.)))
             })
     }
 }

@@ -313,7 +313,7 @@ impl RenderOnce for ChipRow {
                 .position(|handle| handle.is_focused(window));
             if focused != focus.focused {
                 if let Some(index) = focused {
-                    reveal_with_ring(&focus.scroll, index);
+                    reveal_in_strip(&focus.scroll, index, FOCUS_RING);
                 }
                 focus.focused = focused;
             }
@@ -347,16 +347,16 @@ impl RenderOnce for ChipRow {
 pub(in crate::app) const FOCUS_RING: Pixels = px(4.);
 
 /// Leave room for the focus ring at either edge of a horizontal strip.
-pub(in crate::app) fn reveal_with_ring(scroll: &ScrollHandle, index: usize) {
-    let Some(chip) = scroll.bounds_for_item(index) else {
+pub(in crate::app) fn reveal_in_strip(scroll: &ScrollHandle, index: usize, inset: Pixels) {
+    let Some(item) = scroll.bounds_for_item(index) else {
         return;
     };
     let strip = scroll.bounds();
     let mut offset = scroll.offset();
-    if chip.left() - FOCUS_RING + offset.x < strip.left() {
-        offset.x = strip.left() - chip.left() + FOCUS_RING;
-    } else if chip.right() + FOCUS_RING + offset.x > strip.right() {
-        offset.x = strip.right() - chip.right() - FOCUS_RING;
+    if item.left() - inset + offset.x < strip.left() {
+        offset.x = strip.left() - item.left() + inset;
+    } else if item.right() + inset + offset.x > strip.right() {
+        offset.x = strip.right() - item.right() - inset;
     }
     scroll.set_offset(point(
         offset.x.clamp(-scroll.max_offset().x, px(0.)),

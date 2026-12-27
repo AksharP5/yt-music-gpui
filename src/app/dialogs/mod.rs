@@ -814,13 +814,11 @@ impl Music {
             self.overlay_scroll.scroll_to_item(item);
             cx.notify();
         }
-        // The Share dialog's apps follow its close button.
-        if matches!(self.overlay_kind(), Some(Overlay::Share(_))) && next > 0 {
-            self.reveal_share_target(next - 1);
-            cx.notify();
-        }
-        if picker && let Some(overlay) = &mut self.overlay {
-            if self.picker_focus.focused(window).is_some() {
+        let share = matches!(self.overlay_kind(), Some(Overlay::Share(_)));
+        if (picker || share)
+            && let Some(overlay) = &mut self.overlay
+        {
+            if picker && self.picker_focus.focused(window).is_some() {
                 overlay.focused_scroll_item = None;
                 let index = if backward {
                     self.playlist_picker_choices().len().saturating_sub(1)
@@ -829,10 +827,11 @@ impl Music {
                 };
                 self.focus_picker_choice(index, window, cx);
             } else {
-                // Recent cards follow Close and precede the virtual list.
+                // Both strips start after Close. Each Share app includes its trailing gap.
                 overlay.focused_scroll_item = next.checked_sub(1);
                 if let Some(index) = overlay.focused_scroll_item {
-                    reveal_with_ring(&self.overlay_scroll, index);
+                    let inset = if picker { FOCUS_RING } else { px(0.) };
+                    reveal_in_strip(&self.overlay_scroll, index, inset);
                     cx.notify();
                 }
             }
