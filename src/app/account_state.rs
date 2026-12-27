@@ -142,6 +142,7 @@ impl Music {
         self.discard_pending_playback();
         self.now_playing = None;
         self.media_pair = None;
+        self.age_restricted = None;
         self.drop_overlay(cx);
         self.library.clear_saved_actions();
         self.library.queue.clear_account_state();
@@ -1095,6 +1096,7 @@ impl Music {
                                             }
                                             view.now_playing = None;
                                             view.media_pair = None;
+                                            view.age_restricted = None;
                                             for (id, edit) in std::mem::take(&mut view.sync.rating_edits) {
                                                 if let RatingEdit::Pending(rating) = edit { view.set_rating(&id, rating); }
                                             }

@@ -47,6 +47,27 @@ fn guest_history_follows_started_songs_without_reloading() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn signing_in_ends_the_age_check() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            let signed_in = view.account.take();
+            view.library.queue.replace(view.page.tracks(), 0);
+            view.active_id = Some(1);
+            view.player_event(
+                crate::player::PlayerEvent::AgeRestricted { track_id: 1 },
+                cx,
+            );
+            assert!(view.age_restricted.is_some());
+            view.account = signed_in;
+            view.clear_account_state(cx);
+            assert!(view.age_restricted.is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn paused_watch_history_records_and_reports_no_play() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
