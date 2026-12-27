@@ -540,7 +540,7 @@ impl Music {
                 .is_some_and(|current| track.matches_playback(current))
     }
 
-    fn playing_page_track(&self) -> Option<&Track> {
+    pub(super) fn playing_page_track(&self) -> Option<&Track> {
         let queue = &self.library.queue;
         self.rows
             .restored_row(queue)

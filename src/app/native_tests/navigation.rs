@@ -847,28 +847,23 @@ fn header_play_pauses_the_playlist_already_playing() -> Result<()> {
             })
             .unwrap(),
         );
-        view.navigate(
-            Route::Browse(BrowseLink::new("VLPLplaying", "Playlist")),
-            cx,
-        );
-        reply(view, page("Playing playlist", "playing-tail"), cx);
-        // Song 3 was clicked, so the playlist is the queue's source.
-        view.replace_page_queue(2, cx);
-        assert!(!view.playback.is_paused());
+        for (id, paged) in [("VLPLplaying", true), ("VLPLcomplete", false)] {
+            let mut songs = page("Playing playlist", "playing-tail");
+            if !paged {
+                songs.continuation = None;
+            }
+            view.navigate(Route::Browse(BrowseLink::new(id, "Playlist")), cx);
+            reply(view, songs, cx);
+            view.replace_page_queue(2, cx);
+            assert!(!view.playback.is_paused());
 
-        view.play_page(cx);
-        assert!(
-            view.playback.is_paused(),
-            "Play on the playing playlist pauses it"
-        );
-        assert_eq!(view.library.queue.index, Some(2));
-        view.play_page(cx);
-        assert!(!view.playback.is_paused());
-        assert_eq!(
-            view.library.queue.index,
-            Some(2),
-            "Play resumes instead of restarting"
-        );
+            view.play_page(cx);
+            assert!(view.playback.is_paused(), "Pause {id} on the current song");
+            assert_eq!(view.library.queue.index, Some(2));
+            view.play_page(cx);
+            assert!(!view.playback.is_paused());
+            assert_eq!(view.library.queue.index, Some(2), "Resume {id} in place");
+        }
 
         view.navigate(Route::Browse(BrowseLink::new("VLPLother", "Playlist")), cx);
         reply(view, page("Other playlist", "other-tail"), cx);

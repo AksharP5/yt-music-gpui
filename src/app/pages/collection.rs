@@ -1317,20 +1317,28 @@ impl Music {
         let pending = self
             .pending_playback_query()
             .is_some_and(PlaybackQuery::replaces_queue);
-        let current = (self.library.queue.current())
+        let queue = &self.library.queue;
+        let current = queue
+            .current()
             .and_then(|track| track.details.watch.as_ref()?.playlist_id());
         if let (false, Some(playlist), Some(current)) = (pending, playlist, current) {
             return playlist == current;
         }
-        self.collection_playback()
-            .is_some_and(|playing| playing.id() == id)
-            || self
-                .library
-                .queue
-                .source
-                .as_ref()
-                .and_then(|source| source.browse_id())
-                == Some(id)
+        if let Some(playing) = self.collection_playback() {
+            return playing.id() == id;
+        }
+        if pending {
+            return false;
+        }
+        if let Some(source) = queue.source.as_ref().and_then(|source| source.browse_id()) {
+            return source == id;
+        }
+        // Complete cached playlists have neither a continuation nor playback actions.
+        queue.playing_from.is_some()
+            && self
+                .playing_page_track()
+                .and_then(|track| track.details.playlist_row.as_ref())
+                .is_some_and(|(source, _)| source.as_ref() == id)
     }
 
     fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
