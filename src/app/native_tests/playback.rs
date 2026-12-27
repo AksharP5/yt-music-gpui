@@ -937,7 +937,7 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn play_requests_use_the_latest_listening_position() -> Result<()> {
     use crate::{
-        library::LastPosition,
+        library::{LastPosition, LibraryWriter, Store},
         player::{AudioQuality, PlayerEvent, record_play_requests},
     };
 
@@ -1006,13 +1006,42 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
                 cx,
             );
             view.desktop_event(crate::media_controls::Event::Pause, cx);
+
+            // Quitting before the save delay expires keeps the last confirmed seek.
+            let (store, _) = Store::load().unwrap();
+            store.save(&view.library).unwrap();
+            view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
+            for seconds in [28., 30.] {
+                view.seek_current(seconds, cx);
+                let seek = view.pending_seek.unwrap();
+                view.player_event(
+                    PlayerEvent::SeekFinished {
+                        track_id: seek.track_id,
+                        revision: seek.revision,
+                        result: Ok(seconds),
+                    },
+                    cx,
+                );
+            }
+            drop(view.store.take());
+            let (_, saved) = Store::load().unwrap();
+            assert_eq!(
+                saved.positions.get("guest", saved.queue.current().unwrap()),
+                30.
+            );
+
             view.seek_current(32., cx);
             view.set_audio_quality(AudioQuality::Low, cx);
             assert_eq!(requests(), [(32., true)]);
 
             // A relaunch shows where the episode stopped and how long it is, as for songs.
-            view.position = 40.;
-            view.sample_listening();
+            view.player_event(
+                PlayerEvent::Position {
+                    track_id: view.active_id.unwrap(),
+                    seconds: 40.,
+                },
+                cx,
+            );
             view.finish_listening(false);
             let last = view.library.last_position.clone().unwrap();
             assert_eq!(
