@@ -15,6 +15,44 @@ const AROUND_MEDIA: f32 = 408.;
 /// The title, seek bar and buttons start 312px above the bottom, 32px in from each side.
 const CONTROLS_FROM_BOTTOM: f32 = 312.;
 const CONTROLS_INSET: f32 = 32.;
+const PLAY_SIZE: f32 = 72.;
+
+/// A tiling compositor can give us less than the requested 360 × 480 minimum.
+/// In a short tile the media sits beside the title, artist and seek bar.
+#[derive(Clone, Copy)]
+struct ShortPlayer {
+    gap: f32,
+    row: f32,
+    play: f32,
+    /// The age prompt replaces both lines of text instead of using a thumbnail.
+    thumbnail: Option<f32>,
+}
+
+impl ShortPlayer {
+    const ROW: f32 = 100.;
+    const TABS: f32 = 48.;
+
+    fn for_height(height: f32, media: PageMedia) -> Option<Self> {
+        let minimum = if media.age_check { 36. } else { Self::ROW };
+        if height >= AROUND_MEDIA + minimum {
+            return None;
+        }
+        let room = height - TOP_BAR - Self::TABS;
+        // Keep the transport clear of the tabs even in a quarter of a 1024 × 600 screen.
+        let (row, play) = if room < Self::ROW + PLAY_SIZE {
+            (84., 48.)
+        } else {
+            (Self::ROW, PLAY_SIZE)
+        };
+        let width = if media.video { row * 16. / 9. } else { row };
+        Some(Self {
+            gap: ((room - row - play) / 3.).max(0.),
+            row,
+            play,
+            thumbnail: (!media.age_check).then_some(width),
+        })
+    }
+}
 
 impl Music {
     /// How far the tabs sheet is up, eased like the web's `transform 0.3s`.
@@ -71,13 +109,17 @@ impl Music {
         // The art is a square as tall as the room allows; the video spans the width at
         // that height. With the sheet up, either shrinks into the bar's 48px thumbnail slot,
         // where the video keeps its shape as it does in the player bar.
+        let inner = width - 2. * CONTROLS_INSET;
+        let short = ShortPlayer::for_height(height, media);
+        let controls_top = short.map_or(height - CONTROLS_FROM_BOTTOM, |tile| TOP_BAR + tile.gap);
         let room = (height - AROUND_MEDIA).max(0.);
-        let edge = (width - 2. * CONTROLS_INSET).min(room);
+        let edge = short.map_or(inner.min(room), |tile| tile.row);
         let top = MEDIA_TOP + (room - edge) / 2.;
-        let full = if media.age_check {
-            // A short window can leave just 44 px for the art. Give the prompt
-            // the full width between the controls' insets.
-            (CONTROLS_INSET, top, width - 2. * CONTROLS_INSET, edge)
+        let full = if let Some(tile) = short {
+            let (w, h) = tile.thumbnail.map_or((inner, 48.), |w| (w, edge));
+            (CONTROLS_INSET, controls_top, w, h)
+        } else if media.age_check {
+            (CONTROLS_INSET, top, inner, edge)
         } else if media.video {
             (0., top, width, edge)
         } else {
@@ -162,10 +204,10 @@ impl Music {
             page = page
                 .child(self.mobile_top_buttons(width, shift, media.toggle, cx))
                 .child(
-                    self.mobile_controls(width, window, cx)
+                    self.mobile_controls(width, short, window, cx)
                         .absolute()
                         .left(px(CONTROLS_INSET))
-                        .top(px(height - CONTROLS_FROM_BOTTOM + shift)),
+                        .top(px(controls_top + shift)),
                 );
         }
         let mut error = self.player_error(cx);
@@ -197,7 +239,12 @@ impl Music {
                 .children(error)
                 .child(self.tab_body(width, width - 32., window, cx))
         });
-        let travel = height - LOWERED_SHEET - TOP_BAR;
+        let lowered = if short.is_some() {
+            ShortPlayer::TABS
+        } else {
+            LOWERED_SHEET
+        };
+        let travel = height - lowered - TOP_BAR;
         page.child(
             div()
                 .id("player-sheet")
@@ -332,11 +379,33 @@ impl Music {
     }
 
     /// The title, artists, seek bar, times and the five transport buttons.
-    fn mobile_controls(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn mobile_controls(
+        &mut self,
+        width: f32,
+        short: Option<ShortPlayer>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = self.theme;
         let inner = width - 2. * CONTROLS_INSET;
-        // The web's 24px title grows to 28px from 600px.
-        let (title_size, title_line) = if width < 600. { (24., 32.) } else { (28., 38.) };
+        let prompt = short.is_some_and(|tile| tile.thumbnail.is_none());
+        let left = short
+            .and_then(|tile| tile.thumbnail)
+            .map_or(0., |w| w + 16.);
+        let column = (inner - left).max(0.);
+        let (title_size, title_line, artist_top, seek_top) = if let Some(tile) = short {
+            if tile.row < ShortPlayer::ROW {
+                (18., 20., 20., 42.)
+            } else {
+                (20., 26., 28., 58.)
+            }
+        } else if width < 600. {
+            (24., 32., 40., 68.)
+        } else {
+            (28., 38., 46., 68.)
+        };
+        let (buttons_top, play) =
+            short.map_or((134., PLAY_SIZE), |tile| (tile.row + tile.gap, tile.play));
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let position = self
@@ -374,9 +443,9 @@ impl Music {
                 cx,
             )
             .absolute()
-            .top(px(68.))
-            .left_0()
-            .w(px(inner))
+            .top(px(seek_top))
+            .left(px(left))
+            .w(px(column))
             .h(px(32.))
             .cursor_pointer()
             .on_mouse_down(
@@ -420,10 +489,10 @@ impl Music {
         // of room and narrows Previous, Play and Next in proportion to their widths.
         let buttons = div()
             .absolute()
-            .top(px(134.))
+            .top(px(buttons_top))
             .left_0()
             .w(px(inner))
-            .h(px(72.))
+            .h(px(play))
             .flex()
             .items_center()
             .justify_between()
@@ -456,8 +525,7 @@ impl Music {
                     .id("mobile-play-pause")
                     .role(Role::Button)
                     .icon_keyboard_control()
-                    .w(px(72.))
-                    .h(px(72.))
+                    .size(px(play))
                     .min_w_0()
                     .rounded_full()
                     .bg(gpui::white())
@@ -469,7 +537,7 @@ impl Music {
                     .child(
                         icon(
                             if playing { "pause" } else { "play" },
-                            40.,
+                            if play < PLAY_SIZE { 32. } else { 40. },
                             rgb(0x212121).into(),
                         )
                         .when(!playing, |play| play.ml(px(6.))),
@@ -504,40 +572,43 @@ impl Music {
             );
         div()
             .w(px(inner))
-            .h(px(206.))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(inner))
-                    .h(px(title_line))
-                    .text_size(px(title_size))
-                    .line_height(px(title_line))
-                    .font_weight(FontWeight::BOLD)
-                    .truncate()
-                    .child(ClampedText::single_line(title)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(title_line + 8.))
-                    .left_0()
-                    .w(px(inner))
-                    .h(px(22.))
-                    .text_size(px(16.))
-                    .line_height(px(22.))
-                    .text_color(gpui::white().opacity(0.7))
-                    .truncate()
-                    .child(ClampedText::single_line(self.current_artists())),
-            )
+            .h(px(buttons_top + play))
+            .when(!prompt, |controls| {
+                controls
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(left))
+                            .w(px(column))
+                            .h(px(title_line))
+                            .text_size(px(title_size))
+                            .line_height(px(title_line))
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child(ClampedText::single_line(title)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(artist_top))
+                            .left(px(left))
+                            .w(px(column))
+                            .h(px(22.))
+                            .text_size(px(16.))
+                            .line_height(px(22.))
+                            .text_color(gpui::white().opacity(0.7))
+                            .truncate()
+                            .child(ClampedText::single_line(self.current_artists())),
+                    )
+            })
             .child(seek)
             .child(
                 div()
                     .absolute()
-                    .top(px(92.))
-                    .left_0()
-                    .w(px(inner))
+                    .top(px(seek_top + 24.))
+                    .left(px(left))
+                    .w(px(column))
                     .h(px(18.))
                     .flex()
                     .justify_between()

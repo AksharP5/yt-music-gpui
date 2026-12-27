@@ -2093,7 +2093,7 @@ fn cached_music_keeps_its_place_when_a_refresh_fails_offline() -> anyhow::Result
     })
 }
 
-/// At 360 × 480 the artwork is only 72 px wide. The age prompt must still have a
+/// At 360 × 480 the prompt has just 72 px of height. It must still have a
 /// reachable Sign in button, even after opening Up next and returning to the song.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
@@ -2208,6 +2208,44 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
         ui.click(point(px(44.), px(32.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| assert!(!view.player_open, "the chevron closes the page"));
+    })
+}
+
+/// A Hyprland tile can be shorter than the app's requested minimum. The video
+/// used to have zero height there, and the title covered the collapse button.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_short_tile_keeps_the_video_beside_the_seek_bar() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(557.), px(341.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.library.video = true;
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let video = view.player_page.video_bounds.get().expect("visible video");
+            let seek = view.seek_bounds.get();
+            assert!(
+                video.top() >= px(64.) && video.size.height > px(0.),
+                "{video:?}"
+            );
+            assert!(
+                video.right() < seek.left() && seek.size.width > px(0.),
+                "{video:?} {seek:?}"
+            );
+        });
+        // A quarter of a 1024 × 600 display, less gaps and the offline banner.
+        ui.update(|_, win, _| win.resize(size(px(493.), px(253.))));
+        ui.frame().await;
+        ui.click(point(px(435.), px(168.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert_ne!(view.library.repeat, Repeat::Off));
+        ui.click(point(px(44.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(!view.player_open));
     })
 }
 
