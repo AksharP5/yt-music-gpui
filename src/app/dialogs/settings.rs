@@ -364,8 +364,13 @@ impl Music {
             let _ = view.update(cx, |view, cx| {
                 match outcome {
                     Ok(()) => {
-                        view.library.installer_required_update = None;
-                        view.library.failed_update = None;
+                        if view.library.installer_required_update.is_some()
+                            || view.library.failed_update.is_some()
+                        {
+                            view.library.installer_required_update = None;
+                            view.library.failed_update = None;
+                            view.save_preferences();
+                        }
                         view.update_dismissed = None;
                         view.update_status = UpdateStatus::ReadyToRestart(release);
                         view.update_failures = 0;
@@ -378,8 +383,12 @@ impl Music {
                         // GitHub answers 403 to an address that sent too many requests in an hour.
                         let retry = temporary_failure(&failure)
                             || refused == Some(reqwest::StatusCode::FORBIDDEN);
-                        if !retry && refused.is_none() {
+                        if !retry
+                            && refused.is_none()
+                            && view.library.failed_update != Some(release.version)
+                        {
                             view.library.failed_update = Some(release.version);
+                            view.save_preferences();
                         }
                         view.update_failures = if retry && view.library.auto_install_updates {
                             view.update_failures.saturating_add(1)
@@ -394,7 +403,6 @@ impl Music {
                     }
                 }
                 view.schedule_update_check(updates::next_delay(view.update_failures, None), cx);
-                view.save_preferences();
                 cx.notify();
             });
         })
@@ -404,8 +412,10 @@ impl Music {
     /// Offers the release page for an update whose copy didn't replace the app as it quit, and
     /// stops automatic installs from downloading that release again.
     pub(in crate::app) fn show_unfinished_update(&mut self, version: updates::Version) {
-        self.library.installer_required_update = Some(version);
-        self.save_preferences();
+        if self.library.installer_required_update != Some(version) {
+            self.library.installer_required_update = Some(version);
+            self.save_preferences();
+        }
         self.update_status = UpdateStatus::ManualRequired {
             release: updates::ReleaseInfo {
                 version,
