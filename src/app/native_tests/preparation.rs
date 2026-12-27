@@ -530,6 +530,7 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
+    use crate::library::{LibraryWriter, Store};
     use crate::player::AudioDevice;
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -554,6 +555,18 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
 
             view.set_audio_device(Some(device("headset")), cx);
             assert_eq!(outputs(), ["pipewire/headset"]);
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("library.json");
+            let (store, _) = Store::open(path.clone()).unwrap();
+            view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
+            view.set_audio_device(Some(device("headset")), cx);
+            drop(view.store.take());
+            assert!(
+                !path.exists(),
+                "Reselecting the same output saved the library"
+            );
+
             view.player_event(both(), cx);
             assert!(
                 outputs().is_empty(),
