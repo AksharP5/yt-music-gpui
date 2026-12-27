@@ -1745,12 +1745,8 @@ impl Music {
         } else {
             0.
         };
-        let stacked_row = move |row: AnyElement| {
-            div()
-                .pl(px(rows_left - list_left))
-                .child(div().w(px(list_width)).child(row))
-                .into_any_element()
-        };
+        let left = px(rows_left - list_left);
+        let right = px(available - rows_left - list_width);
         let heading = stacked.then(|| self.page_heading(cover, layout, window, cx));
         let header_top = if self.page_episode().is_some() {
             STACKED_TOP - layout.episode_lift()
@@ -1793,20 +1789,17 @@ impl Music {
             let list = if stacked && empty_collection {
                 div()
                     .flex_1()
-                    .child(stacked_row(
+                    .pl(left)
+                    .pr(right)
+                    .pt(px(STACKED_TOP))
+                    .children(self.playlist_find_bar(cx))
+                    .child(
                         div()
-                            .pt(px(STACKED_TOP))
-                            .children(self.playlist_find_bar(cx))
-                            .child(
-                                div()
-                                    .px(px(24.))
-                                    .pt(px(32.))
-                                    .pb(px(32.))
-                                    .text_color(self.theme.muted)
-                                    .child("No songs here yet."),
-                            )
-                            .into_any_element(),
-                    ))
+                            .px(px(24.))
+                            .py(px(32.))
+                            .text_color(self.theme.muted)
+                            .child("No songs here yet."),
+                    )
                     .into_any_element()
             } else if collection {
                 self.detail_list.set_inline_header(!stacked);
@@ -1822,7 +1815,7 @@ impl Music {
                     // above them scrolls with the first row.
                     if stacked {
                         let row = view.list_row(index, 0., window, cx);
-                        return stacked_row(if index == 0 {
+                        return if index == 0 {
                             div()
                                 .pt(px(STACKED_TOP))
                                 .children(
@@ -1833,7 +1826,7 @@ impl Music {
                                 .into_any_element()
                         } else {
                             row
-                        });
+                        };
                     }
                     if index == 0 {
                         let cover = if layout.tier >= Tier::Medium {
@@ -1879,6 +1872,7 @@ impl Music {
                     }
                     view.list_row(index - 1, inset, window, cx)
                 })
+                .when(stacked, |list| list.pl(left).pr(right))
                 .into_any_element()
             } else if grouped {
                 // Search results carry their chips as the first row, and other
