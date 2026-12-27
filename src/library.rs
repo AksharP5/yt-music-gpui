@@ -731,7 +731,7 @@ impl Store {
         let path = &self.path;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         {
-            let mut writer = BufWriter::new(&mut file);
+            let mut writer = BufWriter::with_capacity(64 * 1024, &mut file);
             serde_json::to_writer(&mut writer, library)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
