@@ -940,10 +940,22 @@ impl Music {
         if self.library.speed == speed {
             return;
         }
-        self.library.speed = speed;
         self.player_command(|player| player.set_speed(speed));
+        self.playback_speed_changed(speed, cx);
+    }
+
+    fn playback_speed_changed(&mut self, speed: PlaybackSpeed, cx: &mut Context<Self>) {
+        self.library.speed = speed;
         self.save_preferences_after_input();
-        self.notify_playback(cx);
+        self.publish_desktop();
+        if self.error.is_some()
+            || matches!(
+                self.overlay_kind(),
+                Some(Overlay::Settings | Overlay::SettingChoices(..))
+            )
+        {
+            cx.notify();
+        }
     }
 
     pub(in crate::app) fn set_audio_device(
@@ -1324,12 +1336,9 @@ impl Music {
                     changed = false;
                 }
             }
-            PlayerEvent::Speed(speed) => {
-                changed = self.library.speed != speed;
-                if changed {
-                    self.library.speed = speed;
-                    self.save_preferences_after_input();
-                }
+            PlayerEvent::Speed(speed) if self.library.speed != speed => {
+                self.playback_speed_changed(speed, cx);
+                return;
             }
             PlayerEvent::AudioDevices(devices) => {
                 self.audio_devices = devices;

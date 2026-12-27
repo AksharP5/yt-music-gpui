@@ -20,6 +20,7 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | [Library saves for 40 volume changes in one second](#volume-and-seeking) | 40 → **1** | v0.2.91 → v0.2.92 |
 | CPU time spent saving those changes (10,000 likes) | 112.5&nbsp;ms → **2.9&nbsp;ms** | v0.2.91 → v0.2.92 |
 | [Library saves for 40 speed changes in one second](#playback-speed-and-repeat) | 40 → **1** | b474da7 → main (quick builds) |
+| [UI CPU time for 40 speed changes on Liked Music](#playback-speed-and-repeat) | 115.8&nbsp;ms → **3.9&nbsp;ms** | b41985f → main (quick builds) |
 | [First frame with 10,000 likes queued](#restoring-a-queue) | 275&nbsp;ms → **247&nbsp;ms** | v0.2.92 → v0.2.93 |
 | App memory after restoring that queue | 261.4&nbsp;MiB → **247.0&nbsp;MiB** | v0.2.92 → v0.2.93 |
 
@@ -273,6 +274,8 @@ Speed and repeat changes take effect immediately. Like volume, they save after 2
 With 10,000 liked songs in the queue, a 40-step adjustment from 1× to 2× wrote **8.4 MB** instead of 334.6 MB. Median CPU time on the library writer fell from 412.0 ms to **11.2 ms**. Sending the same repeat request 12 times changed the file once instead of 12 times. Requesting the current repeat mode left it untouched.
 
 We alternated Linux quick builds offline in guest mode for five runs each. We set speed through MPRIS every 25 ms and repeat every 80 ms, read back each value, counted file replacements and checked the queue and resume position after quitting.
+
+With Liked Music open, the same speed adjustment sent **zero extra frames** to Wayland, down from a median of 28. Main-thread CPU time fell from 115.8 ms to **3.9 ms**. We used five runs per quick build in a 1200 × 750 Sway window with 10,000 liked songs queued. The speed label still updates when Playback settings are open.
 
 ### Restoring a queue
 
