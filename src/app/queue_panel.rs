@@ -12,24 +12,16 @@ const AUTOPLAY_LINE: f32 = 18.;
 const COMPACT_SOURCE: f32 = 40.;
 const COMPACT_FILTERS: f32 = 36.;
 const COMPACT_HEADER: f32 = COMPACT_SOURCE + COMPACT_FILTERS;
-pub(super) const MIN_QUEUE_HEIGHT: f32 = COMPACT_HEADER + ROW_HEIGHT;
+const RETRY_HEIGHT: f32 = 28.;
+const ERROR_LINES: usize = 5;
+const ERROR_LINE_HEIGHT: f32 = 20.;
+const ERROR_PADDING: f32 = 12.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueueHeader {
     Full,
     Compact,
     Beside,
-}
-
-impl QueueHeader {
-    pub(super) fn above(height: f32) -> Self {
-        // In narrow panels the Autoplay description wraps onto a second line.
-        if height < DEFAULT_HEADER + AUTOPLAY_LINE + ROW_HEIGHT {
-            Self::Compact
-        } else {
-            Self::Full
-        }
-    }
 }
 
 /// The web's grey for Up next's artists, durations and Autoplay description.
@@ -179,6 +171,29 @@ impl Music {
         }
     }
 
+    pub(super) fn min_queue_height(&self) -> f32 {
+        let retry = if self.visible_queue_error().is_some() {
+            RETRY_HEIGHT
+        } else {
+            0.
+        };
+        COMPACT_HEADER + self.up_next_row_height() + retry
+    }
+
+    pub(super) fn queue_header_above(&self, height: f32) -> QueueHeader {
+        // Leave a full row even if Autoplay wraps and a page of songs failed to load.
+        let error = if self.visible_queue_error().is_some() {
+            ERROR_LINES as f32 * ERROR_LINE_HEIGHT + ERROR_PADDING * 2.
+        } else {
+            0.
+        };
+        if height < DEFAULT_HEADER + AUTOPLAY_LINE + self.up_next_row_height() + error {
+            QueueHeader::Compact
+        } else {
+            QueueHeader::Full
+        }
+    }
+
     pub(in crate::app) fn up_next(
         &mut self,
         placement: QueueHeader,
@@ -198,7 +213,6 @@ impl Music {
             QueueHeader::Full => self.player_page.queue_header.get(),
         };
         self.player_page.queue_header.set(header);
-        let theme = self.theme;
         let gutter = if scrolling::scrollbars_always_shown() {
             px(SCROLLBAR_GUTTER)
         } else {
@@ -277,42 +291,70 @@ impl Music {
                     )
                     .children(floating),
             )
-            .when_some(
-                self.visible_queue_error().map(str::to_owned),
-                |panel, error| {
-                    let message = StyledText::new(pages::error_summary(&error));
-                    let row = div();
-                    #[cfg(all(test, unix))]
-                    let row = native_tests::layout::observe_queue_error(row, &message);
-                    panel.child(
-                        row.px(px(8.))
-                            .py(px(12.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .text_size(px(14.))
-                            .text_color(theme.muted)
-                            .child(div().flex_1().min_w_0().whitespace_normal().child(message))
-                            .child(
-                                div()
-                                    .id("retry-queue")
-                                    .role(Role::Button)
-                                    .aria_label("Retry")
-                                    .keyboard_control(theme)
-                                    .flex_shrink_0()
-                                    .px(px(12.))
-                                    .py(px(8.))
-                                    .text_size(px(14.))
-                                    .text_color(theme.text)
-                                    .cursor_pointer()
-                                    .child("Retry")
-                                    .on_click(cx.listener(|view, _, _, cx| view.retry_queue(cx))),
-                            ),
-                    )
-                },
-            )
+            .when_some(self.visible_queue_error(), |panel, error| {
+                panel.child(self.queue_retry_row(error, placement != QueueHeader::Full, cx))
+            })
             .into_any_element()
+    }
+
+    fn queue_retry_row(&self, error: &str, compact: bool, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let summary = SharedString::from(pages::error_summary(error));
+        let label = if compact {
+            "Retry loading the queue"
+        } else {
+            "Retry"
+        };
+        let message = StyledText::new(if compact {
+            label.into()
+        } else {
+            summary.clone()
+        });
+        let row = div().flex_shrink_0();
+        #[cfg(all(test, unix))]
+        let row = native_tests::layout::observe_queue_error(row, &message);
+        let retry = div()
+            .id("retry-queue")
+            .role(Role::Button)
+            .hint(summary.clone(), theme)
+            .aria_label(label)
+            .aria_description(summary)
+            .keyboard_control(theme)
+            .flex_shrink_0()
+            .text_size(px(14.))
+            .text_color(theme.text)
+            .cursor_pointer()
+            .hover(|button| button.bg(gpui::white().opacity(0.1)))
+            .on_click(cx.listener(|view, _, _, cx| view.retry_queue(cx)));
+        if compact {
+            return row.child(
+                retry
+                    .w_full()
+                    .line_height(px(RETRY_HEIGHT))
+                    .text_center()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0x3ea6ff))
+                    .child(message),
+            );
+        }
+
+        row.flex()
+            .items_center()
+            .px(px(8.))
+            .py(px(ERROR_PADDING))
+            .gap(px(12.))
+            .text_size(px(14.))
+            .text_color(theme.muted)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(ERROR_LINE_HEIGHT))
+                    .line_clamp(ERROR_LINES)
+                    .text_ellipsis()
+                    .child(message),
+            )
+            .child(retry.px(px(12.)).py(px(8.)).child(label))
     }
 
     fn up_next_list_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {

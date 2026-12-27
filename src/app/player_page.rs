@@ -643,7 +643,7 @@ impl Music {
 
         // Keep one complete song under the tabs. In a wide, short tile the
         // queue controls fit beside the artwork even when they cannot fit above the list.
-        let spare = height - TABS_HEIGHT - queue_panel::MIN_QUEUE_HEIGHT;
+        let spare = height - TABS_HEIGHT - self.min_queue_height();
         let vertical = spacing.vertical.min((spare / 2.).max(8.));
         let (inset, gap, header) = if spare < vertical {
             (16., 16., QueueHeader::Beside)
@@ -651,7 +651,7 @@ impl Music {
             (
                 spacing.horizontal,
                 spacing.gap,
-                QueueHeader::above(height - vertical - TABS_HEIGHT),
+                self.queue_header_above(height - vertical - TABS_HEIGHT),
             )
         };
         let inner = width - sidebar - inset * 2.;
@@ -776,7 +776,8 @@ impl Music {
                 0.
             };
         let tabs = self.player_tabs(side, None, window, cx);
-        let body = self.tab_body(width, side - 32., QueueHeader::above(height), window, cx);
+        let header = self.queue_header_above(height);
+        let body = self.tab_body(width, side - 32., header, window, cx);
         let page = self.player_page.page_scroll.clone();
         let scroller = match self.scroll_areas.page.take() {
             Some(tab) => Scroller::Stacked(page.clone(), Box::new(tab)),
@@ -788,7 +789,7 @@ impl Music {
             .mt(px(gap))
             .w(px(side))
             // A page-tall tab under the tabs fills the page once the rest has scrolled away.
-            .h(px(TABS_HEIGHT + height))
+            .h(px(TABS_HEIGHT + height.max(self.min_queue_height())))
             .flex()
             .flex_col()
             .child(tabs)
