@@ -587,12 +587,29 @@ impl Worker {
         request: PageRequest,
         session: Option<Arc<Session>>,
     ) {
-        queue.replace(page.playable_tracks().cloned(), selected);
+        // A playlist can repeat a video with different details for each occurrence.
+        let tracks = page
+            .playable_tracks()
+            .enumerate()
+            .map(|(index, track)| match queue.tracks.get(index) {
+                Some(queued) if queued.as_ref() == track => queued.clone(),
+                _ => Arc::new(track.clone()),
+            })
+            .collect();
+        let previous = queue.source.take();
+        queue.replace_tracks(Arc::new(tracks), selected);
         queue.playing_from = Some(page.title.clone()).filter(|title| !title.is_empty());
-        if let PageRequest::Collection(id) = &request {
+        if let PageRequest::Collection(id) = &request
+            && (page.continuation.is_some() || page.saved_without_rest)
+        {
+            let ids = || queue.tracks.iter().map(|track| &track.id);
+            let loaded = match previous {
+                Some(saved) if saved.loaded.iter().eq(ids()) => saved.loaded,
+                _ => Arc::new(ids().cloned().collect()),
+            };
             queue.source = Some(SavedSource {
                 target: SavedTarget::Browse(id.clone()),
-                loaded: Arc::new(queue.tracks.iter().map(|track| track.id.clone()).collect()),
+                loaded,
                 shuffled: false,
                 reordered: page.custom_reload,
             });
@@ -2105,6 +2122,35 @@ pub(crate) mod tests {
                 assert_eq!(queue.incomplete, back_edge.is_some());
             }
         }
+    }
+
+    #[test]
+    fn reselecting_a_playlist_picks_up_changed_occurrences_and_resumes_after_them() {
+        let (mut worker, events) =
+            Worker::spawn(|request| request.read(|_| Ok(next_page(&["a", "a", "c"], None))));
+        let mut queue = Queue::default();
+        let playlist = || PageRequest::for_page("VLPLmix");
+        worker.replace_queue(
+            &mut queue,
+            &page(&["a", "a", "b"], Some("more")),
+            0,
+            playlist(),
+            None,
+        );
+        let mut refreshed = page(&["a", "a"], None);
+        refreshed.saved_without_rest = true;
+        let Item::Track(second) = &mut refreshed.shelves[0].items[1] else {
+            panic!("Expected a song");
+        };
+        second.details.set_video_id = Some("second-copy".into());
+        worker.replace_queue(&mut queue, &refreshed, 1, playlist(), None);
+        assert!(worker.load(None, false).unwrap());
+        worker.deliver(&events, &mut queue, None).unwrap();
+        assert_eq!(ids(&queue), ["a", "a", "c"]);
+        assert_eq!(
+            queue.current().unwrap().details.set_video_id.as_deref(),
+            Some("second-copy")
+        );
     }
 
     #[test]
