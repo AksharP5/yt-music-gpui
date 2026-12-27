@@ -11,10 +11,6 @@ const CHECKBOX: u32 = 0xaaaaaa;
 /// Minimum inset on each side when the window is narrower than [`BAR_WIDTH`].
 const BAR_MARGIN: f32 = 8.;
 
-fn same_song(a: &Track, b: &Track) -> bool {
-    a.id == b.id && a.details.set_video_id == b.details.set_video_id
-}
-
 fn bar_layout(viewport_width: f32) -> (f32, f32) {
     let width = BAR_WIDTH.min((viewport_width - 2. * BAR_MARGIN).max(0.));
     let left = ((viewport_width - width) / 2.).max(0.);
@@ -25,13 +21,13 @@ impl Music {
     pub(in crate::app) fn is_selected(&self, track: &Track) -> bool {
         self.selected_songs
             .iter()
-            .any(|selected| same_song(selected, track))
+            .any(|selected| selected.same_playlist_entry(track))
     }
 
     pub(in crate::app) fn toggle_selected(&mut self, track: &Track, cx: &mut Context<Self>) {
         let before = self.selected_songs.len();
         self.selected_songs
-            .retain(|selected| !same_song(selected, track));
+            .retain(|selected| !selected.same_playlist_entry(track));
         if self.selected_songs.len() == before {
             self.selected_songs.push(track.clone());
         }
@@ -244,7 +240,7 @@ impl Music {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_WIDTH, bar_layout, same_song};
+    use super::{BAR_WIDTH, bar_layout};
     use crate::catalog::Track;
 
     #[test]
@@ -273,7 +269,7 @@ mod tests {
             track.details.set_video_id = Some(set.into());
             track
         };
-        assert!(same_song(&occurrence("first"), &occurrence("first")));
-        assert!(!same_song(&occurrence("first"), &occurrence("second")));
+        assert!(occurrence("first").same_playlist_entry(&occurrence("first")));
+        assert!(!occurrence("first").same_playlist_entry(&occurrence("second")));
     }
 }
