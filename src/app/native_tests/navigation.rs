@@ -4915,6 +4915,42 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires a native window with an isolated test playlist"]
+fn an_unavailable_songs_menu_stays_on_its_button_in_a_narrow_playlist() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(360.), px(750.)));
+            view.route = Route::Browse(BrowseLink::new("VLtest", "Editable playlist"));
+            view.page = super::sync::playlist(5, false, "5 songs");
+            view.page.editable = true;
+            let crate::catalog::Item::Track(track) = &mut view.page.shelves[0].items[1] else {
+                panic!("Expected a playlist song");
+            };
+            track.details.unavailable = true;
+            track.duration = Some(203);
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        let more = point(px(254.), px(525.));
+        ui.hover(more).await;
+        ui.click(more, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let button = view
+                .overlay
+                .as_ref()
+                .and_then(|menu| menu.button_bounds())
+                .expect("More options on the unavailable song");
+            assert!(
+                button.contains(&more),
+                "The menu moved away from its button at {more:?} to {button:?}"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_song_menu_moves_the_selected_occurrence_across_shelves() -> Result<()> {
     use crate::catalog::Item;
