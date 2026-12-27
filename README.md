@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.90](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.90).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.92](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.92).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -17,6 +17,8 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Extra memory to open Liked Music (10,000 songs) | 10.62&nbsp;MiB → **3.31&nbsp;MiB** | v0.2.87 → v0.2.88 |
 | Open Library (5,000 saved albums) | 15.29&nbsp;ms → **13.00&nbsp;ms** | v0.2.88 → v0.2.89 |
 | Extra memory to open Library (5,000 saved albums) | 7.54&nbsp;MiB → **1.59&nbsp;MiB** | v0.2.88 → v0.2.89 |
+| [Library saves for 40 volume changes in one second](#volume-and-seeking) | 40 → **1** | v0.2.91 → v0.2.92 |
+| CPU time spent saving those changes (10,000 likes) | 112.5&nbsp;ms → **2.9&nbsp;ms** | v0.2.91 → v0.2.92 |
 
 | [Save 5,000 songs](#saving-a-queue) · offline Linux tests | Before | In v0.2.90 |
 | --- | ---: | ---: |
@@ -245,6 +247,21 @@ The [playlist picker](https://github.com/AksharP5/yt-music-gpui/pull/1253) keeps
 The [reply test](https://github.com/AksharP5/yt-music-gpui/pull/1251) starts with a parsed response and ends when the background worker has matched each song to its playlist entry. The table uses a reply in queue order. When we sorted the reply by video ID in descending order, the median fell from 33.12&nbsp;ms to **4.02&nbsp;ms**. We checked every title, video ID and playlist entry ID.
 
 Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 timed iterations after warm-up on Linux. We used Cargo's test profile and passed `-Copt-level=2` only to the app crate. Dependencies kept their test settings. The timings exclude drawing, time spent choosing a playlist and network requests.
+
+### Volume and seeking
+
+When you adjust the volume or seek before pressing Play, the player responds immediately. It [saves the final value](https://github.com/AksharP5/yt-music-gpui/pull/1270) after 200 ms without another adjustment. If you quit mid-drag, the app saves your last volume setting before it closes.
+
+| Rewrites of `library.json` | v0.2.91 | v0.2.92 |
+| --- | ---: | ---: |
+| Raise the app’s volume from 10% to 90% in 40 steps | 40 | **1** |
+| Press `=` eight times to raise the volume | 8 | **1** |
+| Press Right eight times before playback | 8 | **1** |
+| Press Left eight times at 0:00 | 8 | **0** |
+
+We alternated the published Linux builds offline in guest mode, running each test five times with 100 and 10,000 synthetic songs. We sent volume updates through MPRIS every 25 ms and spaced key presses 70 ms apart. We counted file replacements on a memory-backed filesystem and checked the saved values and song order after quitting.
+
+With 10,000 likes, the 40 volume changes wrote **1.90 MB** of library data, down from 75.86 MB. The CPU times above measure the library writer thread. The app responded to all 40 updates in both versions.
 
 ### Local operations
 
