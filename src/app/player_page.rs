@@ -623,7 +623,7 @@ impl Music {
         if self.is_player_fullscreen(window) && !media.age_check {
             if media.video {
                 return self
-                    .video_viewport(window, cx)
+                    .video_viewport(height, window, cx)
                     .size_full()
                     .into_any_element();
             }
@@ -831,10 +831,11 @@ impl Music {
             return self.age_check(video_width, video_width * 9. / 16., cx);
         }
         if media.video {
+            let video_height = video_width * 9. / 16.;
             return self
-                .video_viewport(window, cx)
+                .video_viewport(video_height, window, cx)
                 .w(px(video_width))
-                .h(px(video_width * 9. / 16.))
+                .h(px(video_height))
                 .flex_shrink_0()
                 .into_any_element();
         }

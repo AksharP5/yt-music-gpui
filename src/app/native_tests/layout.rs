@@ -2249,6 +2249,43 @@ fn a_short_tile_keeps_the_video_beside_the_seek_bar() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn retry_video_fits_below_the_media_buttons_in_a_short_tile() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        const ERROR: &str = "The video is unavailable. Try again or switch to audio.";
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(493.), px(253.)));
+            super::isolate_playback(view);
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.library.video = true;
+            view.player_open = true;
+            view.video_error = Some(ERROR.into());
+            cx.notify();
+        });
+        ui.frame().await;
+        let retry = ui.update(|view, _, _| {
+            let video = view.player_page.video_bounds.get().expect("video");
+            point(video.center().x, video.bottom() - px(18.))
+        });
+        ui.hover(retry).await;
+        ui.cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(800))
+            .await;
+        ui.frame().await;
+        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+        assert_eq!(shown.as_deref(), Some(ERROR));
+        ui.click(retry, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.video_error.is_none(), "Retry clears the video error");
+            assert_eq!(view.playback, Playback::Stopped);
+        });
+    })
+}
+
 /// Above the raised phone-width sheet the video shrinks into the bar's 48px thumbnail slot.
 /// In a short window the video's full-size box is wide, and scaling that box down used to
 /// push the video over the song's title.

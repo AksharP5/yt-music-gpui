@@ -300,6 +300,7 @@ impl Music {
     /// over it.
     pub(in crate::app) fn video_viewport(
         &mut self,
+        height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -400,13 +401,14 @@ impl Music {
             .children(self.stats_picture());
         viewport = self.media_controls(viewport, 0., window, cx);
         if !native && !sliding && !thumb {
-            let message = self.video_error.clone().unwrap_or_else(|| {
-                if current.is_some() {
-                    "Press play to watch".into()
-                } else {
-                    "Choose something to play".into()
-                }
-            });
+            // Leave the top right free for the mini player and fullscreen buttons.
+            let compact = height < 160.;
+            let message = match &self.video_error {
+                Some(_) if compact => None,
+                Some(error) => Some(error.clone()),
+                None if current.is_some() => Some("Press play to watch".into()),
+                None => Some("Choose something to play".into()),
+            };
             viewport = viewport.child(
                 div()
                     .absolute()
@@ -415,19 +417,25 @@ impl Music {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(18.))
-                    .px(px(40.))
+                    .when(compact, |body| {
+                        body.pt(px(MEDIA_BUTTON_INSET + MEDIA_BUTTON))
+                            .px(px(6.))
+                            .text_center()
+                    })
+                    .when(!compact, |body| body.gap(px(18.)).px(px(40.)))
                     .text_color(self.theme.muted)
-                    .child(message)
-                    .when(self.video_error.is_some(), |body| {
+                    .children(message)
+                    .when_some(self.video_error.as_ref(), |body, error| {
                         body.child(
                             div()
                                 .id("retry-video")
                                 .role(Role::Button)
+                                .when(compact, |button| button.hint(error.clone(), self.theme))
                                 .aria_label("Retry video")
+                                .aria_description(error.clone())
                                 .keyboard_control(self.theme)
                                 .px(px(16.))
-                                .py(px(10.))
+                                .py(px(if compact { 6. } else { 10. }))
                                 .text_color(self.theme.text)
                                 .cursor_pointer()
                                 .child("Retry video")
