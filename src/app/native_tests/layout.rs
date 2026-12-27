@@ -1328,7 +1328,7 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
             let position = ui.update(|view, win, _| {
                 let row = view.detail_list.state.bounds_for_item(2).unwrap();
                 point(
-                    super::row_left(view, win) + px(160.),
+                    row.left() + super::row_left(view, win) + px(160.),
                     row.center().y - px(12.),
                 )
             });
@@ -1386,7 +1386,7 @@ fn a_hebrew_titles_tooltip_reads_left_to_right_like_its_row() -> anyhow::Result<
         let position = ui.update(|view, win, _| {
             let row = view.detail_list.state.bounds_for_item(2).unwrap();
             point(
-                super::row_left(view, win) + px(160.),
+                row.left() + super::row_left(view, win) + px(160.),
                 row.center().y - px(12.),
             )
         });

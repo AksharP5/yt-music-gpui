@@ -319,16 +319,13 @@ fn mouse_click(position: Point<Pixels>, button: MouseButton) -> [PlatformInput; 
     ]
 }
 
-/// How far a collection row's content sits inside its list item: the page inset
-/// when the header scrolls with the rows, past the header column when the
-/// header stands beside them.
+/// In a two-column layout GPUI already includes the list padding in the item bounds.
 pub(in crate::app) fn row_left(view: &Music, window: &Window) -> Pixels {
-    let layout = view.page_layout(window);
-    px(if view.detail_list.inline_header {
-        layout.inset
+    if view.page.header.is_some() && !view.detail_list.inline_header {
+        px(0.)
     } else {
-        layout.stacked_columns().1
-    })
+        px(view.page_layout(window).inset)
+    }
 }
 
 pub(in crate::app) fn isolate() -> Result<()> {

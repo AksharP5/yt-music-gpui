@@ -5278,10 +5278,7 @@ fn playlist_drag_scrolls_to_songs_outside_the_original_viewport() -> Result<()> 
                 .unwrap();
             let inset = super::row_left(view, window);
             let viewport = list.viewport_bounds();
-            let edge = point(
-                viewport.left() + inset + px(180.),
-                viewport.bottom() - px(6.),
-            );
+            let edge = point(source.left() + inset + px(180.), viewport.bottom() - px(6.));
             (
                 point(source.left() + inset + px(28.), source.top() + px(34.)),
                 edge,
