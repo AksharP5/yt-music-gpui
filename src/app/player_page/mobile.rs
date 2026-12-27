@@ -16,6 +16,10 @@ const AROUND_MEDIA: f32 = 408.;
 const CONTROLS_FROM_BOTTOM: f32 = 312.;
 const CONTROLS_INSET: f32 = 32.;
 const PLAY_SIZE: f32 = 72.;
+const BUTTONS_TOP: f32 = 134.;
+const CONTROLS_HEIGHT: f32 = BUTTONS_TOP + PLAY_SIZE;
+const MIN_MEDIA: f32 = 100.;
+const TABS: f32 = 48.;
 
 /// A tiling compositor can give us less than the requested 360 × 480 minimum.
 /// In a short tile the media sits beside the title, artist and seek bar.
@@ -29,28 +33,21 @@ struct ShortPlayer {
 }
 
 impl ShortPlayer {
-    const ROW: f32 = 100.;
-    const TABS: f32 = 48.;
-
-    fn for_height(height: f32, media: PageMedia) -> Option<Self> {
-        let minimum = if media.age_check { 36. } else { Self::ROW };
-        if height >= AROUND_MEDIA + minimum {
-            return None;
-        }
-        let room = height - TOP_BAR - Self::TABS;
+    fn new(height: f32, media: PageMedia) -> Self {
+        let room = height - TOP_BAR - TABS;
         // Keep the transport clear of the tabs even in a quarter of a 1024 × 600 screen.
-        let (row, play) = if room < Self::ROW + PLAY_SIZE {
+        let (row, play) = if room < MIN_MEDIA + PLAY_SIZE {
             (84., 48.)
         } else {
-            (Self::ROW, PLAY_SIZE)
+            (MIN_MEDIA, PLAY_SIZE)
         };
         let width = if media.video { row * 16. / 9. } else { row };
-        Some(Self {
+        Self {
             gap: ((room - row - play) / 3.).max(0.),
             row,
             play,
             thumbnail: (!media.age_check).then_some(width),
-        })
+        }
     }
 }
 
@@ -115,9 +112,12 @@ impl Music {
         // that height. With the sheet up, either shrinks into the bar's 48px thumbnail slot,
         // where the video keeps its shape as it does in the player bar.
         let inner = width - 2. * CONTROLS_INSET;
-        let short = ShortPlayer::for_height(height, media);
-        let controls_top = short.map_or(height - CONTROLS_FROM_BOTTOM, |tile| TOP_BAR + tile.gap);
-        let room = (height - AROUND_MEDIA).max(0.);
+        // Keep the full-width title while the artwork, controls and tabs still fit.
+        let room = (height - AROUND_MEDIA).max(if media.age_check { 36. } else { MIN_MEDIA });
+        let stacked_top = (height - CONTROLS_FROM_BOTTOM).max(MEDIA_TOP + room + 8.);
+        let tab_room = height - stacked_top - CONTROLS_HEIGHT - 10.;
+        let short = (tab_room < TABS).then(|| ShortPlayer::new(height, media));
+        let controls_top = short.map_or(stacked_top, |tile| TOP_BAR + tile.gap);
         let edge = short.map_or(inner.min(room), |tile| tile.row);
         let top = MEDIA_TOP + (room - edge) / 2.;
         let full = if let Some(tile) = short {
@@ -245,11 +245,7 @@ impl Music {
                 .children(error)
                 .child(self.tab_body(width, width - 32., window, cx))
         });
-        let lowered = if short.is_some() {
-            ShortPlayer::TABS
-        } else {
-            LOWERED_SHEET
-        };
+        let lowered = tab_room.clamp(TABS, LOWERED_SHEET);
         let travel = height - lowered - TOP_BAR;
         let compact = self.compact_player_sheet(window);
         page.child(
@@ -401,7 +397,7 @@ impl Music {
             .map_or(0., |w| w + 16.);
         let column = (inner - left).max(0.);
         let (title_size, title_line, artist_top, seek_top) = if let Some(tile) = short {
-            if tile.row < ShortPlayer::ROW {
+            if tile.row < MIN_MEDIA {
                 (18., 20., 20., 42.)
             } else {
                 (20., 26., 28., 58.)
@@ -411,8 +407,9 @@ impl Music {
         } else {
             (28., 38., 46., 68.)
         };
-        let (buttons_top, play) =
-            short.map_or((134., PLAY_SIZE), |tile| (tile.row + tile.gap, tile.play));
+        let (buttons_top, play) = short.map_or((BUTTONS_TOP, PLAY_SIZE), |tile| {
+            (tile.row + tile.gap, tile.play)
+        });
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let position = self
