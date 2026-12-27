@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct ResumePositions(HashMap<String, SavedPosition>);
+pub struct ResumePositions(Arc<HashMap<String, SavedPosition>>);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedPosition {
@@ -72,17 +73,17 @@ impl ResumePositions {
         } else {
             normalize(seconds, (duration > 0.).then_some(duration))
         };
-        // Prune expired completion tombstones so completed episodes do not grow library.json forever.
-        self.0.retain(|existing_key, entry| {
-            existing_key == &key || entry.seconds > 0. || now.saturating_sub(entry.updated_at) < 180
-        });
         if let Some(existing) = self.0.get(&key)
             && (existing.seconds - next).abs() < 0.01
             && now.saturating_sub(existing.updated_at) < 30
         {
             return false;
         }
-        self.0.insert(
+        // Completed episodes only need to override stale account progress briefly.
+        let positions = Arc::make_mut(&mut self.0);
+        positions
+            .retain(|_, entry| entry.seconds > 0. || now.saturating_sub(entry.updated_at) < 180);
+        positions.insert(
             key,
             SavedPosition {
                 seconds: next,
@@ -288,10 +289,12 @@ mod tests {
             4000.
         );
         assert_eq!(restored.positions.get("guest", &track), 3330.);
+        let pending_save = restored.positions.clone();
         restored
             .positions
             .set("account", &track, 9000., 9000., true);
         assert_eq!(restored.positions.get("account", &track), 0.);
+        assert_eq!(pending_save.get("account", &track), 4000.);
         track.details.episode = None;
         track.details.resume_seconds = None;
         track.id = "ordinary-song".into();
@@ -310,8 +313,7 @@ mod tests {
         row.details.resume_seconds = Some(3330.);
         let mut positions = ResumePositions::default();
         positions.set("account", &playing, 4000., 9000., false);
-        positions
-            .0
+        Arc::make_mut(&mut positions.0)
             .get_mut("account:abcdefghijk")
             .unwrap()
             .updated_at -= 600;
@@ -363,7 +365,7 @@ mod tests {
         )
         .unwrap();
         let mut positions = ResumePositions::default();
-        positions.0.insert(
+        Arc::make_mut(&mut positions.0).insert(
             "guest:expired0001".into(),
             SavedPosition {
                 seconds: 0.,
