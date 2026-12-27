@@ -713,6 +713,55 @@ fn confirmation_dialogs_fit_narrow_windows() -> anyhow::Result<()> {
     })
 }
 
+/// Every control stays reachable in the smallest window, below a long description and an error.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn the_playlist_form_fits_narrow_windows() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            cx.set_global(DialogLayout::default());
+            view.account = Some(super::account::connection(super::account::session("form")));
+            view.route = Route::Browse(crate::catalog::BrowseLink::new("VLPL1", "Mix"));
+            view.page.editable = true;
+            view.page.privacy = Some("PRIVATE".into());
+            view.page.description = "A line of the description\n".repeat(20);
+        });
+        for (width, height) in [(360., 480.), (432., 480.), (1320., 860.)] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+            ui.frame().await;
+            for error in [None, Some("YouTube rejected the change. ".repeat(4))] {
+                let case = format!("The form at {width}x{height}, error {error:?}");
+                ui.update(|view, win, cx| {
+                    view.playlist_form(true, Vec::new(), win, cx);
+                    view.error = error;
+                });
+                ui.frame().await;
+                // Save is the last stop, or Cancel while there is no title.
+                ui.key("shift-tab").await;
+                ui.frame().await;
+                ui.frame().await;
+                let placed = ui.update(|view, win, cx| {
+                    let placed = cx.global_mut::<DialogLayout>().0.take();
+                    super::render::capture(win, &format!("form-{width}-{}", view.error.is_some()));
+                    view.close_overlay(win, cx);
+                    placed
+                });
+                let Some(placed) = placed else {
+                    panic!("{case} was not drawn");
+                };
+                let window = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+                assert!(
+                    placed.is_contained_within(&window),
+                    "{case} runs off the window: {placed:?}"
+                );
+                if width > 600. {
+                    assert_eq!(placed.size.width, px(480.), "{case}");
+                }
+            }
+        }
+    })
+}
+
 #[derive(Default)]
 struct HomeChips {
     scroll: ScrollHandle,
