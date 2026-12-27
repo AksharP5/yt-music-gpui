@@ -723,6 +723,42 @@ async fn settle(
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn installing_an_update_leaves_an_unchanged_library_alone() -> anyhow::Result<()> {
+    use crate::library::{LibraryWriter, Store};
+    use crate::updates::{InstallKind, ReleaseInfo, UpdateStatus, Version};
+
+    check_cache_window(async |mut ui| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        let saved = r#"{"volume":31,"check_updates":false}"#;
+        std::fs::write(&path, saved).unwrap();
+        let (store, library) = Store::open(path.clone()).unwrap();
+        let version = Version::current();
+        let release = ReleaseInfo {
+            version,
+            url: version.release_url(),
+        };
+        ui.update(|view, _, cx| {
+            view.library = library.clone();
+            view.store = Some(LibraryWriter::with_initial(store, library).0);
+            view.update_install_kind = InstallKind::LinuxHome;
+            view.install_update_with(release.clone(), || Ok(()), cx);
+        });
+        settle(&mut ui, |view| {
+            !matches!(view.update_status, UpdateStatus::Installing(_))
+        })
+        .await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.update_status, UpdateStatus::ReadyToRestart(release));
+            drop(view.store.take());
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn linux_home_self_update_ui_states_and_fallback() -> anyhow::Result<()> {
     use crate::app::SettingsSection::About;
     use crate::updates::{CheckOutcome, InstallKind, ReleaseInfo, UpdateStatus, Version};
