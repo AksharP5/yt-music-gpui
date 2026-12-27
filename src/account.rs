@@ -1292,22 +1292,15 @@ impl Catalog {
                         .id
                         .strip_prefix("VL")
                         .or(collection.details.playlist_id.as_deref())
+                        .or_else(|| collection.id.strip_prefix("MPSP"))
                     {
                         Some(id) => id.to_owned(),
                         None => {
                             let data = self.request("browse", json!({"browseId":collection.id}))?;
-                            find(&data, "musicResponsiveHeaderRenderer")
-                                .or_else(|| find(&data, "musicDetailHeaderRenderer"))
-                                .and_then(|header| {
-                                    find(&header["buttons"], "musicPlayButtonRenderer")
-                                })
-                                .and_then(|button| {
-                                    button
-                                        .pointer("/playNavigationEndpoint/watchEndpoint/playlistId")
-                                })
-                                .and_then(Value::as_str)
+                            parse_page(&data, &collection.title)?
+                                .header
+                                .and_then(|header| header.collection.playlist_id)
                                 .context("YouTube did not provide this collection's library ID")?
-                                .to_owned()
                         }
                     };
                     (
@@ -2199,6 +2192,35 @@ mod tests {
                 .unwrap();
             assert_eq!(endpoint, expected_endpoint);
             assert_eq!(body, json!({"channelIds":["UCUDVBtnOQi4c7E8jebpjc9Q"]}));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires public YouTube Music album and podcast reads; sends no account mutation"]
+    fn live_library_requests_find_an_album_and_a_show_without_a_playlist_id() {
+        let catalog = Catalog::new().unwrap();
+        for (id, playlist) in [
+            ("MPREb_K8qWMWVqXGi", "OLAK5uy_"),
+            (
+                "MPSPPLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4",
+                "PLrAXtmErZgOdP_8GztsuKi9nrraNbKKp4",
+            ),
+        ] {
+            let (endpoint, body) = catalog
+                .mutation_request(&Mutation::CollectionLibrary {
+                    collection: Collection {
+                        id: id.into(),
+                        title: String::new(),
+                        subtitle: String::new(),
+                        thumbnail: None,
+                        details: Default::default(),
+                    },
+                    save: true,
+                })
+                .unwrap();
+            assert_eq!(endpoint, "like/like");
+            let target = body["target"]["playlistId"].as_str().unwrap();
+            assert!(target.starts_with(playlist), "{id} gave {target}");
         }
     }
 

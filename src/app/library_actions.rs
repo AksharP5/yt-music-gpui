@@ -193,15 +193,15 @@ impl Music {
         if self.account.is_none() {
             return self.library.saved.iter().any(|c| c.id == collection.id);
         }
-        collection.details.saved.unwrap_or(matches!(
-            self.route,
-            Route::Saved
-                | Route::Library(
-                    Section::Albums
-                        | Section::Playlists
-                        | Section::Subscriptions
-                        | Section::Podcasts
-                )
-        ))
+        // Search and the player page offer collections over a Library page that doesn't list them.
+        collection.details.saved.unwrap_or_else(|| {
+            self.route.lists_saved_collections()
+                && self
+                    .page
+                    .shelves
+                    .iter()
+                    .flat_map(|shelf| &shelf.items)
+                    .any(|item| item.id() == collection.id)
+        })
     }
 }
