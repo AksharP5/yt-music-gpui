@@ -649,9 +649,14 @@ impl AccountBackend for LiveBackend {
     }
 }
 
+/// How long quitting waits for the last history reports, short enough that a slow connection
+/// never holds up a restart into an update.
+const HISTORY_LIMIT: Duration = Duration::from_secs(2);
+
 struct TelemetryWorker {
     sender: async_channel::Sender<TelemetryCommand>,
-    thread: thread::JoinHandle<()>,
+    /// Disconnects once the worker has stopped.
+    running: mpsc::Receiver<()>,
 }
 
 impl TelemetryWorker {
@@ -665,9 +670,11 @@ impl TelemetryWorker {
         events: async_channel::Sender<Event>,
     ) -> Self {
         let (sender, commands) = async_channel::bounded::<TelemetryCommand>(64);
-        let thread = thread::Builder::new()
+        let (stopped, running) = mpsc::channel();
+        thread::Builder::new()
             .name("account-telemetry".into())
             .spawn(move || {
+                let _stopped = stopped;
                 let mut playback_tracking: Option<(
                     std::sync::Weak<Session>,
                     u64,
@@ -741,12 +748,12 @@ impl TelemetryWorker {
                 }
             })
             .expect("start account telemetry worker");
-        Self { sender, thread }
+        Self { sender, running }
     }
 
     fn finish(self) {
         drop(self.sender);
-        let _ = self.thread.join();
+        let _ = self.running.recv_timeout(HISTORY_LIMIT);
     }
 }
 
@@ -3106,7 +3113,19 @@ mod tests {
             watchtime_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             7
         );
+
+        // A report that gets no answer must not hold up quitting.
+        commands
+            .send_blocking(Command::ReportPlayback {
+                session: expected,
+                video_id: "abcdefghijk".into(),
+                playback_id: 8,
+            })
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let quitting = std::time::Instant::now();
         worker.finish().unwrap();
+        assert!(quitting.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
