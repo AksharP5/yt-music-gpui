@@ -2141,9 +2141,11 @@ impl Music {
             let cards: Vec<_> = recent
                 .into_iter()
                 .map(|choice| {
-                    let cover = choice.thumbnail.as_deref().and_then(|url| {
-                        self.artwork.get(url, size(px(cover_size), px(cover_size)))
-                    });
+                    let cover = self.art(
+                        choice.thumbnail.as_deref(),
+                        cover_size,
+                        ArtworkShape::Square,
+                    );
                     let destination = choice.target;
                     let id = match &destination {
                         Destination::Playlist(id) => ElementId::from(format!("save-recent-{id}")),
@@ -2161,7 +2163,7 @@ impl Music {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .hover(|card| card.bg(gpui::white().opacity(0.05)))
-                        .child(div().size(px(cover_size)).picture(cover, 4., theme.raised))
+                        .child(cover)
                         .child(
                             div()
                                 .mt(px(if compact { 4. } else { 8. }))
@@ -2246,10 +2248,11 @@ impl Music {
                             choices
                                 .into_iter()
                                 .map(|choice| {
-                                    let cover = choice.thumbnail.as_deref().and_then(|url| {
-                                        view.artwork
-                                            .get(url, size(px(PICKER_COVER), px(PICKER_COVER)))
-                                    });
+                                    let cover = view.art(
+                                        choice.thumbnail.as_deref(),
+                                        PICKER_COVER,
+                                        ArtworkShape::Rounded(2.),
+                                    );
                                     let destination = choice.target;
                                     let privacy = choice.privacy.map(|privacy| match privacy {
                                         Privacy::Private => "Private",
@@ -2286,15 +2289,10 @@ impl Music {
                                         .items_center()
                                         .cursor_pointer()
                                         .hover(|row| row.bg(gpui::white().opacity(0.05)))
+                                        .child(cover)
                                         .child(
                                             div()
-                                                .size(px(PICKER_COVER))
-                                                .mr(px(16.))
-                                                .flex_shrink_0()
-                                                .picture(cover, 2., view.theme.raised),
-                                        )
-                                        .child(
-                                            div()
+                                                .ml(px(16.))
                                                 .flex_1()
                                                 .min_w_0()
                                                 .flex()
