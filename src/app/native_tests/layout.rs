@@ -1270,10 +1270,7 @@ fn an_hour_long_track_time_stays_clear_of_the_artwork() -> anyhow::Result<()> {
 fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let title = "A song title long enough that the row has to cut it short, ".repeat(4);
-        ui.update(|view, win, cx| {
-            cx.set_global(ShownHint::default());
-            cx.set_global(PlacedHint::default());
-            win.resize(size(px(1470.), px(760.)));
+        ui.update(|view, _, cx| {
             view.sidebar_collapsed = true;
             let mut playlist = page(8, false);
             playlist.header = crate::catalog::parse_page(
@@ -1294,31 +1291,44 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
             );
             cx.notify();
         });
-        ui.frame().await;
-        // The title sits above the byline in the row's text column, past the artwork.
-        let position = ui.update(|view, win, _| {
-            let row = view.detail_list.state.bounds_for_item(2).unwrap();
-            point(
-                super::row_left(view, win) + px(160.),
-                row.center().y - px(12.),
-            )
-        });
-        ui.hover(position).await;
-        ui.cx
-            .background_executor()
-            .timer(std::time::Duration::from_millis(800))
-            .await;
-        ui.frame().await;
-        let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
-        assert_eq!(shown.as_deref(), Some(title.as_str()));
-        // Like the web, it hangs under the title instead of covering it at the pointer.
-        let (anchor, hint) = ui.cx.update(|cx| cx.global::<PlacedHint>().0).unwrap();
-        assert!(
-            anchor.contains(&position),
-            "{anchor:?} is the hovered title"
-        );
-        assert_eq!(hint.top(), anchor.bottom() + px(8.));
-        assert!((hint.center().x - anchor.center().x).abs() < px(1.));
+        for width in [1470., 360.] {
+            ui.update(|_, win, cx| {
+                cx.set_global(ShownHint::default());
+                cx.set_global(PlacedHint::default());
+                win.resize(size(px(width), px(760.)));
+            });
+            ui.frame().await;
+            // The title sits above the byline in the row's text column, past the artwork.
+            let position = ui.update(|view, win, _| {
+                let row = view.detail_list.state.bounds_for_item(2).unwrap();
+                point(
+                    super::row_left(view, win) + px(160.),
+                    row.center().y - px(12.),
+                )
+            });
+            ui.hover(position).await;
+            ui.cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            ui.frame().await;
+            let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
+            assert_eq!(shown.as_deref(), Some(title.as_str()));
+            // Like the web, it hangs under the title instead of covering it at the pointer.
+            let (anchor, hint) = ui.cx.update(|cx| cx.global::<PlacedHint>().0).unwrap();
+            assert!(
+                anchor.contains(&position),
+                "{anchor:?} is the hovered title"
+            );
+            assert_eq!(hint.top(), anchor.bottom() + px(8.));
+            assert!(
+                hint.left() >= px(8.) && hint.right() <= px(width - 8.),
+                "{width}: {hint:?}"
+            );
+            if width == 1470. {
+                assert!((hint.center().x - anchor.center().x).abs() < px(1.));
+            }
+        }
     })
 }
 

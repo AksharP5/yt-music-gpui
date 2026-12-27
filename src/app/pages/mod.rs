@@ -84,12 +84,12 @@ struct ErrorDetails {
 }
 
 impl Render for ErrorDetails {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         HintPlacement::new(
             &self.anchor,
+            window,
             div()
                 .p(px(12.))
-                .max_w(px(480.))
                 .max_h(px(280.))
                 .overflow_hidden()
                 .bg(self.theme.raised)
