@@ -492,7 +492,7 @@ fn empty_search_message_starts_below_the_header() -> anyhow::Result<()> {
         for height in [600., 800.] {
             ui.update(|_, window, _| window.resize(size(px(900.), px(height))));
             ui.frame().await;
-            let image = ui.update(|_, window, _| capture(window, "empty-search"));
+            let image = ui.logical_frame("empty-search");
             let center = (image.width() + 72) / 2;
             let mut icon = image.enumerate_pixels().filter_map(|(x, y, p)| {
                 ((center - 48..center + 48).contains(&x)

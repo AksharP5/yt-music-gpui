@@ -85,6 +85,11 @@ fn assert_viewport(window: &Window, requested: gpui::Size<Pixels>) {
     );
 }
 
+/// Snap each layout length before adding it to the previous one, just as GPUI does.
+fn device_pixel(window: &Window, length: f32) -> u32 {
+    (f32::from(window.pixel_snap(px(length))) * window.scale_factor()).round() as u32
+}
+
 /// Input dispatch must run outside an update of Music so its listeners can borrow the view.
 struct NativeWindow<'a> {
     window: WindowHandle<Music>,

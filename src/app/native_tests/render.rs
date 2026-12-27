@@ -558,6 +558,22 @@ async fn library_sort_and_compact_layouts(ui: &mut NativeWindow<'_>) {
     );
 }
 
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick"]
+fn playlist_links_activate_in_order_without_playing_the_row() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, _| {
+            super::isolate_playback(music);
+            music
+                .library
+                .queue
+                .replace(crate::app::sync::tests::page(2, false).tracks(), 1);
+            music.active_id = Some(1);
+        });
+        inline_links_follow_row_order(&mut ui).await;
+    })
+}
+
 async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
     use crate::app::{CatalogRequests, Route};
     use crate::catalog::{BrowseLink, Item};
@@ -566,6 +582,8 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
         BrowseLink::new("UCsecond", "Second artist"),
         BrowseLink::new("MPREalbum", "Album"),
     ];
+    let scale = ui.update(|_, window, _| window.scale_factor());
+    let device = |n: f32| (n * scale).round() as u32;
     for reverse in [false, true] {
         for (index, expected) in links.iter().enumerate() {
             let queue = ui.update(|music, window, cx| {
@@ -624,18 +642,19 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
                     && step == 12
                 {
                     let focused = capture_frame(ui.window, ui.cx, "track-controls-focused");
-                    let title = |image: &image::RgbaImage| {
-                        image::imageops::crop_imm(image, 210, 308, 300, 20).to_image()
-                    };
-                    let actions = |image: &image::RgbaImage| {
-                        image::imageops::crop_imm(image, 675, 310, 110, 40).to_image()
+                    let changed = |region: [f32; 4]| {
+                        let [x, y, width, height] = region.map(device);
+                        let crop = |frame: &image::RgbaImage| {
+                            image::imageops::crop_imm(frame, x, y, width, height).to_image()
+                        };
+                        crop(idle) != crop(&focused)
                     };
                     assert!(
-                        title(idle) == title(&focused),
+                        !changed([210., 308., 300., 20.]),
                         "Revealing row controls must not move the title"
                     );
                     assert!(
-                        actions(idle) != actions(&focused),
+                        changed([675., 310., 110., 40.]),
                         "Keyboard row focus must reveal the action overlay"
                     );
                     row_focused = Some(focused);
@@ -652,12 +671,13 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
                     // The byline's text is the same in both frames, so a line
                     // that gains many lit pixels is the focused link's underline.
                     let lit = |image: &image::RgbaImage, y: u32| {
-                        (150..600)
+                        (device(150.)..device(600.))
                             .filter(|&x| image.get_pixel(x, y)[0] > 120)
                             .count()
                     };
                     assert!(
-                        (326..362).any(|y| lit(&link, y) >= lit(row, y) + 30),
+                        (device(326.)..device(362.))
+                            .any(|y| lit(&link, y) >= lit(row, y) + device(30.) as usize),
                         "A focused byline link must be underlined across its text"
                     );
                 }
@@ -843,6 +863,27 @@ pub(in crate::app) fn capture(window: &gpui::Window, name: &str) -> image::RgbaI
     image
 }
 
+/// Sample in layout coordinates. For single-pixel lines use the full-resolution capture.
+fn logical_capture(window: &Window, name: &str) -> image::RgbaImage {
+    let frame = capture(window, name);
+    if window.scale_factor() == 1. {
+        return frame;
+    }
+    let size = window.viewport_size();
+    image::imageops::resize(
+        &frame,
+        f32::from(size.width).round() as u32,
+        f32::from(size.height).round() as u32,
+        image::imageops::FilterType::Nearest,
+    )
+}
+
+impl NativeWindow<'_> {
+    pub(super) fn logical_frame(&mut self, name: &str) -> image::RgbaImage {
+        self.update(|_, window, _| logical_capture(window, name))
+    }
+}
+
 pub(super) fn capture_frame(
     window: WindowHandle<Music>,
     cx: &mut AsyncApp,
@@ -1025,7 +1066,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                 music.detail_list.state.logical_scroll_top().item_ix,
                 albums_row
             );
-            capture(window, &format!("artist-{paused}-before"))
+            logical_capture(window, &format!("artist-{paused}-before"))
         });
         if !paused {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1069,7 +1110,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                     before,
                     "Tab must advance on a scrolled artist page"
                 );
-                capture(window, &format!("artist-{paused}-focus-{step}"))
+                logical_capture(window, &format!("artist-{paused}-focus-{step}"))
             });
             assert_page_retained(&baseline, &focused);
             // The header's right end is left out: like the web, a focused Sign in pill
@@ -1105,7 +1146,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                 ui.update(|_, window, _| {
                     assert_page_retained(
                         &baseline,
-                        &capture(window, &format!("artist-{paused}-tick-{step}")),
+                        &logical_capture(window, &format!("artist-{paused}-tick-{step}")),
                     );
                 });
             }
@@ -1380,7 +1421,6 @@ fn home_song_mixes_rows_rate_songs_on_hover() -> Result<()> {
             set_responsive_page(music, Route::Home, page, false);
         });
         ui.frame().await;
-        // The first row spans x 346..782 and y 178..226; its controls end 8px in.
         ui.hover(point(px(600.), px(202.))).await;
         ui.click(point(px(665.), px(202.)), gpui::MouseButton::Left);
         ui.frame().await;
@@ -1538,7 +1578,7 @@ fn dislike_prompt_hangs_from_the_rating_buttons() -> Result<()> {
         ui.hover(point(px(1200.), px(700.))).await;
         ui.key("tab").await;
         ui.key("enter").await;
-        let prompt = |music: &mut Music| {
+        let prompt = |music: &mut Music, window: &Window| {
             assert!(
                 matches!(
                     music.overlay_kind(),
@@ -1552,14 +1592,21 @@ fn dislike_prompt_hangs_from_the_rating_buttons() -> Result<()> {
                 .as_ref()
                 .and_then(crate::app::OpenOverlay::button_bounds)
                 .expect("the prompt hangs from Like and Dislike");
-            assert_eq!(pair.bottom_left(), point(px(647.5), px(220.)));
+            // The first song's Like starts 134.5 px from the right of its column.
+            // The 36 px buttons are centered in a 48 px row.
+            let column = music.shelf_scroll[&0].bounds_for_item(0).unwrap();
+            assert_eq!(pair.left(), column.right() - px(134.5));
+            assert_eq!(
+                window.pixel_snap(pair.bottom() - column.top()),
+                window.pixel_snap(px(42.))
+            );
         };
-        ui.update(|music, _, _| prompt(music));
+        ui.update(|music, window, _| prompt(music, window));
         ui.key("escape").await;
         let dislike = point(px(704.), px(202.));
         ui.hover(dislike).await;
         ui.click(dislike, gpui::MouseButton::Left);
-        ui.update(|music, _, _| prompt(music));
+        ui.update(|music, window, _| prompt(music, window));
         ui.frame().await;
         // The page stays live under the prompt, as on the web.
         let liked = |music: &mut Music| music.library.liked.iter().len();
@@ -1790,13 +1837,13 @@ fn home_song_mixes_mark_the_current_song() -> Result<()> {
         });
         ui.frame().await;
         ui.hover(point(px(1279.), px(799.))).await;
-        let idle = capture_frame(ui.window, ui.cx, "home-song-mixes-idle");
+        let idle = ui.logical_frame("home-song-mixes-idle");
         ui.update(|music, _, cx| {
             music.active_id = Some(1);
             cx.notify();
         });
         ui.frame().await;
-        let current = capture_frame(ui.window, ui.cx, "home-song-mixes-current");
+        let current = ui.logical_frame("home-song-mixes-current");
         let changed = idle
             .enumerate_pixels()
             .filter(|(x, y, pixel)| current.get_pixel(*x, *y) != *pixel)
@@ -1829,11 +1876,11 @@ fn guest_history_sign_in_stays_above_the_player() -> Result<()> {
             window.focus(&music.focus, cx);
         });
         ui.frame().await;
-        let before = capture_frame(ui.window, ui.cx, "empty-history");
+        let before = ui.logical_frame("empty-history");
         // Sign in is the only page control between the header and the raised player.
         for _ in 0..10 {
             ui.key("tab").await;
-            let after = capture_frame(ui.window, ui.cx, "history-sign-in");
+            let after = ui.logical_frame("history-sign-in");
             if let Some((l, t, r, b)) = new_ring_bounds(&before, &after, (90, 64, 270, 388)) {
                 assert!(r - l >= 87 && b - t >= 35, "Sign in focus is clipped");
                 return;
@@ -1868,14 +1915,14 @@ fn guest_library_header_fits_sign_in_at_the_minimum_width() -> Result<()> {
         });
         ui.frame().await;
         ui.hover(point(px(1.), px(90.))).await;
-        let home = pill_end(&capture_frame(ui.window, ui.cx, "guest-home-header-360"));
+        let home = pill_end(&ui.logical_frame("guest-home-header-360"));
         ui.key("g").await;
         ui.key("l").await;
         ui.frame().await;
         ui.update(|music, _, _| {
             assert!(matches!(music.route, Route::Saved) && music.account.is_none());
         });
-        let library = pill_end(&capture_frame(ui.window, ui.cx, "guest-library-header-360"));
+        let library = pill_end(&ui.logical_frame("guest-library-header-360"));
         assert!(
             library.1 + 2 < 360 - crate::app::pages::SCROLLBAR_WIDTH as u32
                 && library.1 - library.0 == home.1 - home.0,
@@ -2091,9 +2138,9 @@ fn home_filter_chips_match_web_while_held() -> Result<()> {
             });
             ui.frame().await;
             ui.hover(chip).await;
-            let hover = capture_frame(ui.window, ui.cx, "home-chip-hover");
+            let hover = ui.logical_frame("home-chip-hover");
             ui.press(chip).await;
-            let held = capture_frame(ui.window, ui.cx, "home-chip-held");
+            let held = ui.logical_frame("home-chip-held");
             let at = |image: &image::RgbaImage| image.get_pixel(187, 118)[0];
             let background = hover.get_pixel(330, 118)[0] as f32;
             let blend = |opacity: f32| (255. * opacity + background * (1. - opacity)) as u8;
@@ -2107,6 +2154,16 @@ fn home_filter_chips_match_web_while_held() -> Result<()> {
             ui.drag_to(outside).await;
             ui.release(outside);
         }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick"]
+fn search_rows_and_explore_tiles_match_the_web_at_each_breakpoint() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        search_song_rows(&mut ui).await;
+        responsive_search(&mut ui).await;
+        responsive_explore(&mut ui).await;
     })
 }
 
@@ -2124,18 +2181,32 @@ async fn search_song_rows(ui: &mut NativeWindow<'_>) {
             track.details.byline = Some("Synthetic artist • Album • 4:26".into());
         }
     }
-    for (width, left, column) in [(956., 302, 592), (1920., 650, 860)] {
+    for (width, inset) in [(956., 62.), (1920., 410.)] {
         resize_for_render(ui, (width, 1050.), |music, window, cx| {
             set_responsive_page(music, route.clone(), page.clone(), false);
             window.focus(&music.focus, cx);
         });
         ui.frame().await;
         let baseline = capture_frame(ui.window, ui.cx, &format!("search-songs-{width}"));
-        // The web starts its first 80px row at y=172, then adds a 1px divider.
-        for y in [252, 333, 414] {
-            let separator = baseline.get_pixel(left, y);
-            assert!(separator.0[0] > baseline.get_pixel(left, y - 1).0[0] + 15);
-            assert!((left..left + column).all(|x| baseline.get_pixel(x, y) == separator));
+        // The 6 px margins around the filters and each 1 px divider snap independently.
+        let (column, top, height, pitch) = ui.update(|_, window, _| {
+            let snap = |n| super::device_pixel(window, n);
+            let column = snap(240.) + snap(inset)..baseline.width() - snap(inset);
+            let top = snap(160.) + 2 * snap(6.);
+            (column, top, snap(80.), snap(80.) + snap(1.))
+        });
+        for row in 0..3 {
+            let y = top + row * pitch + height;
+            let separator = baseline.get_pixel(column.start, y);
+            assert!(
+                separator.0[0] > baseline.get_pixel(column.start, y - 1).0[0] + 15,
+                "{width} {column:?} {y}"
+            );
+            assert!(
+                column
+                    .clone()
+                    .all(|x| baseline.get_pixel(x, y) == separator)
+            );
         }
         ui.update(|music, _, cx| {
             let crate::catalog::Item::Track(track) = music
@@ -2156,13 +2227,15 @@ async fn search_song_rows(ui: &mut NativeWindow<'_>) {
         let changed = capture_frame(ui.window, ui.cx, &format!("search-duration-{width}"));
         // Filter-chip hover can settle between frames; compare all song-row pixels.
         assert!(
-            (172..415).all(|y| {
-                (left..left + column).all(|x| baseline.get_pixel(x, y) == changed.get_pixel(x, y))
+            (top..top + 3 * pitch).all(|y| {
+                column
+                    .clone()
+                    .all(|x| baseline.get_pixel(x, y) == changed.get_pixel(x, y))
             }),
             "Search must not repeat duration in a column"
         );
     }
-    println!("SEARCH_ROWS widths=956,1920 first_row=172 pitch=81 duration=byline_only");
+    println!("SEARCH_ROWS widths=956,1920 duration=byline_only");
 }
 
 async fn responsive_search(ui: &mut NativeWindow<'_>) {
@@ -2203,11 +2276,7 @@ async fn responsive_search(ui: &mut NativeWindow<'_>) {
             window.focus(&music.focus, cx);
         });
         ui.frame().await;
-        let image = capture_frame(
-            ui.window,
-            ui.cx,
-            &format!("responsive-search-{width}-{compact}"),
-        );
+        let image = ui.logical_frame(&format!("responsive-search-{width}-{compact}"));
         // The card starts 24px below the guest's 44px filter row and the header.
         let x = left + column / 2;
         assert!(
@@ -2267,7 +2336,7 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
             set_responsive_page(music, Route::Explore, page.clone(), false);
         });
         ui.frame().await;
-        let image = capture_frame(ui.window, ui.cx, &format!("responsive-explore-{width}"));
+        let image = ui.logical_frame(&format!("responsive-explore-{width}"));
         let x = left + tile_width / 2;
         assert_eq!(image.get_pixel(x, top - 1).0[0], 3);
         assert!(image.get_pixel(x, top).0[0] > 3);
@@ -2300,7 +2369,7 @@ fn square_song_cards_show_play_before_hover() -> Result<()> {
             window.focus(&music.focus, cx);
         });
         ui.hover(point(px(1.), px(1.))).await;
-        let image = capture_frame(ui.window, ui.cx, "square-song-idle");
+        let image = ui.logical_frame("square-song-idle");
         assert!(
             image.get_pixel(268, 268).0[0] > 240,
             "The square card should show the white play triangle at the center"
@@ -2345,7 +2414,7 @@ fn weekly_podcast_chart_rows_keep_their_larger_artwork_and_spacing() -> Result<(
             window.focus(&music.focus, cx);
         });
         ui.hover(point(px(1.), px(1.))).await;
-        let image = capture_frame(ui.window, ui.cx, "weekly-podcast-chart");
+        let image = ui.logical_frame("weekly-podcast-chart");
         let art = |y| image.get_pixel(192, y).0[0] > 3;
         let tops: Vec<_> = (150..500)
             .filter(|&y| art(y) && !art(y - 1) && art(y + 55) && !art(y + 56))
@@ -2357,6 +2426,22 @@ fn weekly_podcast_chart_rows_keep_their_larger_artwork_and_spacing() -> Result<(
             "Rows should be 80 px with a 16 px gap"
         );
     })
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick"]
+fn home_art_scrolls_with_the_feed_and_returns_on_back() -> Result<()> {
+    super::isolate()?;
+    // Seed before the artwork workers first scan the private disk cache.
+    let image = image::RgbaImage::from_fn(1280, 720, |x, _| {
+        image::Rgba(if x < 640 {
+            [200, 40, 20, 255]
+        } else {
+            [20, 60, 200, 255]
+        })
+    });
+    super::cache_artwork(HOME_BACKGROUND_URL, image);
+    super::navigation::check_cache_window(async |mut ui| home_background(&mut ui).await)
 }
 
 async fn home_background(ui: &mut NativeWindow<'_>) {
@@ -2375,25 +2460,29 @@ async fn home_background(ui: &mut NativeWindow<'_>) {
         music.artwork.get(url, size(px(1280.), px(392.)));
     });
     wait_for_quiescence(ui.window, ui.cx).await;
-    let baseline = ui.update(|music, window, _| {
+    let (baseline, scale) = ui.update(|music, window, _| {
         assert!(music.artwork.get(url, size(px(1280.), px(392.))).is_some());
-        capture(window, "home-background-top")
+        (
+            capture(window, "home-background-top"),
+            window.scale_factor(),
+        )
     });
+    let device = |n: u32| (n as f32 * scale) as u32;
+    let sample = |frame: &image::RgbaImage, x, y| *frame.get_pixel(device(x), device(y));
     let bg = image::Rgba([3, 3, 3, 255]);
-    assert_eq!(
-        *baseline.get_pixel(100, 4),
-        bg,
-        "Expanded guide stays opaque"
-    );
+    assert_eq!(sample(&baseline, 100, 4), bg, "Expanded guide stays opaque");
     assert!(
-        baseline.get_pixel(1220, 20).0[2] > 50,
+        sample(&baseline, 1220, 20).0[2] > 50,
         "Home art reaches behind its header"
     );
+    // Compare the outer edges of the two source pixels straddling the color change.
+    // Upscaling blends the device pixels at the center.
+    let red = |x| baseline.get_pixel(x, device(75))[0];
     assert!(
-        baseline.get_pixel(639, 75).0[0] > baseline.get_pixel(640, 75).0[0] + 40,
+        red(device(639)) > red(device(641) - 1) + 40,
         "Home art keeps its sharp edge"
     );
-    assert_eq!(*baseline.get_pixel(1220, 400), bg, "Home art ends at 49vh");
+    assert_eq!(sample(&baseline, 1220, 400), bg, "Home art ends at 49vh");
     ui.dispatch([gpui::PlatformInput::Scroll(gpui::ScrollEvent {
         position: point(px(1220.), px(500.)),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-260.))),
@@ -2410,12 +2499,12 @@ async fn home_background(ui: &mut NativeWindow<'_>) {
         );
         let scrolled = capture(window, "home-background-scrolled");
         assert_eq!(
-            *scrolled.get_pixel(1220, 20),
+            sample(&scrolled, 1220, 20),
             bg,
             "Scrolled header stays solid"
         );
         assert_eq!(
-            *scrolled.get_pixel(1220, 180),
+            sample(&scrolled, 1220, 180),
             bg,
             "Home art scrolls with the feed"
         );
@@ -2429,14 +2518,14 @@ async fn home_background(ui: &mut NativeWindow<'_>) {
     ui.frame().await;
     ui.update(|music, window, cx| {
         let library = capture(window, "home-background-library");
-        assert_eq!(*library.get_pixel(1220, 20), bg);
+        assert_eq!(sample(&library, 1220, 20), bg);
         music.go_back(cx);
         assert_eq!(music.page.background.as_deref(), Some(url));
     });
     ui.frame().await;
     ui.update(|music, window, cx| {
         let restored = capture(window, "home-background-restored");
-        assert_eq!(restored.get_pixel(1220, 75), baseline.get_pixel(1220, 75));
+        assert_eq!(sample(&restored, 1220, 75), sample(&baseline, 1220, 75));
         music.page =
             crate::catalog::parse_home(&serde_json::json!({"contents":[]}), "Home").unwrap();
         music.rebuild_rows();
@@ -2448,13 +2537,22 @@ async fn home_background(ui: &mut NativeWindow<'_>) {
         let empty = capture(window, "home-background-absent");
         for y in [20, 75, 200] {
             assert_eq!(
-                *empty.get_pixel(1220, y),
+                sample(&empty, 1220, y),
                 bg,
                 "Home without artwork uses the page color"
             );
         }
     });
     println!("HOME_BACKGROUND loaded=passed scroll=passed navigation=passed absent=passed");
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick"]
+fn the_guide_and_player_line_up_when_the_sidebar_changes() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        guide_chrome(&mut ui).await;
+        player_chrome(&mut ui).await;
+    })
 }
 
 async fn guide_chrome(ui: &mut NativeWindow<'_>) {
@@ -2498,7 +2596,7 @@ async fn guide_chrome(ui: &mut NativeWindow<'_>) {
                                 if scrolled { "scroll" } else { "top" },
                                 width as u32
                             );
-                            let image = capture(window, &name);
+                            let image = logical_capture(window, &name);
                             let pixel = |x, y| *image.get_pixel(x, y);
                             let bg = image::Rgba([3, 3, 3, 255]);
                             let border = image::Rgba([41, 41, 41, 255]);
@@ -2708,11 +2806,11 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
         window.focus(&music.focus, cx);
         cx.notify();
     });
-    for (width, compact, left, top) in [
-        (1280., false, 890., 277.),
-        (956., true, 593., 269.),
-        (956., false, 660., 287.),
-        (1920., false, 1288., 309.),
+    for (width, compact, left, margin, wrapped) in [
+        (1280., false, 889.92, 32., false),
+        (956., true, 592.8, 24., false),
+        (956., false, 660., 24., true),
+        (1920., false, 1288.32, 64., false),
     ] {
         ui.update(|music, window, cx| {
             window.resize(size(px(width), px(800.)));
@@ -2733,10 +2831,14 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
         let queue = ui.update(|music, window, _| {
             capture(window, &format!("chrome-queue-{width}-{compact}"));
             let bounds = music.player_page.queue_bounds.get();
+            // The tabs, source and Autoplay each snap to device pixels before layout.
+            let snap = |n| window.pixel_snap(px(n));
+            let autoplay = snap(50.) + if wrapped { snap(18.) } else { px(0.) };
+            let top = px(64. + margin + 12.) + snap(49.) + snap(70.) + autoplay;
             assert_eq!(
-                bounds.origin,
-                point(px(left), px(top)),
-                "Queue must align with the web's tabs and Autoplay header"
+                bounds.origin.map(|x| window.pixel_snap(x)),
+                point(snap(left), window.pixel_snap(top)),
+                "Queue must align with the web's tabs and Autoplay header at {width}, compact={compact}"
             );
             println!("PLAYER_CHROME width={width} queue={bounds:?}");
             bounds
@@ -2807,7 +2909,7 @@ async fn player_chrome(ui: &mut NativeWindow<'_>) {
         });
         ui.frame().await;
         ui.update(|_, window, _| {
-            let image = capture(window, &format!("chrome-header-{width}-{search}"));
+            let image = logical_capture(window, &format!("chrome-header-{width}-{search}"));
             let edge = |x: u32| {
                 let (a, b) = (image.get_pixel(x - 1, 32).0, image.get_pixel(x, 32).0);
                 a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 4)
@@ -2838,15 +2940,6 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
         // A debug run draws and samples real frames for more than two minutes.
         Some(Duration::from_secs(300)),
         move |cx| {
-            // Seed before the artwork workers first scan the private disk cache.
-            let image = image::RgbaImage::from_fn(1280, 720, |x, _| {
-                image::Rgba(if x < 640 {
-                    [200, 40, 20, 255]
-                } else {
-                    [20, 60, 200, 255]
-                })
-            });
-            super::cache_artwork(HOME_BACKGROUND_URL, image);
             let window = cx
                 .open_window(
                     super::popup(
@@ -3054,7 +3147,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                     let frame = |ui: &mut NativeWindow<'_>, label: &str| {
                         ui.update(|music, window, _| {
                             assert_eq!(music.player_page.selected_tab(), tab, "{label}");
-                            capture(window, &format!("{tab:?}-{label}"))
+                            logical_capture(window, &format!("{tab:?}-{label}"))
                         })
                     };
                     let baseline = frame(&mut ui, "before");
@@ -3127,14 +3220,7 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 });
                 keyboard_survives_replacement_and_scrolls_lists(&mut ui).await;
                 library_sort_and_compact_layouts(&mut ui).await;
-                inline_links_follow_row_order(&mut ui).await;
                 home_chips_and_narrow_error(&mut ui).await;
-                search_song_rows(&mut ui).await;
-                responsive_search(&mut ui).await;
-                responsive_explore(&mut ui).await;
-                home_background(&mut ui).await;
-                guide_chrome(&mut ui).await;
-                player_chrome(&mut ui).await;
             })
         },
     )
@@ -5217,7 +5303,7 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
                 music.playback_jobs.captured().try_recv().unwrap()
             });
             ui.frame().await;
-            let pending = capture_frame(ui.window, ui.cx, &format!("panel-{tab:?}-pending"));
+            let pending = ui.logical_frame(&format!("panel-{tab:?}-pending"));
             ui.update(|music, _, cx| {
                 music.playback_result(
                     job.watch_result(
@@ -5230,8 +5316,7 @@ fn player_tabs_stop_loading_after_a_failed_or_missing_panel() -> Result<()> {
                 assert!(music.playback.is_paused());
             });
             ui.frame().await;
-            let unavailable =
-                capture_frame(ui.window, ui.cx, &format!("panel-{tab:?}-unavailable"));
+            let unavailable = ui.logical_frame(&format!("panel-{tab:?}-unavailable"));
 
             // The player panels occupy the rightmost third of this window. Compare
             // directly below the tabs, away from the playback notice and controls.
@@ -5305,7 +5390,10 @@ fn show_all_top_songs_keeps_sort_and_selects_songs_by_row() -> Result<()> {
             ui.frame().await;
             let checkbox = ui.update(|music, window, _| {
                 let first = music.detail_list.state.bounds_for_item(1).unwrap();
-                assert_eq!(first.size.height, px(height));
+                assert_eq!(
+                    window.pixel_snap(first.size.height),
+                    window.pixel_snap(px(height))
+                );
                 point(
                     first.right() - px(music.page_layout(window).inset + 22.),
                     first.center().y,

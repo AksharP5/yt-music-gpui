@@ -130,20 +130,26 @@ fn wide_carousel_cards_start_where_the_web_places_them() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.hover(point(px(2.), px(2.))).await;
-        let image = super::render::capture_frame(ui.window, ui.cx, "wide-carousel-cards");
+        // Compare physical pixels so a one-pixel drift on the last card still fails.
+        // The web fits six 224 2/3 px cards, 24 px apart, starting at x = 346.
+        let (image, sample_x, expected) = ui.update(|_, window, _| {
+            let device = |x| super::device_pixel(window, x);
+            let starts: [u32; 6] =
+                std::array::from_fn(|i| device(346.) + device(i as f32 * (224. + 2. / 3. + 24.)));
+            (capture(window, "wide-carousel-cards"), device(400.), starts)
+        });
         let green = |x: u32, y: u32| {
             let pixel = image.get_pixel(x, y);
             pixel[0] < 40 && pixel[1] > 240 && pixel[2] < 40
         };
         let y = (0..image.height())
-            .find(|&y| green(400, y))
+            .find(|&y| green(sample_x, y))
             .expect("the first card's artwork should be drawn")
             + 60;
         let starts: Vec<_> = (1..image.width())
             .filter(|&x| green(x, y) && !green(x - 1, y))
             .collect();
-        // Six 224.67px cards 24px apart, from x=346: 346, 594.67, 843.33...
-        assert_eq!(starts, [346, 595, 843, 1092, 1341, 1589]);
+        assert_eq!(starts, expected);
     })
 }
 
@@ -2606,7 +2612,7 @@ fn popular_episodes_more_lays_out_cards_in_row_order() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.hover(point(px(2.), px(2.))).await;
-        let image = super::render::capture_frame(ui.window, ui.cx, "popular-episodes-grid");
+        let image = ui.logical_frame("popular-episodes-grid");
         for (x, y) in [(246, 194), (583, 194), (921, 194), (246, 338)] {
             assert!(
                 image.get_pixel(x, y)[1] > 240,
@@ -2643,7 +2649,7 @@ fn hovering_an_episode_title_reveals_play_and_a_centered_menu() -> anyhow::Resul
             cx.notify();
         });
         ui.hover(point(px(505.), px(188.))).await;
-        let frame = super::render::capture_frame(ui.window, ui.cx, "episode-hover");
+        let frame = ui.logical_frame("episode-hover");
         assert!(frame.get_pixel(385, 194)[1] < 70, "the artwork should dim");
         assert!(frame.get_pixel(414, 194)[0] > 240, "Play should appear");
         ui.click(point(px(577.), px(194.)), MouseButton::Left);
