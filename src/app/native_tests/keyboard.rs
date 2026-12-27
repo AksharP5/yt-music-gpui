@@ -3340,7 +3340,12 @@ fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> 
         press("pagedown", ui.cx).await;
         assert!((queue.offset().y + queue.bounds().size.height * 0.875).abs() < px(1.));
         press("end", ui.cx).await;
-        assert_eq!(queue.offset().y, -queue.max_offset().y);
+        ui.update(|_, window, _| {
+            assert_eq!(
+                window.pixel_snap(queue.offset().y),
+                window.pixel_snap(-queue.max_offset().y)
+            );
+        });
         press("home", ui.cx).await;
         assert_eq!(queue.offset().y, px(0.));
     })
@@ -3577,7 +3582,12 @@ fn scroll_keys_keep_moving_the_guide_after_its_focused_playlist_scrolls_away() -
             assert_eq!(page_offset(), page_before, "{press} leaves the page alone");
             previous = offset;
         }
-        assert_eq!(guide.offset().y, -guide.max_offset().y);
+        ui.update(|_, window, _| {
+            assert_eq!(
+                window.pixel_snap(guide.offset().y),
+                window.pixel_snap(-guide.max_offset().y)
+            );
+        });
     })
 }
 

@@ -3283,10 +3283,9 @@ fn refreshing_save_destinations_does_not_retarget_a_mouse_click() -> Result<()> 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Result<()> {
-    use gpui::{MouseButton, MouseDownEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase};
+    use gpui::{MouseButton, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase};
 
     check_cache_window(async |mut ui| {
-        let window = ui.window;
         ui.update(|view, window, cx| {
             view.navigate(Route::Library(Section::Songs), cx);
             reply(view, page("Songs", "songs-tail"), cx);
@@ -3310,75 +3309,72 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
             assert!(view.detail_list.state.max_offset_for_scrollbar().y > px(0.));
             super::page_top(view)
         });
-        let before =
-            ui.update(|_, window, _| super::render::capture(window, "playlist-scroll-before"));
+        let (before, scale) = ui.update(|_, window, _| {
+            (
+                super::render::capture(window, "playlist-scroll-before"),
+                window.scale_factor(),
+            )
+        });
+        let device = |n: u32| (n as f32 * scale).round() as u32;
+        let mut offset = px(0.);
         for (name, position) in [
             ("list-right", point(px(800.), px(400.))),
             ("list-left", point(px(490.), px(400.))),
             ("backdrop", point(px(1000.), px(400.))),
         ] {
-            ui.cx
-                .update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::Scroll(ScrollEvent {
-                            position,
-                            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
-                            modifiers: Default::default(),
-                            touch_phase: TouchPhase::Moved,
-                            source: gpui::ScrollSource::Pointer,
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
+            ui.dispatch([PlatformInput::Scroll(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            })]);
             ui.frame().await;
-            let image = ui.update(|_, window, _| {
-                super::render::capture(window, &format!("playlist-scroll-{name}"))
-            });
-            ui.update(|view, _, _| {
+            let next = ui.update(|view, _, _| {
                 assert_eq!(
                     super::page_top(view),
                     background,
                     "Scrolling {name} must not move the page behind Save to playlist"
                 );
+                view.picker_scroll.0.borrow().base_handle.offset().y
             });
-            if name == "list-right" {
-                let changed = before
-                    .enumerate_pixels()
-                    .filter(|(x, y, pixel)| {
-                        (470..780).contains(x)
-                            && (250..550).contains(y)
-                            && image.get_pixel(*x, *y) != *pixel
-                    })
-                    .count();
-                assert!(
-                    changed > 100,
-                    "The right side must scroll the playlist rows"
+            if name == "backdrop" {
+                assert_eq!(
+                    next, offset,
+                    "Scrolling outside must leave the picker in place"
                 );
+                continue;
+            }
+            assert!(
+                next < offset,
+                "Scrolling {name} must move the playlist rows"
+            );
+            offset = next;
+            if name == "list-right" {
+                let image = ui.update(|_, window, _| {
+                    super::render::capture(window, "playlist-scroll-list-right")
+                });
+                let changed = |left, top, right, bottom| {
+                    (device(top)..device(bottom))
+                        .map(|y| {
+                            (device(left)..device(right))
+                                .filter(|&x| before.get_pixel(x, y) != image.get_pixel(x, y))
+                                .count()
+                        })
+                        .sum::<usize>()
+                };
                 assert!(
-                    before.enumerate_pixels().all(|(x, y, pixel)| {
-                        !(458..822).contains(&x)
-                            || !(675..727).contains(&y)
-                            || image.get_pixel(x, y) == pixel
-                    }),
+                    changed(470, 250, 780, 550) > 100,
+                    "The playlist rows must repaint"
+                );
+                assert_eq!(
+                    changed(458, 675, 822, 727),
+                    0,
                     "Scrolling playlist rows must not paint into the New playlist footer"
                 );
             }
         }
-        ui.cx
-            .update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Right,
-                        position: point(px(380.), px(400.)),
-                        modifiers: Default::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
+        ui.click(point(px(380.), px(400.)), MouseButton::Right);
         ui.frame().await;
         ui.update(|view, _, _| {
             assert!(
@@ -3399,14 +3395,15 @@ fn playlist_picker_scrolls_its_full_width_without_moving_the_background() -> Res
         ui.frame().await;
         let compact = ui
             .update(|_, window, _| super::render::capture(window, "playlist-scroll-retry-compact"));
-        let panel = compact.get_pixel(450, 280);
+        let x = device(450);
+        let panel = compact.get_pixel(x, compact.height() / 2);
         assert_ne!(
-            compact.get_pixel(450, 0),
+            compact.get_pixel(x, 0),
             panel,
             "The dialog must fit above the top edge"
         );
         assert_ne!(
-            compact.get_pixel(450, 559),
+            compact.get_pixel(x, compact.height() - 1),
             panel,
             "Retry and New playlist must fit above the bottom edge"
         );
