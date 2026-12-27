@@ -568,7 +568,13 @@ impl SearchBox {
 
     /// Take a recent search out of the dropdown at once, as the web does, and ask the
     /// account to forget it.
-    fn remove_history(&mut self, index: usize, token: String, cx: &mut Context<Self>) {
+    fn remove_history(&mut self, token: String, cx: &mut Context<Self>) {
+        // A reply can replace the rows between the press and the release.
+        let Some(index) = self.suggestions.iter().position(|suggestion| {
+            matches!(suggestion, Suggestion::Query { remove: Some(shown), .. } if *shown == token)
+        }) else {
+            return;
+        };
         let suggestion = self.suggestions.remove(index);
         self.removed
             .push((token.clone(), index, suggestion, self.answered.clone()));
@@ -707,7 +713,7 @@ impl SearchBox {
                             row_action("suggestion-remove", "close", "Remove", index).on_click(
                                 cx.listener(move |view, _, _, cx| {
                                     cx.stop_propagation();
-                                    view.remove_history(index, token.clone(), cx);
+                                    view.remove_history(token.clone(), cx);
                                 }),
                             ),
                         )
