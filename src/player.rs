@@ -1952,8 +1952,13 @@ os.kill(os.getpid(), signal.SIGSTOP)
     }
 
     fn silent_audio(directory: &Path, seconds: u32) -> PathBuf {
+        silent_audio_at_rate(directory, seconds, 8_000)
+    }
+
+    fn silent_audio_at_rate(directory: &Path, seconds: u32, sample_rate: u32) -> PathBuf {
         let path = directory.join("silence.wav");
-        let sample_bytes = seconds * 8000 * 2;
+        let byte_rate = sample_rate * 2;
+        let sample_bytes = seconds * byte_rate;
         let mut file = File::create(&path).unwrap();
         file.write_all(b"RIFF").unwrap();
         file.write_all(&(36 + sample_bytes).to_le_bytes()).unwrap();
@@ -1961,8 +1966,8 @@ os.kill(os.getpid(), signal.SIGSTOP)
         file.write_all(&16_u32.to_le_bytes()).unwrap();
         file.write_all(&1_u16.to_le_bytes()).unwrap();
         file.write_all(&1_u16.to_le_bytes()).unwrap();
-        file.write_all(&8000_u32.to_le_bytes()).unwrap();
-        file.write_all(&16000_u32.to_le_bytes()).unwrap();
+        file.write_all(&sample_rate.to_le_bytes()).unwrap();
+        file.write_all(&byte_rate.to_le_bytes()).unwrap();
         file.write_all(&2_u16.to_le_bytes()).unwrap();
         file.write_all(&16_u16.to_le_bytes()).unwrap();
         file.write_all(b"data").unwrap();
@@ -2376,7 +2381,8 @@ os.kill(os.getpid(), signal.SIGSTOP)
         // releases cannot break playback there. It uses the player's own
         // startup options and load commands, then reads back what mpv applied.
         let directory = tempfile::tempdir().unwrap();
-        let path = silent_audio(directory.path(), 5)
+        // The 8 kHz clips used for timing cannot exercise the 8 and 16 kHz equalizer bands.
+        let path = silent_audio_at_rate(directory.path(), 5, 48_000)
             .to_string_lossy()
             .into_owned();
         let (_core, mut socket) = silent_mpv(directory.path()).unwrap();
