@@ -542,10 +542,12 @@ impl Music {
 
     pub(super) fn playing_page_track(&self) -> Option<&Track> {
         let queue = &self.library.queue;
+        let current = queue.current();
         self.rows
             .restored_row(queue)
             .and_then(|row| self.row_item(row)?.track())
-            .or_else(|| queue.current())
+            .filter(|row| current.is_some_and(|track| track.id == row.id))
+            .or(current)
     }
 
     /// The glyph on the play button of what the player holds: a speaker while it plays,
