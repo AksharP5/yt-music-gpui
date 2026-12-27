@@ -2059,20 +2059,29 @@ impl Music {
         let playlists_title: SharedString = choices.playlists_title().to_owned().into();
         let count = choices.len();
         let empty = choices.empty_message().cloned();
-        let recent_height = if recent.is_empty() {
-            0.
+        let viewport = window.viewport_size();
+        let width = px(386.).min(viewport.width - px(32.));
+        let margin = self.dialog_margin(viewport, width, px(16.));
+        let available = viewport.height - margin * 2.;
+        // Leave three quarters of the window below the title, using the full
+        // available height in short windows so a retry still leaves room to scroll.
+        let height = (viewport.height * 0.75 + px(66.))
+            .max(px(480.))
+            .min(available);
+        let compact = height < px(480.);
+        let spacing = if compact { 8. } else { 20. };
+        let cover_size = if compact {
+            PICKER_COVER
         } else {
-            PICKER_RECENT_HEIGHT
+            PICKER_RECENT_COVER
         };
-        let margin = self.dialog_margin(window.viewport_size(), px(386.), px(16.));
-        let viewport: f32 = window.viewport_size().height.into();
-        let list_height = (count as f32 * PICKER_ROW + PICKER_LIST_TOP)
-            .min((viewport * 0.75 - recent_height - PICKER_HEADING - PICKER_FOOTER).max(0.));
+        let list_height = px(count as f32 * PICKER_ROW + PICKER_LIST_TOP);
         let mut body = overlay_surface()
             .id("overlay-body")
             .relative()
-            .w(px(386.))
-            .max_h(px(viewport) - margin * 2.)
+            .w(width)
+            .min_w_0()
+            .max_h(height)
             .pb(px(PICKER_FOOTER))
             .flex()
             .flex_col()
@@ -2082,7 +2091,7 @@ impl Music {
             .rounded(px(2.))
             .child(
                 div()
-                    .min_h(px(64.))
+                    .min_h(px(if compact { 56. } else { 64. }))
                     .flex_shrink_0()
                     .pl(px(24.))
                     .flex()
@@ -2116,8 +2125,7 @@ impl Music {
                 .into_iter()
                 .map(|choice| {
                     let cover = choice.thumbnail.as_deref().and_then(|url| {
-                        self.artwork
-                            .get(url, size(px(PICKER_RECENT_COVER), px(PICKER_RECENT_COVER)))
+                        self.artwork.get(url, size(px(cover_size), px(cover_size)))
                     });
                     let destination = choice.target;
                     let id = match &destination {
@@ -2136,14 +2144,10 @@ impl Music {
                         .rounded(px(4.))
                         .cursor_pointer()
                         .hover(|card| card.bg(gpui::white().opacity(0.05)))
+                        .child(div().size(px(cover_size)).picture(cover, 4., theme.raised))
                         .child(
                             div()
-                                .size(px(PICKER_RECENT_COVER))
-                                .picture(cover, 4., theme.raised),
-                        )
-                        .child(
-                            div()
-                                .mt(px(8.))
+                                .mt(px(if compact { 4. } else { 8. }))
                                 .w_full()
                                 .truncate()
                                 .text_size(px(13.))
@@ -2171,7 +2175,7 @@ impl Music {
             body = body
                 .child(
                     div()
-                        .mt(px(20.))
+                        .mt(px(spacing))
                         .flex_shrink_0()
                         .ml(px(24.))
                         .text_size(px(14.))
@@ -2191,8 +2195,8 @@ impl Music {
                         .child(
                             div()
                                 .px(px(24.))
-                                .pt(px(12.))
-                                .pb(px(20.))
+                                .pt(px(if compact { 4. } else { 12. }))
+                                .pb(px(spacing))
                                 .flex()
                                 .gap(px(16.))
                                 .children(cards),
@@ -2203,7 +2207,7 @@ impl Music {
             body = body
                 .child(
                     div()
-                        .mt(px(20.))
+                        .mt(px(spacing))
                         .flex_shrink_0()
                         .ml(px(24.))
                         .text_size(px(14.))
@@ -2319,7 +2323,7 @@ impl Music {
                     )
                     .track_scroll(&self.picker_scroll)
                     .w_full()
-                    .h(px(list_height))
+                    .h(list_height.min(height))
                     .min_h_0()
                     .pt(px(PICKER_LIST_TOP)),
                 );
@@ -2348,20 +2352,29 @@ impl Music {
         {
             body = body.child(
                 div()
+                    .pt(px(7.))
+                    .border_t_1()
+                    .border_color(divider)
                     .px(px(24.))
                     .flex_shrink_0()
                     .text_size(px(14.))
                     .text_color(theme.muted)
-                    .child(pages::error_summary(error))
-                    .when(submission_error.is_none(), |footer| {
-                        footer.child(self.menu_action(
-                            "retry-playlist-choices",
-                            "Retry",
-                            cx,
-                            |view, _, cx| view.refresh_playlist_choices(cx),
-                        ))
-                    }),
+                    .line_height(px(18.))
+                    .child(
+                        pages::error_message(error, theme)
+                            .line_clamp(2)
+                            .text_ellipsis(),
+                    ),
             );
+            if submission_error.is_none() {
+                body = body.child(
+                    self.confirm_button("retry-playlist-choices", "Retry", 0xf1f1f1)
+                        .absolute()
+                        .bottom(px(17.))
+                        .left(px(8.))
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh_playlist_choices(cx))),
+                );
+            }
         }
         body = body.child(
             div()
@@ -2561,12 +2574,8 @@ const PICKER_ROW: f32 = 64.;
 const PICKER_COVER: f32 = 44.;
 /// Recent card size matching YouTube Music's four-up Save to playlist shelf.
 const PICKER_RECENT_COVER: f32 = 72.;
-/// Recent heading, horizontal card strip and divider above "All playlists".
-const PICKER_RECENT_HEIGHT: f32 = 185.;
 /// The gap above the first playlist.
 const PICKER_LIST_TOP: f32 = 7.;
-/// The "All playlists" heading with its top margin.
-const PICKER_HEADING: f32 = 37.;
 /// Space reserved below the list for the New playlist button.
 const PICKER_FOOTER: f32 = 64.;
 /// Enough covers to fill the dialog's first screen.

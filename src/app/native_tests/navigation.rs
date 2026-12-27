@@ -3697,6 +3697,32 @@ fn save_to_playlist_recent_shelf_promotes_saved_playlist_and_saves_on_click() ->
         ui.update(|_, window, _| {
             super::render::capture(window, "playlist-picker-recent");
         });
+        // A failed refresh must leave the cached destinations usable in a small window.
+        for inset in [0., 96.] {
+            ui.update(|view, window, cx| {
+                window.resize(size(px(360.), px(480.)));
+                view.window_buttons = inset;
+                view.catalog_requests.playlist_choices_error = Some(
+                    "Could not connect to YouTube Music. Check your connection and try again."
+                        .into(),
+                );
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, window, _| {
+                let count = view.playlist_picker_choices().len();
+                let scroll = view.picker_scroll.0.borrow();
+                let size = scroll.last_item_size.unwrap();
+                let row_height = size.contents.height / count as f32;
+                let bounds = scroll.base_handle.bounds();
+                assert!(
+                    size.item.height >= row_height
+                        && bounds.left() >= px(0.)
+                        && bounds.right() <= window.viewport_size().width,
+                    "Retry must leave room for a full playlist row ({row_height:?}) inside the window, got {bounds:?}"
+                );
+            });
+        }
         // Tab from Close lands on the first Recent card (recent2); Enter saves directly to it.
         ui.key("tab").await;
         ui.key("tab").await;
