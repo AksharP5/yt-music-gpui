@@ -755,15 +755,25 @@ impl Music {
         edge: f32,
         shape: ArtworkShape,
     ) -> AnyElement {
-        let radius = shape.radius(edge);
-        let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(edge))));
+        self.cover_art(url, size(px(edge), px(edge)), shape.radius(edge))
+    }
+
+    pub(in crate::app) fn cover_art(
+        &mut self,
+        url: Option<&str>,
+        bounds: Size<Pixels>,
+        radius: f32,
+    ) -> AnyElement {
+        let image = url.and_then(|url| self.artwork.get(url, bounds));
         div()
-            .size(px(edge))
+            .w(bounds.width)
+            .h(bounds.height)
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .when(image.is_none(), |frame| {
+                let edge = f32::from(bounds.width.min(bounds.height));
                 frame.child(icon("music", edge.min(32.) * 0.6, self.theme.muted))
             })
             .picture(image, radius, self.theme.raised)

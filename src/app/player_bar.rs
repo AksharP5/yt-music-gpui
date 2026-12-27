@@ -344,38 +344,29 @@ impl Music {
         self.media_pair.as_ref()?.target(&current.id, false)
     }
 
-    fn player_bar_thumbnail(&self, song: Option<&Track>) -> Option<String> {
-        if let Some(song) = song {
-            return song.thumbnail.clone();
+    /// The cover to show and whether it is a 16:9 video frame.
+    fn player_bar_thumbnail(&self) -> (Option<&str>, bool) {
+        if let Some(song) = self.player_bar_song() {
+            return (song.thumbnail.as_deref(), false);
         }
-        match self
+        let Some(current) = self.library.queue.current() else {
+            return (None, false);
+        };
+        let issued = self
             .current_watch()
-            .and_then(|watch| watch.current.as_ref())
-        {
-            Some(video) if video.details.wide_thumbnail => {
-                video.thumbnail.clone().or_else(|| self.current_thumbnail())
-            }
-            _ => self.current_thumbnail(),
+            .and_then(|watch| watch.current.as_ref());
+        let queued = current.thumbnail.as_deref();
+        if let Some(video) = issued.filter(|track| track.details.wide_thumbnail) {
+            return (video.thumbnail.as_deref().or(queued), true);
         }
+        (
+            queued.or_else(|| issued?.thumbnail.as_deref()),
+            current.details.wide_thumbnail,
+        )
     }
 
     pub(in crate::app) fn matches_player_bar_artwork(&self, url: &str) -> bool {
-        if let Some(song) = self.player_bar_song() {
-            return song.thumbnail.as_deref() == Some(url);
-        }
-        let Some(current) = self.library.queue.current() else {
-            return false;
-        };
-        let watch = self
-            .current_watch()
-            .and_then(|watch| watch.current.as_ref());
-        match watch {
-            Some(video) if video.details.wide_thumbnail => {
-                video.thumbnail.as_deref().or(current.thumbnail.as_deref()) == Some(url)
-            }
-            Some(watch) => current.thumbnail.as_deref().or(watch.thumbnail.as_deref()) == Some(url),
-            None => current.thumbnail.as_deref() == Some(url),
-        }
+        self.player_bar_thumbnail().0 == Some(url)
     }
 
     /// The playing song's artists: the mobile bar and page keep only that part of the
@@ -581,10 +572,8 @@ impl Music {
         let narrow = width < NARROW_BELOW;
         let theme = self.theme;
         self.rating_bounds.set(Bounds::default());
-        let ratings = self.rating_bounds.clone();
         let captions = self.has_captions();
         let side = side_width(width, if captions { 48. } else { 0. });
-        let current = self.library.queue.current().cloned();
         let seek_position = self.seek_drag_position();
         // A drag previews its time above the bar; the time beside the
         // controls keeps showing where playback is, as on the web.
@@ -626,42 +615,14 @@ impl Music {
         );
         // Sized to its content and centered, so the rating buttons follow the title as on the web.
         let mut details = div().min_w_0().max_w_full().flex().items_center();
-        if let Some(track) = current {
-            let song = self.player_bar_song();
-            let wide = song.is_none()
-                && (track.details.wide_thumbnail
-                    || self
-                        .current_watch()
-                        .and_then(|watch| watch.current.as_ref())
-                        .is_some_and(|issued| issued.details.wide_thumbnail));
+        if !narrow {
+            let (url, wide) = self.player_bar_thumbnail();
+            let url = url.map(str::to_owned);
             // A video's frame keeps its 16:9 shape, 71 × 40 on the web.
-            let art_size = if wide {
-                size(px(40. * 16. / 9.), px(40.))
-            } else {
-                size(px(40.), px(40.))
-            };
-            // The web rounds the bar's art by only 2px.
-            let art = match self
-                .player_bar_thumbnail(song)
-                .and_then(|url| self.artwork.get(&url, art_size))
-            {
-                Some(image) => img(image)
-                    .w(art_size.width)
-                    .h(art_size.height)
-                    .flex_shrink_0()
-                    .rounded(px(2.))
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element(),
-                None => div()
-                    .w(art_size.width)
-                    .h(art_size.height)
-                    .flex_shrink_0()
-                    .rounded(px(2.))
-                    .bg(theme.raised)
-                    .into_any_element(),
-            };
-            let liked = self.is_liked(&track);
-            let disliked = is_disliked(&self.ratings, &track);
+            let width = if wide { 40. * 16. / 9. } else { 40. };
+            details = details.child(self.cover_art(url.as_deref(), size(px(width), px(40.)), 2.));
+        }
+        if let Some(track) = self.library.queue.current_shared() {
             let mut explicit = false;
             let runs = match self.playback {
                 Playback::Loading { .. } => {
@@ -677,7 +638,7 @@ impl Music {
                         .and_then(|watch| watch.current.as_ref());
                     explicit = track.details.explicit || issued.is_some_and(|t| t.details.explicit);
                     self.player_bar_song().map_or_else(
-                        || track_byline(&track, issued),
+                        || track_byline(track, issued),
                         |song| track_byline(song, Some(song)),
                     )
                 }
@@ -686,10 +647,7 @@ impl Music {
             let subtitle = self.linked_text(runs, cx);
             // music.youtube.com switches the bar text to 16 px at its large breakpoint.
             let text_size = if width >= 1364. { 16. } else { 14. };
-            let like_track = track.clone();
-            // The web hides the art below its 936 px breakpoint, as it does the time and thumbs.
             details = details
-                .when(width >= 936., |details| details.child(art))
                 .child(
                     div()
                         .ml(px(16.))
@@ -702,7 +660,7 @@ impl Music {
                             div().truncate().font_weight(FontWeight::MEDIUM).child(
                                 ClampedText::single_line(left_to_right(track.title.clone())),
                             ),
-                            track.title,
+                            track.title.clone(),
                             self.theme,
                         ))
                         .child(full_text(
@@ -729,7 +687,11 @@ impl Music {
                         .items_center()
                         .gap(px(3.))
                         // The web gives the rating and menu buttons here an empty title: no tooltip.
-                        .when(width >= 936., |d| {
+                        .when(!narrow, |d| {
+                            let like_track = track.clone();
+                            let liked = self.is_liked(track);
+                            let disliked = is_disliked(&self.ratings, track);
+                            let ratings = self.rating_bounds.clone();
                             d.child(
                                 div()
                                     .relative()
@@ -915,7 +877,7 @@ impl Music {
                                     })),
                             )
                             .child(next)
-                            .when(width >= 936., |d| {
+                            .when(!narrow, |d| {
                                 d.child(if transport.live {
                                     div().ml(px(8.)).text_size(px(14.)).child("Live")
                                 } else {
@@ -1059,18 +1021,8 @@ impl Music {
 
     /// The current song's art, filling a square.
     pub(super) fn square_art(&mut self, edge: f32) -> Option<Img> {
-        let song = self.player_bar_song();
-        let wide = song.is_none()
-            && (self
-                .library
-                .queue
-                .current()
-                .is_some_and(|track| track.details.wide_thumbnail)
-                || self
-                    .current_watch()
-                    .and_then(|watch| watch.current.as_ref())
-                    .is_some_and(|issued| issued.details.wide_thumbnail));
-        let url = self.player_bar_thumbnail(song)?;
+        let (url, wide) = self.player_bar_thumbnail();
+        let url = url?.to_owned();
         let image = self.artwork.get(&url, size(px(edge), px(edge)))?;
         // A video's frame keeps its shape inside the square, as the web's video does.
         Some(img(image).size_full().object_fit(if wide {
@@ -1114,9 +1066,13 @@ impl Music {
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),
         );
-        let track = self.library.queue.current().cloned();
         let byline = self.status_or_artists();
-        let title = track.map(|track| track.title).unwrap_or_default();
+        let title = self
+            .library
+            .queue
+            .current()
+            .map(|track| track.title.clone())
+            .unwrap_or_default();
         let line = |fill: Hsla, width: f32| {
             div()
                 .absolute()
@@ -1165,15 +1121,13 @@ impl Music {
                     .pr(px(4.))
                     .flex()
                     .items_center()
-                    .child(
-                        div()
-                            .size(px(48.))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .when(!sheet, |slot| {
-                                slot.bg(gpui::black()).children(self.square_art(48.))
-                            }),
-                    )
+                    .child(div().size(px(48.)).flex_shrink_0().overflow_hidden().when(
+                        !sheet,
+                        |slot| match self.square_art(48.) {
+                            Some(art) => slot.bg(gpui::black()).child(art),
+                            None => slot.child(self.art(None, 48., ArtworkShape::Rounded(0.))),
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
