@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.93](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.93).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.94](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.94).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -19,10 +19,11 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Extra memory to open Library (5,000 saved albums) | 7.54&nbsp;MiB → **1.59&nbsp;MiB** | v0.2.88 → v0.2.89 |
 | [Library saves for 40 volume changes in one second](#volume-and-seeking) | 40 → **1** | v0.2.91 → v0.2.92 |
 | CPU time spent saving those changes (10,000 likes) | 112.5&nbsp;ms → **2.9&nbsp;ms** | v0.2.91 → v0.2.92 |
-| [Library saves for 40 speed changes in one second](#playback-speed-and-repeat) | 40 → **1** | b474da7 → main (quick builds) |
-| [UI CPU time for 40 speed changes on Liked Music](#playback-speed-and-repeat) | 115.8&nbsp;ms → **3.9&nbsp;ms** | b41985f → main (quick builds) |
+| [Library saves for 40 speed changes in one second](#playback-speed-and-repeat) | 40 → **1** | v0.2.93 → v0.2.94 |
+| [UI CPU time for 40 speed changes on Liked Music](#playback-speed-and-repeat) | 84.95&nbsp;ms → **2.31&nbsp;ms** | v0.2.93 → v0.2.94 |
 | [First frame with 10,000 likes queued](#restoring-a-queue) | 275&nbsp;ms → **247&nbsp;ms** | v0.2.92 → v0.2.93 |
 | App memory after restoring that queue | 261.4&nbsp;MiB → **247.0&nbsp;MiB** | v0.2.92 → v0.2.93 |
+| [App memory after restoring 10,000 shuffled likes](#restoring-a-queue) | 256.4&nbsp;MiB → **239.1&nbsp;MiB** | v0.2.93 → v0.2.94 |
 
 | [Save 5,000 songs](#saving-a-queue) · offline Linux tests | Before | In v0.2.90 |
 | --- | ---: | ---: |
@@ -269,17 +270,23 @@ With 10,000 likes, the 40 volume changes wrote **1.90 MB** of library data, down
 
 ### Playback speed and repeat
 
-Speed and repeat changes take effect immediately. Like volume, they save after 200 ms without another adjustment. Quitting sooner saves the last choice before the app closes.
+Speed and repeat changes take effect immediately. Like volume, they save after 200 ms without another adjustment. Quitting sooner saves the last choice before the app closes. [Desktop controls keep the current playback position](https://github.com/AksharP5/yt-music-gpui/pull/1281) when the speed changes.
 
-With 10,000 liked songs in the queue, a 40-step adjustment from 1× to 2× wrote **8.4 MB** instead of 334.6 MB. Median CPU time on the library writer fell from 412.0 ms to **11.2 ms**. Sending the same repeat request 12 times changed the file once instead of 12 times. Requesting the current repeat mode left it untouched.
+| Changing speed from 1× to 2× in 40 steps on Liked Music | v0.2.93 | v0.2.94 |
+| --- | ---: | ---: |
+| Library saves | 40 | **1** |
+| Data written by the app | 334.6&nbsp;MB | **8.4&nbsp;MB** |
+| Library writer CPU time | 382.78&nbsp;ms | **9.54&nbsp;ms** |
+| Main thread CPU time | 84.95&nbsp;ms | **2.31&nbsp;ms** |
+| Frames sent to Wayland during the adjustment | 30 | **0** |
 
-We alternated Linux quick builds offline in guest mode for five runs each. We set speed through MPRIS every 25 ms and repeat every 80 ms, read back each value, counted file replacements and checked the queue and resume position after quitting.
+Changing speed leaves the paused Liked Music page alone. The speed label in Playback settings still updates. On Home, sending the same repeat request 12 times saved the library **once**, down from 12 times.
 
-With Liked Music open, the same speed adjustment sent **zero extra frames** to Wayland, down from a median of 28. Main-thread CPU time fell from 115.8 ms to **3.9 ms**. We used five runs per quick build in a 1200 × 750 Sway window with 10,000 liked songs queued. The speed label still updates when Playback settings are open.
+We alternated the published Linux builds for five runs each, offline in guest mode with 10,000 synthetic songs liked and queued, playback paused and a 1200 × 750 Sway window. We sent speed updates over MPRIS every 25 ms and repeat requests every 80 ms. We read back each value, counted file replacements on a memory-backed filesystem and checked the saved settings, queue and position after quitting. The table shows medians.
 
 ### Restoring a queue
 
-In v0.2.93 the app [reads the saved library while the window opens](https://github.com/AksharP5/yt-music-gpui/pull/1273). A queued song shares memory with a song in Liked Music when their positions and details match.
+Since v0.2.93 the app [reads the saved library while the window opens](https://github.com/AksharP5/yt-music-gpui/pull/1273). In v0.2.94 a queued song can [share memory with a liked song after a shuffle](https://github.com/AksharP5/yt-music-gpui/pull/1277) when the ID and all song details match.
 
 | Saved queue | First frame | App memory |
 | --- | ---: | ---: |
@@ -290,6 +297,8 @@ In v0.2.93 the app [reads the saved library while the window opens](https://gith
 Each row compares v0.2.92 with v0.2.93. We alternated the published Linux builds in a 1200 × 750 Sway window, offline in guest mode with synthetic songs. The medians cover ten launches per build for matching lists and six for different lists.
 
 We timed from launch to the first frame sent to Wayland and sampled the app’s proportional set size (PSS) about 350 ms later. Every launch restored the last song at 0:43 with volume at 31% and left the saved file unchanged.
+
+With **10,000 shuffled likes**, median memory fell from 256.4 MiB in v0.2.93 to **239.1 MiB** in v0.2.94. The first frame took 290 ms and 286 ms respectively. We alternated ten launches per build using the same shuffle and checked that the next save preserved the song order, playback position and a newer credit in the queue.
 
 ### Local operations
 
