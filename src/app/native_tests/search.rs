@@ -1913,14 +1913,15 @@ fn removing_a_recent_search_hides_it_at_once_and_restores_it_if_youtube_refuses(
                 })
                 .unwrap();
         };
-        for arrived in [
-            &[("newer", "remove-newer"), ("older", "remove-older")][..],
-            &[],
-        ] {
+        let newer = &[("newer", "remove-newer"), ("older", "remove-older")][..];
+        for (arrived, painted) in [(newer, false), (newer, true), (&[], false)] {
             replace(ui.cx, &[("held", "remove-held")]);
             ui.frame().await;
             mouse(window, ui.cx, 790., 83., true);
             replace(ui.cx, arrived);
+            if painted {
+                ui.frame().await;
+            }
             mouse(window, ui.cx, 790., 83., false);
             ui.frame().await;
             assert_eq!(shown(ui.cx).len(), arrived.len(), "Every new row stays");
