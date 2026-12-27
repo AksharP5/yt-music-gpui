@@ -119,8 +119,9 @@ pub(in crate::app) struct PlayerPage {
     /// Whether "About the artist" shows in full.
     related_about_open: bool,
     pub(in crate::app) queue_scroll: UniformListScrollHandle,
-    /// The queue position and song Up next last followed, so it scrolls only on a change.
+    /// The queue position and song Up next last followed.
     pub(in crate::app) followed: Option<(usize, String)>,
+    pub(in crate::app) queue_row_height: Pixels,
     pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
@@ -220,6 +221,7 @@ impl PlayerPage {
             related_about_open: false,
             queue_scroll: UniformListScrollHandle::new(),
             followed: None,
+            queue_row_height: px(0.),
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(132.))),
             reorder: None,

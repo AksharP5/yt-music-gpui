@@ -88,6 +88,9 @@ trap 'rm -r -- "$results"' EXIT
 
 run_test() {
   local test=$1 result=passed started=$SECONDS runtime
+  if [[ $test == *_at_fractional_scale ]]; then
+    local -x GPUI_X11_SCALE_FACTOR=1.5
+  fi
   runtime=$(mktemp -d /tmp/yt-music-native.XXXXXX)
   mkdir -p "$runtime/data/yt-music-gpui" "$runtime/cache"
   # The display and audio variables keep pointing at the caller's session; some tests compare
