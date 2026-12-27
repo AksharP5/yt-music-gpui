@@ -975,6 +975,7 @@ impl Music {
                     .gap(px(4.))
                     .child(full_text(
                         div()
+                            .id("title")
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(ClampedText::single_line(left_to_right(title.clone()))),

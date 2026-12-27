@@ -644,14 +644,19 @@ impl Music {
                         .text_size(px(text_size))
                         .line_height(px(text_size * 1.2))
                         .child(full_text(
-                            div().truncate().font_weight(FontWeight::MEDIUM).child(
-                                ClampedText::single_line(left_to_right(track.title.clone())),
-                            ),
+                            div()
+                                .id("title")
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(ClampedText::single_line(left_to_right(
+                                    track.title.clone(),
+                                ))),
                             track.title.clone(),
                             self.theme,
                         ))
                         .child(full_text(
                             div()
+                                .id("byline")
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))

@@ -377,6 +377,7 @@ impl Music {
                     .gap(px(6.))
                     .child(full_text(
                         div()
+                            .id("title")
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)

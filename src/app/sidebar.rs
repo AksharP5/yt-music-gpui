@@ -642,6 +642,7 @@ fn entry_lines(
     let subtitle = subtitle.into();
     let subtitle_text = full_text(
         div()
+            .id("byline")
             .truncate()
             .text_size(px(12.))
             .line_height(px(16.))
@@ -674,6 +675,7 @@ fn entry_lines(
         .gap(px(2.))
         .child(full_text(
             div()
+                .id("title")
                 .truncate()
                 .text_size(px(14.))
                 .line_height(px(18.))

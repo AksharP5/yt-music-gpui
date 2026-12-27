@@ -1282,6 +1282,8 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
             for item in &mut playlist.shelves[0].items {
                 if let crate::catalog::Item::Track(track) = item {
                     track.title = title.clone();
+                    // A self-titled song still has two separate tooltip targets.
+                    track.artist = title.clone();
                 }
             }
             view.navigate_with_page(
@@ -1418,11 +1420,10 @@ fn clicking_an_artist_credit_leaves_no_tooltip_on_the_artist_page() -> anyhow::R
     })
 }
 
-/// GPUI builds a tooltip from the frame the pointer arrived in. A click before it shows
-/// changes the label, and like the web's title, the tooltip must show the new one.
+/// During the tooltip delay, resizing moves Repeat and clicking it changes the label.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn a_quick_click_on_repeat_shows_its_new_label() -> anyhow::Result<()> {
+fn the_repeat_tooltip_follows_a_resize_and_a_quick_click() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             win.resize(size(px(1280.), px(800.)));
@@ -1436,7 +1437,7 @@ fn a_quick_click_on_repeat_shows_its_new_label() -> anyhow::Result<()> {
         });
         ui.frame().await;
         let (repeat, away) = (
-            point(px(1280. - 171.), px(800. - 37.)),
+            point(px(1280. - 174.), px(800. - 36.)),
             point(px(640.), px(300.)),
         );
         let shown = async |ui: &mut NativeWindow<'_>| {
@@ -1445,18 +1446,38 @@ fn a_quick_click_on_repeat_shows_its_new_label() -> anyhow::Result<()> {
                 .timer(std::time::Duration::from_millis(800))
                 .await;
             ui.frame().await;
-            ui.cx.update(|cx| cx.global_mut::<ShownHint>().0.take())
+            ui.cx.update(|cx| {
+                let label = cx.global_mut::<ShownHint>().0.take();
+                let (button, _) = cx
+                    .global_mut::<PlacedHint>()
+                    .0
+                    .take()
+                    .expect("Repeat tooltip");
+                (label, button)
+            })
         };
-        ui.update(|_, _, cx| cx.set_global(ShownHint::default()));
+        ui.update(|_, _, cx| {
+            cx.set_global(ShownHint::default());
+            cx.set_global(PlacedHint::default());
+        });
         ui.hover(repeat).await;
-        assert_eq!(shown(&mut ui).await.as_deref(), Some("Repeat off"));
+        ui.update(|_, win, _| win.resize(size(px(1268.), px(800.))));
+        ui.frame().await;
+        ui.hover(repeat).await;
+        let (label, after_resize) = shown(&mut ui).await;
+        assert_eq!(label.as_deref(), Some("Repeat off"));
 
         ui.hover(away).await;
         ui.frame().await;
         ui.hover(repeat).await;
         ui.click(repeat, MouseButton::Left);
         assert_eq!(ui.update(|view, _, _| view.library.repeat), Repeat::All);
-        assert_eq!(shown(&mut ui).await.as_deref(), Some("Repeat all"));
+        let (label, fresh) = shown(&mut ui).await;
+        assert_eq!(label.as_deref(), Some("Repeat all"));
+        assert_eq!(
+            after_resize, fresh,
+            "Both hints must point to the resized button"
+        );
     })
 }
 

@@ -2026,6 +2026,7 @@ impl Music {
                     .line_height(px(text_size * 1.2))
                     .child(full_text(
                         div()
+                            .id("title")
                             .flex()
                             .font_weight(FontWeight::MEDIUM)
                             .child(title.min_w_0().truncate()),
