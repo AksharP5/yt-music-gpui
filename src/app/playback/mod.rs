@@ -8,6 +8,7 @@ pub(in crate::app) mod sleep;
 pub(in crate::app) mod transport;
 
 use super::*;
+use listening::Checkpoint;
 pub(in crate::app) use outage::Outage;
 pub(in crate::app) use queue::{PlaybackChannels, PlaybackJobs};
 
@@ -1502,7 +1503,7 @@ impl Music {
                 if self.playback.is_advancing() {
                     self.outage = None;
                 }
-                self.sample_listening();
+                self.sample_listening(Checkpoint::Periodic);
                 if let Some(service) = &self.media_controls {
                     service.position_sample(track_id, seconds);
                 }
@@ -1536,8 +1537,7 @@ impl Music {
                             *retry_start += seconds - self.position;
                         }
                         self.position = seconds;
-                        self.sample_listening();
-                        self.checkpoint_listening();
+                        self.sample_listening(Checkpoint::Seek);
                         self.notify_seek(displayed, cx);
                         if let Some(service) = &self.media_controls {
                             service.seeked(track_id, seconds);
@@ -1557,8 +1557,7 @@ impl Music {
             }
             PlayerEvent::Paused { track_id, paused } if Some(track_id) == self.active_id => {
                 self.playback = self.playback.with_pause(paused);
-                self.sample_listening();
-                self.checkpoint_listening();
+                self.sample_listening(Checkpoint::Pause);
                 if paused {
                     self.report_listening(false);
                 }
@@ -1568,7 +1567,7 @@ impl Music {
                 buffering,
             } if Some(track_id) == self.active_id => {
                 self.playback = self.playback.with_buffering(buffering);
-                self.sample_listening();
+                self.sample_listening(Checkpoint::Periodic);
                 self.outage = self
                     .outage
                     .filter(|_| buffering || self.pending_seek.is_some());

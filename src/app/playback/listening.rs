@@ -2,9 +2,15 @@
 use super::*;
 use crate::{history::Watchtime, listening::ListeningTime};
 
-/// How often a playing episode's position is saved, which writes the whole library. A pause, a
-/// seek and quitting save it at once, so only a crash loses this much.
+/// Playing episodes save every 30 seconds. Pause and quit flush the latest
+/// position, while repeated seeks share one save after input settles.
 const CHECKPOINT: Duration = Duration::from_secs(30);
+
+pub(super) enum Checkpoint {
+    Periodic,
+    Pause,
+    Seek,
+}
 
 #[derive(Default)]
 pub(in crate::app) struct ListeningState {
@@ -286,7 +292,7 @@ impl Music {
         });
     }
 
-    pub(in crate::app) fn sample_listening(&mut self) {
+    pub(super) fn sample_listening(&mut self, checkpoint: Checkpoint) {
         let Some(active) = &mut self.listening.active else {
             return;
         };
@@ -297,13 +303,25 @@ impl Music {
             f64::from(self.library.speed),
             Instant::now(),
         );
-        let due = active.time.due();
-        let checkpoint = active.checkpoint.elapsed() >= CHECKPOINT;
-        if due {
-            self.report_listening(false);
+        if !matches!(checkpoint, Checkpoint::Periodic) || active.checkpoint.elapsed() >= CHECKPOINT
+        {
+            active.checkpoint = Instant::now();
+            let changed = self.library.positions.set(
+                &active.scope,
+                &active.track,
+                active.position,
+                transport::track_duration(&active.track, self.measured_duration.as_ref()),
+                false,
+            );
+            if changed && let Some(store) = &self.store {
+                match checkpoint {
+                    Checkpoint::Seek => store.save_seek(&self.library),
+                    Checkpoint::Periodic | Checkpoint::Pause => store.save_positions(&self.library),
+                }
+            }
         }
-        if checkpoint {
-            self.checkpoint_listening();
+        if active.time.due() {
+            self.report_listening(false);
         }
     }
 
@@ -311,24 +329,6 @@ impl Music {
         self.listening.resume_candidate = None;
         if let Some(active) = &mut self.listening.active {
             active.time.discontinuity();
-        }
-    }
-
-    /// Saves a changed resume position.
-    pub(in crate::app) fn checkpoint_listening(&mut self) {
-        let Some(active) = &mut self.listening.active else {
-            return;
-        };
-        let saved = self.library.positions.set(
-            &active.scope,
-            &active.track,
-            active.position,
-            transport::track_duration(&active.track, self.measured_duration.as_ref()),
-            false,
-        );
-        active.checkpoint = Instant::now();
-        if saved {
-            self.save_positions();
         }
     }
 
