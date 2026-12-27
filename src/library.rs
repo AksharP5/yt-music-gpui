@@ -1032,6 +1032,9 @@ impl LibraryWriter {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // More input can only postpone a pending save. The writer will check the
+        // new deadline when its current wait ends.
+        let wake_writer = pending.request.is_none() || !matches!(when, SaveWhen::AfterInput(_));
         let request = pending.request.get_or_insert_with(|| SaveRequest {
             when,
             ..Default::default()
@@ -1041,7 +1044,9 @@ impl LibraryWriter {
             request.when = when;
         }
         update(request);
-        self.queue.ready.notify_one();
+        if wake_writer {
+            self.queue.ready.notify_one();
+        }
     }
 }
 
