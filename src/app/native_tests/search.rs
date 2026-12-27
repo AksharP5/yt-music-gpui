@@ -261,6 +261,42 @@ fn repeated_songs() -> crate::catalog::Page {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_playlist_title_stays_clickable_beside_the_controls_at_minimum_width() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            window.resize(size(px(360.), px(800.)));
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
+                Some(repeated_songs()),
+                cx,
+            );
+        });
+        ui.frame().await;
+        let title = ui.update(|view, window, _| {
+            let row = view
+                .list_rows
+                .iter()
+                .position(|row| matches!(row, crate::app::ListRow::Item(1)))
+                .unwrap()
+                + usize::from(view.detail_list.inline_header);
+            let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
+            // Stay on the title when hovering reveals the rating buttons and checkbox.
+            point(
+                bounds.left() + super::row_left(view, window) + px(120.),
+                bounds.center().y - px(16.),
+            )
+        });
+        ui.hover(title).await;
+        ui.click(title, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert_eq!(view.library.queue.index, Some(1)));
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let requests = ui.update(|view, _, cx| {
