@@ -19,6 +19,7 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Extra memory to open Library (5,000 saved albums) | 7.54&nbsp;MiB → **1.59&nbsp;MiB** | v0.2.88 → v0.2.89 |
 | [Library saves for 40 volume changes in one second](#volume-and-seeking) | 40 → **1** | v0.2.91 → v0.2.92 |
 | CPU time spent saving those changes (10,000 likes) | 112.5&nbsp;ms → **2.9&nbsp;ms** | v0.2.91 → v0.2.92 |
+| [Library saves for 40 speed changes in one second](#playback-speed-and-repeat) | 40 → **1** | b474da7 → main (quick builds) |
 | [First frame with 10,000 likes queued](#restoring-a-queue) | 275&nbsp;ms → **247&nbsp;ms** | v0.2.92 → v0.2.93 |
 | App memory after restoring that queue | 261.4&nbsp;MiB → **247.0&nbsp;MiB** | v0.2.92 → v0.2.93 |
 
@@ -264,6 +265,14 @@ When you adjust the volume or seek before pressing Play, the player responds imm
 We alternated the published Linux builds offline in guest mode, running each test five times with 100 and 10,000 synthetic songs. We sent volume updates through MPRIS every 25 ms and spaced key presses 70 ms apart. We counted file replacements on a memory-backed filesystem and checked the saved values and song order after quitting.
 
 With 10,000 likes, the 40 volume changes wrote **1.90 MB** of library data, down from 75.86 MB. The CPU times above measure the library writer thread. The app responded to all 40 updates in both versions.
+
+### Playback speed and repeat
+
+Speed and repeat changes take effect immediately. Like volume, they save after 200 ms without another adjustment. Quitting sooner saves the last choice before the app closes.
+
+With 10,000 liked songs in the queue, a 40-step adjustment from 1× to 2× wrote **8.4 MB** instead of 334.6 MB. Median CPU time on the library writer fell from 412.0 ms to **11.2 ms**. Sending the same repeat request 12 times changed the file once instead of 12 times. Requesting the current repeat mode left it untouched.
+
+We alternated Linux quick builds offline in guest mode for five runs each. We set speed through MPRIS every 25 ms and repeat every 80 ms, read back each value, counted file replacements and checked the queue and resume position after quitting.
 
 ### Restoring a queue
 

@@ -975,7 +975,7 @@ impl LibraryWriter {
         self.write_preferences(library, SaveWhen::Now);
     }
 
-    pub fn save_volume(&self, library: &Library) {
+    pub fn save_preferences_after_input(&self, library: &Library) {
         self.write_preferences(library, SaveWhen::AfterInput(Instant::now()));
     }
 
@@ -1328,11 +1328,11 @@ mod tests {
             pending.request.as_ref().unwrap().when
         };
         writer.save_seek(&library);
-        writer.save_volume(&library);
+        writer.save_preferences_after_input(&library);
         assert!(matches!(pending_save(), SaveWhen::AfterInput(_)));
 
         writer.save_positions(&library);
-        writer.save_volume(&library);
+        writer.save_preferences_after_input(&library);
         assert!(
             matches!(pending_save(), SaveWhen::Checkpoint(_)),
             "changing volume must not postpone a checkpoint"
@@ -1340,7 +1340,7 @@ mod tests {
         library.queue.select(1);
         writer.save(&library);
         library.volume = 55.;
-        writer.save_volume(&library);
+        writer.save_preferences_after_input(&library);
         assert!(
             matches!(pending_save(), SaveWhen::Now),
             "a full save is written at once"

@@ -942,7 +942,7 @@ impl Music {
         }
         self.library.speed = speed;
         self.player_command(|player| player.set_speed(speed));
-        self.save_preferences();
+        self.save_preferences_after_input();
         self.notify_playback(cx);
     }
 
@@ -1326,9 +1326,9 @@ impl Music {
             }
             PlayerEvent::Speed(speed) => {
                 changed = self.library.speed != speed;
-                self.library.speed = speed;
                 if changed {
-                    self.save_preferences();
+                    self.library.speed = speed;
+                    self.save_preferences_after_input();
                 }
             }
             PlayerEvent::AudioDevices(devices) => {
@@ -1650,9 +1650,7 @@ impl Music {
         self.library.volume = volume;
         self.library.muted = false;
         self.apply_volume_change(cx);
-        if let Some(store) = &self.store {
-            store.save_volume(&self.library);
-        }
+        self.save_preferences_after_input();
     }
 
     pub(in crate::app) fn step_volume(&mut self, step: f64, cx: &mut Context<Self>) {
