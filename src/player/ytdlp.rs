@@ -18,7 +18,7 @@ use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, ExitStatus, Stdio},
     sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime},
@@ -48,6 +48,20 @@ pub(super) fn account_playback_supported(ytdlp: &Path) -> bool {
     account_version(ytdlp).is_ok_and(|version| version.trim() == REVIEWED_YTDLP)
 }
 
+fn wait_for_exit(
+    child: &mut Group,
+    exited: &ExitNotice,
+    deadline: Instant,
+) -> io::Result<Option<ExitStatus>> {
+    let [ready] = wait_readable([Some(exited.as_waitable())], Some(deadline))?;
+    if !ready {
+        return Ok(None);
+    }
+    // macOS can signal NOTE_EXIT just before the parent can collect the status.
+    // The child has already exited, but try_wait can still return None here.
+    child.wait().map(Some)
+}
+
 fn account_version(ytdlp: &Path) -> Result<String> {
     // Waiting for a pipe to close could hang again if a descendant inherited it.
     let mut output = private_file()?;
@@ -60,14 +74,8 @@ fn account_version(ytdlp: &Path) -> Result<String> {
     let mut child = Group::spawn(&mut command)?;
     let status = (|| {
         let exited = exit_notice(&child)?;
-        let [finished] = wait_readable(
-            [Some(exited.as_waitable())],
-            Some(Instant::now() + VERSION_PROBE_TIMEOUT),
-        )?;
-        if finished && let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        bail!("yt-dlp version check timed out");
+        wait_for_exit(&mut child, &exited, Instant::now() + VERSION_PROBE_TIMEOUT)?
+            .context("yt-dlp version check timed out")
     })();
     if status.is_err() {
         child.kill();
@@ -476,7 +484,7 @@ impl StreamPreparation {
     }
 
     pub(super) fn finish(&mut self) -> Result<Option<ResolvedStream>> {
-        let Some(status) = self.child.try_wait()? else {
+        let Some(status) = wait_for_exit(&mut self.child, &self.exited, Instant::now())? else {
             return Ok(None);
         };
         ensure!(status.success(), "Could not prepare the next stream");
@@ -1000,8 +1008,9 @@ pub(super) mod tests {
         write_executable(&extractor, "#!/bin/sh\nexec sleep 30\n");
         let credentials = signed_in(synthetic_credentials("INVENTED"), directory.path());
         let target = resolver_target("abcdefghijk", 1);
-        let job = StreamPreparation::start(target, &extractor, Some(&credentials)).unwrap();
+        let mut job = StreamPreparation::start(target, &extractor, Some(&credentials)).unwrap();
         let pid = job.child.id();
+        assert!(job.finish().unwrap().is_none());
         drop(job);
         assert!(!alive(pid));
     }
