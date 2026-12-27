@@ -140,8 +140,8 @@ fn toggle_switch(id: &'static str, checked: bool, theme: Theme) -> Stateful<Div>
 }
 
 impl Music {
-    fn setting_choices(&self, menu: SettingMenu) -> Vec<SettingChoice> {
-        match menu {
+    fn setting_choices(&self, menu: SettingMenu) -> (Vec<SettingChoice>, Option<usize>) {
+        let choices = match menu {
             SettingMenu::Location => std::iter::once(None)
                 .chain(LOCATIONS.map(Some))
                 .map(SettingChoice::Location)
@@ -168,7 +168,11 @@ impl Music {
                 VideoQuality::ALL.map(SettingChoice::VideoQuality).to_vec()
             }
             SettingMenu::SleepTimer => SleepChoice::ALL.map(SettingChoice::SleepTimer).to_vec(),
-        }
+        };
+        // A speed set over MPRIS may not be on the list.
+        let current = self.current_setting(menu);
+        let selected = choices.iter().position(|choice| *choice == current);
+        (choices, selected)
     }
 
     fn current_setting(&self, menu: SettingMenu) -> SettingChoice {
@@ -221,14 +225,6 @@ impl Music {
             SettingChoice::VideoQuality(quality) => self.set_video_quality(quality, cx),
             SettingChoice::SleepTimer(choice) => self.set_sleep_timer(choice, cx),
         }
-    }
-
-    /// Where the current choice sits in its menu. A speed set over MPRIS may not be listed.
-    fn setting_index(&self, menu: SettingMenu) -> Option<usize> {
-        let current = self.current_setting(menu);
-        self.setting_choices(menu)
-            .iter()
-            .position(|choice| *choice == current)
     }
 
     pub(in crate::app) fn schedule_update_check(
@@ -592,7 +588,7 @@ impl Music {
         };
         let open_choices = Rc::new(
             move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                let selected = view.setting_index(kind);
+                let (_, selected) = view.setting_choices(kind);
                 if let Some(overlay) = &mut view.overlay {
                     overlay.focused_scroll_item = selected;
                     overlay.kind =
@@ -608,8 +604,6 @@ impl Music {
                         let top = CHOICE_HEIGHT * index as f32;
                         view.menu_scroll
                             .set_offset(point(px(0.), (above - top).min(px(0.))));
-                    } else {
-                        view.menu_scroll.scroll_to_item(index);
                     }
                     window.focus(&view.settings_selection_focus, cx);
                 } else {
@@ -1198,15 +1192,36 @@ impl Music {
         if let Some(Overlay::SettingChoices(kind, _, field)) = self.overlay_kind() {
             let kind = *kind;
             let field = field.get();
-            let selected = self.setting_index(kind);
-            let choices = self.setting_choices(kind);
+            let (choices, selected) = self.setting_choices(kind);
             let margin = px(24.);
             let available = window.viewport_size().height - margin * 2.;
             let height = match kind {
                 SettingMenu::Location => LOCATIONS_HEIGHT.min(available),
                 _ => available,
             };
+            let reveal = selected.filter(|&index| {
+                index > 0
+                    && kind != SettingMenu::Location
+                    && self.menu_scroll.bounds_for_item(index).is_none()
+                    && self.menu_scroll.max_offset().y == px(0.)
+            });
             let menu = div()
+                .when_some(reveal, |menu, index| {
+                    if index + 1 == choices.len() {
+                        self.menu_scroll.scroll_to_bottom();
+                        return menu;
+                    }
+                    // GPUI needs a measured viewport to reveal a row. Output names can wrap.
+                    let scroll = self.menu_scroll.clone();
+                    menu.on_children_prepainted(move |_, window, _| {
+                        if let Some(row) = scroll.bounds_for_item(index)
+                            && row.bottom() > scroll.bounds().bottom()
+                        {
+                            scroll.scroll_to_item(index);
+                            window.request_animation_frame();
+                        }
+                    })
+                })
                 .id("settings-options")
                 .role(Role::ListBox)
                 .track_focus(&self.settings_focus)

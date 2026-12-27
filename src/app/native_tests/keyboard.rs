@@ -426,6 +426,46 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn opening_audio_outputs_reveals_the_saved_device() -> anyhow::Result<()> {
+    use crate::app::SettingsSection;
+    use crate::player::AudioDevice;
+
+    check_cache_window(async |mut ui| {
+        let monitor = |i| AudioDevice {
+            name: format!("pipewire/monitor-{i}"),
+            description: format!("Monitor {i} · Digital Stereo (HDMI)"),
+        };
+        let headphones = AudioDevice {
+            name: "pipewire/headphones".into(),
+            description: "Studio headphones".into(),
+        };
+        ui.update(|view, window, cx| {
+            view.audio_devices = (1..=20).map(monitor).collect();
+            view.open_overlay(Overlay::Settings, window, cx);
+            view.settings_section = SettingsSection::Playback;
+        });
+        ui.frame().await;
+        for _ in 0..3 {
+            ui.key("tab").await;
+        }
+        for (saved, row) in [(headphones, 21), (monitor(16), 16)] {
+            ui.update(|view, _, _| view.library.audio_device = Some(saved));
+            ui.key("enter").await;
+            ui.frame().await;
+            ui.update(|view, window, _| {
+                assert!(view.settings_selection_focus.is_focused(window));
+                let scroll = &view.menu_scroll;
+                let chosen = scroll.bounds_for_item(row).unwrap() + scroll.offset();
+                assert!(window.pixel_snap(chosen.top()) >= scroll.bounds().top());
+                assert!(window.pixel_snap(chosen.bottom()) <= scroll.bounds().bottom());
+            });
+            ui.key("escape").await;
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
     use crate::app::SettingsSection;
     use gpui::{px, size};
