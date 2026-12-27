@@ -735,9 +735,13 @@ impl Player {
         }
     }
 
+    /// Stops the player without waiting for it. Dropping it still does.
+    pub fn quit(&self) {
+        let _ = self.commands.send(PlayerCommand::Quit);
+    }
     pub fn shutdown(&mut self) -> Result<()> {
         if let Some(worker) = self.worker.take() {
-            let _ = self.commands.send(PlayerCommand::Quit);
+            self.quit();
             worker
                 .join()
                 .map_err(|_| anyhow::anyhow!("The player worker panicked during shutdown"))?;
