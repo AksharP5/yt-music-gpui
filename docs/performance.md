@@ -1,0 +1,138 @@
+# Performance
+
+The [v0.2.94 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.94) is **26.0 MB**. The timings below identify the build tested in each run.
+
+[Startup and playback](#startup-and-playback) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
+
+## Startup and playback
+
+| Linux guest mode | Median |
+| --- | ---: |
+| First frame | **243 ms** |
+| Cached Home | **243 ms** |
+| Live Home (fresh profile) | **500 ms** |
+| Resume saved queue | **138 ms** |
+| Next song | **14 ms** |
+
+These timings come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and both Home timings measure elapsed time from launch over eight runs each. Home can appear before artwork finishes loading.
+
+The resume and Next tests each ran seven times via MPRIS with muted output. The resume test sent Play about five seconds after Home appeared and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
+
+## Liked Music
+
+We ran the published Linux builds offline in guest mode with 10,000 synthetic songs in Liked Music and a 1200 × 750 Sway window. We timed startup from launch to the first frame sent to Wayland. The click test measured time from mouse release to the next frame, excluding audio startup and network requests.
+
+| Median over 8 runs per build | v0.2.85 | v0.2.86 |
+| --- | ---: | ---: |
+| Launch to first frame | 251 ms | **254 ms** |
+| [Click the last song](https://github.com/AksharP5/yt-music-gpui/pull/1238) | 16.05&nbsp;ms | **12.65&nbsp;ms** |
+| Extra memory after selection | 8.6&nbsp;MiB | **0.9&nbsp;MiB** |
+
+We alternated which build ran first. Selecting the last song queued all 10,000 in order. Extra memory is the change in proportional set size (PSS) for the app process from just before the click to about a second later.
+
+From the [Liked Music menu in Library](https://github.com/AksharP5/yt-music-gpui/pull/1241), we added the same 10,000 songs to a two-song queue. We ran each command eight times per build and checked the order of all 10,002 songs after every click.
+
+| Click to frame (median) | v0.2.86 | v0.2.87 |
+| --- | ---: | ---: |
+| Play next | 16.87&nbsp;ms | **11.04&nbsp;ms** |
+| Add to queue | 20.83&nbsp;ms | **12.00&nbsp;ms** |
+
+Across both commands, median extra memory fell from 6.57&nbsp;MiB to 0.15&nbsp;MiB.
+
+For each run, we launched the app in guest mode with 10,000 liked songs without artwork and two songs in the queue. We timed the first frame sent to Wayland after opening [Liked Music](https://github.com/AksharP5/yt-music-gpui/pull/1244) from the sidebar. Extra memory is the change in app PSS from just before the click to about 0.6 seconds later.
+
+| Median over 8 launches per build | v0.2.87 | v0.2.88 |
+| --- | ---: | ---: |
+| Click to frame | 17.46&nbsp;ms | **13.69&nbsp;ms** |
+| Extra memory | 10.62&nbsp;MiB | **3.31&nbsp;MiB** |
+
+We pressed the Like shortcut 40 times per build at the bottom of the list, alternating between adding and removing the same song. We timed each edit from keypress to the next frame sent to Wayland.
+
+| Like to frame (median) | Before | After |
+| --- | ---: | ---: |
+| [10,000 likes](https://github.com/AksharP5/yt-music-gpui/pull/1235) | v0.2.84 · 14.77&nbsp;ms | v0.2.85 · **10.60&nbsp;ms** |
+| [10,000 likes and 5,000 saved albums](https://github.com/AksharP5/yt-music-gpui/pull/1237) | v0.2.85 · 11.32&nbsp;ms | v0.2.86 · **10.87&nbsp;ms** |
+
+Without the extra albums, the 95th percentile fell from 17.11 ms to 15.01 ms. An earlier run measured medians of 29.05 ms in v0.2.83 and 15.59 ms in v0.2.84. Compare builds within the same run because desktop load affects timing.
+
+## Saved albums
+
+We opened [Library](https://github.com/AksharP5/yt-music-gpui/pull/1247) offline in guest mode with 5,000 synthetic albums and two queued songs. The albums had no artwork. We alternated the published Linux builds in a 1200 × 750 Sway window.
+
+| Median over 8 launches per build | v0.2.88 | v0.2.89 |
+| --- | ---: | ---: |
+| Click to frame | 15.29&nbsp;ms | **13.00&nbsp;ms** |
+| Extra memory | 7.54&nbsp;MiB | **1.59&nbsp;MiB** |
+
+We measured from mouse release to the next frame sent to Wayland. Extra memory is the change in the app’s proportional set size (PSS) from just before the click to about 0.6 seconds later.
+
+## Saving a queue
+
+| Save 5,000 songs on Linux | Before | In v0.2.90 |
+| --- | ---: | ---: |
+| UI time to open the picker and confirm | 3.83&nbsp;ms | **0.011&nbsp;ms** |
+| Match the reply to the queue | 33.56&nbsp;ms | **3.32&nbsp;ms** |
+
+The [playlist picker](https://github.com/AksharP5/yt-music-gpui/pull/1253) keeps the queue as it was when you clicked Save. In a GPUI window on Wayland with a test account, we timed the UI work to open the picker and confirm the selection.
+
+The [reply test](https://github.com/AksharP5/yt-music-gpui/pull/1251) starts with a parsed response and ends when the background worker has matched each song to its playlist entry. The table uses a reply in queue order. When we sorted the reply by video ID in descending order, the median fell from 33.12&nbsp;ms to **4.02&nbsp;ms**. We checked every title, video ID and playlist entry ID.
+
+Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 timed iterations after warm-up on Linux. We used Cargo's test profile and passed `-Copt-level=2` only to the app crate. Dependencies kept their test settings. The timings exclude drawing, time spent choosing a playlist and network requests.
+
+## Volume and seeking
+
+When you adjust the volume or seek before pressing Play, the player responds immediately. It [saves the final value](https://github.com/AksharP5/yt-music-gpui/pull/1270) after 200 ms without another adjustment. If you quit mid-drag, the app saves your last volume setting before it closes.
+
+| Rewrites of `library.json` | v0.2.91 | v0.2.92 |
+| --- | ---: | ---: |
+| Raise the app’s volume from 10% to 90% in 40 steps | 40 | **1** |
+| Press `=` eight times to raise the volume | 8 | **1** |
+| Press Right eight times before playback | 8 | **1** |
+| Press Left eight times at 0:00 | 8 | **0** |
+
+We alternated the published Linux builds offline in guest mode, running each test five times with 100 and 10,000 synthetic songs. We sent volume updates through MPRIS every 25 ms and spaced key presses 70 ms apart. We counted file replacements on a memory-backed filesystem and checked the saved values and song order after quitting.
+
+With 10,000 likes, the 40 volume changes wrote **1.90 MB** of library data, down from 75.86 MB. Median CPU time on the library writer thread fell from 112.5 ms to **2.9 ms**. The app responded to all 40 updates in both versions.
+
+## Playback speed and repeat
+
+Speed and repeat changes take effect immediately. Like volume, they save after 200 ms without another adjustment. Quitting sooner saves the last choice before the app closes. [Desktop controls keep the current playback position](https://github.com/AksharP5/yt-music-gpui/pull/1281) when the speed changes.
+
+| Changing speed from 1× to 2× in 40 steps on Liked Music | v0.2.93 | v0.2.94 |
+| --- | ---: | ---: |
+| Library saves | 40 | **1** |
+| Data written by the app | 334.6&nbsp;MB | **8.4&nbsp;MB** |
+| Library writer CPU time | 382.78&nbsp;ms | **9.54&nbsp;ms** |
+| Main thread CPU time | 84.95&nbsp;ms | **2.31&nbsp;ms** |
+| Frames sent to Wayland during the adjustment | 30 | **0** |
+
+Changing speed leaves the paused Liked Music page alone. The speed label in Playback settings still updates. On Home, sending the same repeat request 12 times saved the library **once**, down from 12 times.
+
+We alternated the published Linux builds for five runs each, offline in guest mode with 10,000 synthetic songs liked and queued, playback paused and a 1200 × 750 Sway window. We sent speed updates over MPRIS every 25 ms and repeat requests every 80 ms. We read back each value, counted file replacements on a memory-backed filesystem and checked the saved settings, queue and position after quitting. The table shows medians.
+
+## Restoring a queue
+
+Since v0.2.93 the app [reads the saved library while the window opens](https://github.com/AksharP5/yt-music-gpui/pull/1273). In v0.2.94 a queued song can [share memory with a liked song after a shuffle](https://github.com/AksharP5/yt-music-gpui/pull/1277) when the ID and all song details match.
+
+| Saved queue | First frame | App memory |
+| --- | ---: | ---: |
+| 100 likes in order | 254&nbsp;ms → 255&nbsp;ms | 225.3&nbsp;MiB → 227.7&nbsp;MiB |
+| 10,000 likes in order | 275&nbsp;ms → 247&nbsp;ms | 261.4&nbsp;MiB → 247.0&nbsp;MiB |
+| 10,000 songs outside the 10,000 likes | 315&nbsp;ms → 283&nbsp;ms | 261.0&nbsp;MiB → 263.4&nbsp;MiB |
+
+Each row compares v0.2.92 with v0.2.93. We alternated the published Linux builds in a 1200 × 750 Sway window, offline in guest mode with synthetic songs. The medians cover ten launches per build for matching lists and six for different lists.
+
+We timed from launch to the first frame sent to Wayland and sampled the app’s proportional set size (PSS) about 350 ms later. Every launch restored the last song at 0:43 with volume at 31% and left the saved file unchanged.
+
+With **10,000 shuffled likes**, median memory fell from 256.4 MiB in v0.2.93 to **239.1 MiB** in v0.2.94. The first frame took 290 ms and 286 ms respectively. We alternated ten launches per build using the same shuffle and checked that the next save preserved the song order, playback position and a newer credit in the queue.
+
+## Local operations
+
+| Local work in v0.2.83 | Median |
+| --- | ---: |
+| [Build a 500-album shelf](https://github.com/AksharP5/yt-music-gpui/pull/1227) | **0.42&nbsp;ms** |
+| [Build a 10,000-song queue](https://github.com/AksharP5/yt-music-gpui/pull/1228) | **7.91&nbsp;ms** |
+| Update the current song's details in that queue | **0.095&nbsp;ms** |
+| Remove a song from the middle of that queue | **0.054&nbsp;ms** |
+
+Building the queue took 5.81 ms before the change that made edits faster. These local measurements exclude network requests, playback and drawing the rest of the window. See [Performance checks](../CONTRIBUTING.md#performance-checks) to measure startup, playback and memory use on your machine.
