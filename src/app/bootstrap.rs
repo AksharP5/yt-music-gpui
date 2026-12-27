@@ -886,6 +886,8 @@ impl Drop for Music {
         {
             operation.cancel();
         }
+        // The window is gone, so the music stops before anything waits on the network.
+        self.player = None;
         if let Some(worker) = self.account_worker.take()
             && let Err(error) = worker.finish()
         {
