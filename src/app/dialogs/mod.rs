@@ -2647,7 +2647,8 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
         MenuTarget::Pointer(p) => {
             // The web sees the pointer in whole pixels. Between pixels, float error and a
             // sub-pixel overflow would break the ties it breaks by order.
-            let p = point(p.x.round(), p.y.round());
+            // A resize can leave the original click outside the window.
+            let p = point(p.x.round(), p.y.round()).clamp(&window.origin, &window.bottom_right());
             vec![
                 same(point(p.x + gap, p.y)),
                 same(point(p.x - gap - w, p.y)),
@@ -3087,6 +3088,18 @@ mod tests {
         assert_eq!(place(900.01373, 770.0118), [900., 344., 418.]);
         // As much room above as below: below, cut to the window.
         assert_eq!(place(900.01373, 400.0024), [908., 400., 400.]);
+    }
+
+    #[test]
+    fn shrinking_the_window_keeps_a_right_click_menu_in_view() {
+        let window = Bounds::new(point(px(0.), px(0.)), size(px(850.), px(480.)));
+        let click = MenuTarget::Pointer(point(px(1398.), px(770.)));
+        for height in [322., 610.] {
+            let placed = menu_bounds(click, size(px(MENU_WIDTH), px(height)), window.size);
+            assert_eq!(placed.bottom(), window.bottom());
+            assert!(placed.right() <= window.right());
+            assert_eq!(placed.size.height, px(height).min(window.size.height));
+        }
     }
 
     /// Measured on music.youtube.com in a 360x480 window, too narrow for a 242 px menu
