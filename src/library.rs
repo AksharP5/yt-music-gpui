@@ -350,7 +350,10 @@ pub(crate) enum RadioShuffle {
 
 impl Queue {
     pub fn current(&self) -> Option<&Track> {
-        self.track(self.index?)
+        self.current_shared().map(Arc::as_ref)
+    }
+    pub(crate) fn current_shared(&self) -> Option<&Arc<Track>> {
+        self.tracks.get(self.index?)
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Track> {
         self.tracks.iter().map(Arc::as_ref)
