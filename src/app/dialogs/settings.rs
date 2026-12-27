@@ -582,7 +582,9 @@ impl Music {
         };
         let open_choices = Rc::new(
             move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let selected = view.setting_index(kind);
                 if let Some(overlay) = &mut view.overlay {
+                    overlay.focused_menu_row = selected;
                     overlay.kind =
                         Overlay::SettingChoices(kind, window.focused(cx), field_bounds.clone());
                 }
@@ -590,7 +592,7 @@ impl Music {
                 if kind == SettingMenu::AudioDevice {
                     view.player_command(Player::watch_audio_devices);
                 }
-                if let Some(index) = view.setting_index(kind) {
+                if let Some(index) = selected {
                     if kind == SettingMenu::Location {
                         let above = (LOCATIONS_HEIGHT - CHOICE_HEIGHT) / 2.;
                         let top = CHOICE_HEIGHT * index as f32;
@@ -1190,6 +1192,10 @@ impl Music {
             let choices = self.setting_choices(kind);
             let margin = px(24.);
             let available = window.viewport_size().height - margin * 2.;
+            let height = match kind {
+                SettingMenu::Location => LOCATIONS_HEIGHT.min(available),
+                _ => available,
+            };
             let menu = div()
                 .id("settings-options")
                 .role(Role::ListBox)
@@ -1197,13 +1203,9 @@ impl Music {
                 .tab_group()
                 .tab_stop(false)
                 .w(field.size.width)
-                // Every choice shows when the window has room; a short window scrolls them.
-                .max_h(match kind {
-                    SettingMenu::Location => LOCATIONS_HEIGHT.min(available),
-                    _ => available,
-                })
+                .max_h(height)
                 .overflow_y_scroll()
-                .track_scroll(&self.menu_scroll)
+                .track_scroll(self.menu_scroll_handle(height))
                 .bg(rgb(0x4e4e4e))
                 // The web's CSS blurs, halved to GPUI's Gaussian sigma.
                 .shadow(vec![

@@ -1,5 +1,5 @@
 use crate::{
-    app::KeyboardControl,
+    app::{KeyboardControl, keep_menu_focus},
     catalog::{BrowseChoice, BrowseLink},
     theme::Theme,
 };
@@ -26,6 +26,7 @@ pub struct CountryPicker {
 }
 
 pub const PICKER_WIDTH: f32 = 307.;
+const HEADING: f32 = 64.;
 const ROW: f32 = 48.;
 /// The web's list, padding included, before it scrolls.
 const LIST_HEIGHT: f32 = 438.;
@@ -33,6 +34,8 @@ const LIST_HEIGHT: f32 = 438.;
 impl EventEmitter<CountryPickerEvent> for CountryPicker {}
 
 impl CountryPicker {
+    pub const MARGIN: f32 = 8.;
+
     pub fn new(
         choices: Vec<BrowseChoice>,
         divider: Option<usize>,
@@ -91,7 +94,13 @@ impl Focusable for CountryPicker {
 }
 
 impl Render for CountryPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Leave room for the heading and the two one-pixel borders.
+        let available = window.viewport_size().height - px(2. * Self::MARGIN + HEADING + 2.);
+        let height = available.clamp(px(0.), px(LIST_HEIGHT));
+        keep_menu_focus(&self.scroll, height, || {
+            self.rows.iter().position(|row| row.is_focused(window))
+        });
         let theme = self.theme;
         let line = gpui::white().opacity(0.1);
         let menu: Hsla = rgb(0x212121).into();
@@ -154,7 +163,7 @@ impl Render for CountryPicker {
             .shadow_lg()
             .child(
                 div()
-                    .h(px(64.))
+                    .h(px(HEADING))
                     .pl(px(28.))
                     .flex()
                     .items_center()
@@ -167,7 +176,7 @@ impl Render for CountryPicker {
                     .id("country-choices")
                     .role(Role::ListBox)
                     .aria_label("Select a country")
-                    .max_h(px(LIST_HEIGHT))
+                    .max_h(height)
                     .py(px(8.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)

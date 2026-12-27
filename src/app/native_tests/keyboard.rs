@@ -2437,6 +2437,8 @@ fn country_arrows_choose_the_highlighted_country_after_tabbing_into_rows() -> an
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn shift_tab_reveals_the_last_country_before_enter_selects_it() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
     check_cache_window(async |mut ui| {
         ui.update(|view, window, cx| {
             view.account = None;
@@ -2451,6 +2453,14 @@ fn shift_tab_reveals_the_last_country_before_enter_selects_it() -> anyhow::Resul
         });
         ui.frame().await;
         ui.key("shift-tab").await;
+        ui.update(|_, window, _| window.resize(size(px(360.), px(480.))));
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            let scroll = &view.menu_scroll;
+            let last = scroll.bounds_for_item(11).unwrap();
+            assert!(scroll.bounds().bottom() <= window.viewport_size().height);
+            assert!(last.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+        });
         let focused = super::render::capture_frame(ui.window, ui.cx, "country-shift-tab");
         assert!(
             focused
@@ -2530,6 +2540,9 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
                 );
             });
         }
+        ui.update(|_, window, _| window.resize(size(px(850.), px(480.))));
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(visible(view, last), "Resize hid the focused action"));
         ui.key("escape").await;
         ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
         ui.frame().await;
