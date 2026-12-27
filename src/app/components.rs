@@ -798,11 +798,11 @@ pub(crate) fn picture(name: &'static str, width: f32, height: f32) -> Img {
 /// The window bounds of the control a tooltip describes, measured as it paints.
 pub(crate) type HintAnchor = Rc<Cell<Bounds<Pixels>>>;
 
-/// A tooltip's text, kept in its control's element state and rewritten every frame. GPUI
-/// shows a tooltip with the builder from the frame the pointer arrived in and keeps the view
-/// it built, so text captured then would still read "Pause" after a click paused the song.
+/// GPUI saves the tooltip builder when the pointer arrives. While the delay runs,
+/// a resize can move the button and a click can change its label.
 #[derive(Default)]
-struct HintLabel {
+struct HintState {
+    anchor: HintAnchor,
     text: RefCell<SharedString>,
     /// When the control was last pressed, and its text then.
     pressed: RefCell<Option<(Instant, SharedString)>>,
@@ -823,59 +823,55 @@ pub(crate) trait Hinted: Sized {
 
 impl Hinted for Stateful<Div> {
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self {
-        measured_tooltip(self, None, move |anchor, _| build(anchor))
+        measured_tooltip(self, None, move |state| build(state.anchor.clone()))
     }
 
     fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self {
         let text = text.into();
-        measured_tooltip(
-            self.aria_label(text.clone()),
-            Some(text),
-            move |anchor, label| Hint {
-                // GPUI still shows the tooltip a press came before, over whatever the press
-                // opened. Like Chrome, show it only once its text differs.
-                dismissed: label.get().and_then(|label| {
-                    let (at, text) = label.pressed.borrow().clone()?;
-                    (at.elapsed() < PRESS_HIDES_HINT).then_some(text)
-                }),
-                label,
+        measured_tooltip(self.aria_label(text.clone()), Some(text), move |state| {
+            let dismissed = state
+                .pressed
+                .borrow()
+                .clone()
+                .and_then(|(at, text)| (at.elapsed() < PRESS_HIDES_HINT).then_some(text));
+            Hint {
+                state,
+                dismissed,
                 theme,
-                anchor,
-            },
-        )
+            }
+        })
     }
 }
 
 fn measured_tooltip<V: Render>(
     control: Stateful<Div>,
     text: Option<SharedString>,
-    build: impl Fn(HintAnchor, Rc<OnceCell<Rc<HintLabel>>>) -> V + 'static,
+    build: impl Fn(Rc<HintState>) -> V + 'static,
 ) -> Stateful<Div> {
-    let anchor = HintAnchor::default();
-    let measured = anchor.clone();
-    let label = Rc::new(OnceCell::new());
-    let stored = label.clone();
-    let pressed: Rc<OnceCell<Rc<HintLabel>>> = label.clone();
+    let state = Rc::<OnceCell<Rc<HintState>>>::default();
+    let stored = state.clone();
+    let pressed = state.clone();
     control
         .capture_any_mouse_down(move |_, _, _| {
-            if let Some(label) = pressed.get() {
-                let text = label.text.borrow().clone();
-                label.pressed.replace(Some((Instant::now(), text)));
+            if let Some(state) = pressed.get() {
+                let text = state.text.borrow().clone();
+                state.pressed.replace(Some((Instant::now(), text)));
             }
         })
         .child(
             canvas(
                 move |bounds, window, _| {
-                    measured.set(bounds);
-                    let Some(text) = text else { return };
-                    let lasting = window.with_global_id("hint".into(), |id, window| {
-                        window.with_element_state(id, |label: Option<Rc<HintLabel>>, _| {
-                            let label = label.unwrap_or_default();
-                            label.text.replace(text);
-                            (label.clone(), label)
+                    let current = window.with_global_id("hint".into(), |id, window| {
+                        window.with_element_state(id, |state: Option<Rc<HintState>>, _| {
+                            let state = state.unwrap_or_default();
+                            state.anchor.set(bounds);
+                            if let Some(text) = text {
+                                state.text.replace(text);
+                            }
+                            (state.clone(), state)
                         })
                     });
-                    stored.set(lasting).ok();
+                    stored.set(current).ok();
                 },
                 |_, _, _, _| {},
             )
@@ -883,33 +879,27 @@ fn measured_tooltip<V: Render>(
             .inset_0(),
         )
         .tooltip(move |_, cx| {
-            let (anchor, label) = (anchor.clone(), label.clone());
-            cx.new(|_| build(anchor, label)).into()
+            let state = state.get().cloned().unwrap_or_default();
+            cx.new(|_| build(state)).into()
         })
 }
 
 struct Hint {
-    /// Filled while the control paints, before any tooltip can show.
-    label: Rc<OnceCell<Rc<HintLabel>>>,
+    state: Rc<HintState>,
     /// The text that stays hidden because the control was pressed first.
     dismissed: Option<SharedString>,
     theme: Theme,
-    anchor: HintAnchor,
 }
 impl Render for Hint {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let text = self
-            .label
-            .get()
-            .map(|label| label.text.borrow().clone())
-            .unwrap_or_default();
+        let text = self.state.text.borrow().clone();
         if self.dismissed.as_ref() == Some(&text) {
             return Empty.into_any_element();
         }
         #[cfg(all(test, unix))]
         crate::app::native_tests::layout::observe_hint(&text, _cx);
         HintPlacement::new(
-            &self.anchor,
+            &self.state.anchor,
             window,
             div()
                 .px(px(10.))
@@ -1057,17 +1047,16 @@ pub(in crate::app) fn ltr_mark(text: &str) -> &'static str {
 
 /// Like the web's title attribute: hovering a line that may be cut short shows all of it.
 /// Chrome lays that tooltip out in its line's direction, so it reads left to right too.
-/// Lines with the same text share an ID, which only shares the same tooltip.
+/// Each line needs its own ID, even when the title and the artist are identical.
 pub(in crate::app) fn full_text(
-    line: Div,
+    line: Stateful<Div>,
     text: impl Into<SharedString>,
     theme: Theme,
 ) -> Stateful<Div> {
     let text = text.into();
-    line.id(ElementId::Name(text.clone()))
-        .when(!text.trim().is_empty(), |line| {
-            line.hint(left_to_right(text), theme)
-        })
+    line.when(!text.trim().is_empty(), |line| {
+        line.hint(left_to_right(text), theme)
+    })
 }
 /// A round icon button. Its tooltip names what it does, which the icon alone can't:
 /// one icon serves several controls, and one control swaps icons with its state.

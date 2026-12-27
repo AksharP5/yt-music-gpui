@@ -371,6 +371,7 @@ impl Music {
                 div().flex().child(
                     open(full_text(
                         div()
+                            .id("title")
                             .min_w_0()
                             // The web steps the title down to 20px below 1150px, where the card stacks.
                             .text_size(px(if stacked { 20. } else { 24. }))

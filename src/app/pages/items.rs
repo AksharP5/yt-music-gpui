@@ -419,7 +419,7 @@ fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Th
         .flex()
         .flex_col()
         .gap(px(gap))
-        .child(full_text(line, text.to_owned(), theme))
+        .child(full_text(line.id("title"), text.to_owned(), theme))
 }
 
 /// A card's title, wrapped onto at most two lines.
@@ -687,7 +687,7 @@ impl Music {
         } else {
             line.truncate().child(text)
         };
-        full_text(line, full, self.theme)
+        full_text(line.id("byline"), full, self.theme)
     }
 
     fn playlist_credits(
@@ -729,7 +729,7 @@ impl Music {
                     .child(explicit_mark())
             })
             .child(credits);
-        full_text(line, full, self.theme)
+        full_text(line.id("byline"), full, self.theme)
     }
 
     pub(super) fn collection_subtitle_runs(&self, item: &Item) -> Vec<CreditRun> {
@@ -1281,7 +1281,7 @@ impl Music {
                     ),
             );
         }
-        full_text(line, full, self.theme)
+        full_text(line.id("byline"), full, self.theme)
     }
 
     /// A song's Like and Dislike buttons, as every song row shows them.
@@ -2205,7 +2205,7 @@ impl Music {
             // Show all leaves room for a duration and a checkbox after the row actions.
             let trailing = if song_table { 220.5 } else { 150.5 };
             let columns = (page.column - 64. - trailing).max(0.);
-            let column = |runs: Vec<CreditRun>| {
+            let column = |id: &'static str, runs: Vec<CreditRun>| {
                 let full: String = runs.iter().map(CreditRun::label).collect();
                 let line = div()
                     .w(px((columns / 5. - 16.).max(0.)))
@@ -2213,7 +2213,7 @@ impl Music {
                     .truncate()
                     .text_color(self.theme.muted)
                     .child(self.column_text(runs, cx));
-                full_text(line, full, self.theme)
+                full_text(line.id(id), full, self.theme)
             };
             let artist = track.map(Track::artist_runs).unwrap_or_default();
             let album = track
@@ -2232,6 +2232,7 @@ impl Music {
                     .line_height(relative(1.2))
                     .child(full_text(
                         div()
+                            .id("title")
                             .w(px(columns * 0.4))
                             .flex_shrink_0()
                             .flex()
@@ -2256,9 +2257,12 @@ impl Music {
                         title,
                         self.theme,
                     ))
-                    .child(column(artist))
-                    .child(column(plays.map(CreditRun::Plain).into_iter().collect()))
-                    .child(column(album)),
+                    .child(column("artist", artist))
+                    .child(column(
+                        "plays",
+                        plays.map(CreditRun::Plain).into_iter().collect(),
+                    ))
+                    .child(column("album", album)),
             )
         } else {
             let heading = if let Some(episode) =
