@@ -547,6 +547,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = f32::from(window.viewport_size().width);
+        self.volume_bounds.set(Bounds::default());
         if width < MOBILE_BELOW {
             self.player_page.seek_preview.take();
             return self.mobile_player_bar(false, cx);
