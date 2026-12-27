@@ -2772,6 +2772,9 @@ fn unsubscribing_in_the_library_removes_the_channel() -> Result<()> {
             };
             let collection = channel.clone();
             assert!(view.is_saved(&collection), "{section:?} offered Subscribe");
+            let mut found_in_search = collection.clone();
+            found_in_search.id = "UCother".into();
+            assert!(!view.is_saved(&found_in_search));
             confirm(
                 view,
                 window,
