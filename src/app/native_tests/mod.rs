@@ -76,6 +76,15 @@ fn report_restart_phase(phase: &str) -> Result<()> {
         .context("Could not flush restart phase completion")
 }
 
+// At fractional scale a requested logical size can fall between physical pixels.
+fn assert_viewport(window: &Window, requested: gpui::Size<Pixels>) {
+    let scale = window.scale_factor();
+    assert_eq!(
+        window.viewport_size().to_device_pixels(scale),
+        requested.to_device_pixels(scale)
+    );
+}
+
 /// Input dispatch must run outside an update of Music so its listeners can borrow the view.
 struct NativeWindow<'a> {
     window: WindowHandle<Music>,

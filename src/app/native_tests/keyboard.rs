@@ -2562,18 +2562,20 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
 
     check_cache_window(async |mut ui| {
         let window = ui.window;
-        let visible = |view: &Music, child| {
+        let visible = |view: &Music, window: &gpui::Window, child| {
             let scroll = &view.menu_scroll;
             let row = scroll.bounds_for_item(child).unwrap();
             let offset = scroll.offset().y;
-            row.top() + offset >= scroll.bounds().top()
-                && row.bottom() + offset <= scroll.bounds().bottom()
+            window.pixel_snap(row.top() + offset) >= window.pixel_snap(scroll.bounds().top())
+                && window.pixel_snap(row.bottom() + offset)
+                    <= window.pixel_snap(scroll.bounds().bottom())
         };
 
         // The hidden title row comes first.
         let (first, last) = (1, 12);
+        let requested = size(px(850.), px(560.));
         ui.update(|view, window, cx| {
-            window.resize(size(px(850.), px(560.)));
+            window.resize(requested);
             view.route = Route::Browse(BrowseLink::new("VLcompact", "Editable playlist"));
             view.page =
                 crate::app::sync::tests::response(&[("Songs", vec![0, 1, 2, 3])], None, true);
@@ -2603,29 +2605,31 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
         ui.frame().await;
 
         ui.update(|view, window, _| {
-            assert_eq!(window.viewport_size(), size(px(850.), px(560.)));
-            assert!(visible(view, first));
-            assert!(!visible(view, last));
+            super::assert_viewport(window, requested);
+            assert!(visible(view, window, first));
+            assert!(!visible(view, window, last));
             assert!(view.menu_scroll.bounds_for_item(last + 1).is_none());
         });
         for (press, expected) in [("end", last), ("home", first), ("up", last)] {
             ui.key(press).await;
-            ui.update(|view, _, _| {
+            ui.update(|view, window, _| {
                 assert!(
-                    visible(view, expected),
+                    visible(view, window, expected),
                     "{press} must reveal action {expected}"
                 );
             });
         }
         ui.update(|_, window, _| window.resize(size(px(850.), px(480.))));
         ui.frame().await;
-        ui.update(|view, _, _| assert!(visible(view, last), "Resize hid the focused action"));
+        ui.update(|view, window, _| {
+            assert!(visible(view, window, last), "Resize hid the focused action")
+        });
         ui.key("escape").await;
         ui.update(|view, window, cx| view.open_item_menu(1, window, cx));
         ui.frame().await;
-        ui.update(|view, _, _| {
+        ui.update(|view, window, _| {
             assert_eq!(view.menu_scroll.offset().y, px(0.));
-            assert!(visible(view, first));
+            assert!(visible(view, window, first));
         });
         if crate::app::scrolling::scrollbars_always_shown() {
             let menu = ui.update(|view, _, _| view.menu_scroll.bounds());
@@ -2636,10 +2640,10 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
             ui.drag_to(end).await;
             ui.release(end);
             ui.frame().await;
-            ui.update(|view, _, _| {
+            ui.update(|view, window, _| {
                 assert!(view.overlay.is_some());
                 assert!(
-                    visible(view, last),
+                    visible(view, window, last),
                     "Dragging the menu scrollbar must reveal the last action"
                 );
             });

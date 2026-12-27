@@ -3221,7 +3221,7 @@ fn short_player_window_keeps_video_and_queue_visible() -> Result<()> {
             });
             ui.frame().await;
             ui.update(|music, window, _| {
-                assert_eq!(window.viewport_size(), size(px(width), px(height)));
+                super::assert_viewport(window, size(px(width), px(height)));
                 let video = music.player_page.video_bounds.get().unwrap();
                 let queue = music.player_page.queue_bounds.get();
                 assert!(
@@ -4458,11 +4458,12 @@ fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> 
         ui.frame().await;
         ui.frame().await;
         for width in [990., 1240.] {
-            ui.update(|_, window, _| window.resize(size(px(width), px(700.))));
+            let requested = size(px(width), px(700.));
+            ui.update(|_, window, _| window.resize(requested));
             ui.frame().await;
             ui.frame().await;
             ui.update(|music, window, _| {
-                assert_eq!(window.viewport_size().width, px(width));
+                super::assert_viewport(window, requested);
                 let follow = &music.player_page.lyrics_follow;
                 assert_eq!(follow.line, Some(30));
                 let pane = follow.list.viewport_bounds();
