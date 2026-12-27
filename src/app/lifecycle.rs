@@ -326,13 +326,18 @@ pub(in crate::app) fn write_saved_window(
 }
 
 /// Where the window goes back to, given where it last went back to. Full screen goes back to
-/// what it covered, maximized or not. A maximized window keeps the content size it last had as
-/// an ordinary window: X11 reports the frame it fills.
+/// what it covered, maximized or not, and so does a window minimized on Windows, which no longer
+/// says it was maximized. A maximized window keeps the content size it last had as an ordinary
+/// window: X11 reports the frame it fills.
 pub(in crate::app) fn restorable_bounds(
     window: &Window,
     last: Option<WindowBounds>,
 ) -> WindowBounds {
-    if window.is_fullscreen()
+    #[cfg(windows)]
+    let minimized = crate::os::is_minimized(window);
+    #[cfg(not(windows))]
+    let minimized = false;
+    if (window.is_fullscreen() || minimized)
         && let Some(last) = last
     {
         return last;
@@ -648,5 +653,51 @@ impl Music {
         })
         .detach();
         true
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{restorable_bounds, window_options};
+    use gpui::{AppContext as _, Bounds, Empty, WindowBounds, point, px, size};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    #[test]
+    fn a_maximized_window_stays_one_while_minimized() {
+        let ordinary = Bounds::new(point(px(60.), px(60.)), size(px(700.), px(500.)));
+        let seen = Rc::new(Cell::new(None));
+        let found = seen.clone();
+        gpui_platform::application().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let executor = cx.background_executor().clone();
+                let settle = || executor.timer(Duration::from_millis(500));
+                let options = window_options(None, WindowBounds::Windowed(ordinary));
+                let window = cx.open_window(options, |_, cx| cx.new(|_| Empty)).unwrap();
+                settle().await;
+                window
+                    .update(cx, |_, window, _| window.zoom_window())
+                    .unwrap();
+                settle().await;
+                let maximized = window
+                    .update(cx, |_, window, _| {
+                        let last = Some(WindowBounds::Windowed(ordinary));
+                        let bounds = restorable_bounds(window, last);
+                        window.minimize_window();
+                        bounds
+                    })
+                    .unwrap();
+                settle().await;
+                let minimized = window
+                    .update(cx, |_, window, _| {
+                        restorable_bounds(window, Some(maximized))
+                    })
+                    .unwrap();
+                found.set(Some((maximized, minimized)));
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let expected = WindowBounds::Maximized(ordinary);
+        assert_eq!(seen.get(), Some((expected, expected)));
     }
 }

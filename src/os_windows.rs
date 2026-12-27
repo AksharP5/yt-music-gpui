@@ -594,6 +594,10 @@ pub fn set_content_size(
     Ok(())
 }
 
+pub fn is_minimized(window: &impl HasWindowHandle) -> bool {
+    hwnd(window).is_some_and(|window| unsafe { IsIconic(window) } != FALSE)
+}
+
 fn hwnd(window: &impl HasWindowHandle) -> Option<HWND> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
