@@ -6377,6 +6377,52 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
                 assert_eq!(after_toast.3, before_toast.3, "toast redrew sidebar");
                 assert_eq!(after_toast.4, before_toast.4, "toast redrew player bar");
 
+                // mpv can confirm the target already shown, or settle at a different time.
+                let (player, _requests) = crate::player::record_play_requests();
+                ui.update(|music, _, _| {
+                    music.player = Some(player);
+                    music.seekable = true;
+                });
+                for (target, actual, corrected) in [(30., 30., false), (25., 24., true)] {
+                    let before = ui.update(counts);
+                    let revision = ui.update(|music, _, cx| {
+                        music.desktop_event(
+                            crate::media_controls::Event::SetPosition { track_id: 7, seconds: target },
+                            cx,
+                        );
+                        assert_eq!(music.playback_position(), target);
+                        music.pending_seek.unwrap().revision
+                    });
+                    ui.frame().await;
+                    let pending = ui.update(counts);
+                    assert!(pending.4 > before.4, "seeking left the time stale");
+                    ui.update(|music, _, cx| {
+                        music.player_event(
+                            PlayerEvent::SeekFinished { track_id: 7, revision, result: Ok(actual) },
+                            cx,
+                        );
+                        assert_eq!(music.playback_position(), actual);
+                    });
+                    ui.frame().await;
+                    let after = ui.update(counts);
+                    assert_eq!(after.1, before.1, "desktop seek redrew Liked Music");
+                    assert_eq!(after.4 > pending.4, corrected, "seek correction at {actual}");
+                }
+
+                // Seeking before Play changes the restored position in the bar.
+                ui.update(|music, _, cx| {
+                    music.active_id = None;
+                    music.playback = Playback::Stopped;
+                    music.notify_playback(cx);
+                });
+                ui.frame().await;
+                let before_seek = ui.update(counts);
+                key(window, ui.cx, "right").await;
+                assert_eq!(ui.update(|music, _, _| music.playback_position()), 29.);
+                let after_seek = ui.update(counts);
+                assert!(after_seek.4 > before_seek.4, "seeking left the time stale");
+                assert_eq!(after_seek.1, before_seek.1, "seeking redrew Liked Music");
+
                 println!(
                     "TARGETED_REPAINTS_OK pos_transport={transport_during_ticks} vol_transport={vol_transport_calls} hover_bar_delta={} scroll_chrome_delta={} toast_body_delta={} toast_leaf_delta={}",
                     after_hover.4 - before_hover.4,
