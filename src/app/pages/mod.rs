@@ -1261,6 +1261,23 @@ impl Music {
         }
     }
 
+    fn visible_page_error(&self) -> Option<&str> {
+        let page = self.sync.page_error.as_deref();
+        let offline = self.sync.page_failed_offline();
+        if let Some(error) = self.error.as_deref()
+            && Some(error) != page
+            && !(offline && only_offline(error))
+        {
+            return Some(error);
+        }
+        // The network banner covers a failed refresh. Keep the error for
+        // automatic retry without pushing cached music down the page.
+        if offline && !self.rows.is_empty() && matches!(self.network, Network::Offline(_)) {
+            return None;
+        }
+        page
+    }
+
     pub(in crate::app) fn content(
         &mut self,
         width: f32,
@@ -1339,8 +1356,7 @@ impl Music {
         };
         let floating_back = stacked
             && self.library_error.is_none()
-            && self.error.is_none()
-            && self.sync.page_error.is_none()
+            && self.visible_page_error().is_none()
             && self.notice.is_none()
             && banner.is_none();
         // Library pages open on their chips, without a back button or heading.
@@ -1449,19 +1465,11 @@ impl Music {
                 .id("library-warning"),
             );
         }
-        // A failure to reach YouTube elsewhere is the page's own offline state.
-        let error_hidden =
-            self.error.as_deref().is_some_and(only_offline) && self.sync.page_failed_offline();
-        if !signing_in
-            && let Some(error) = self
-                .error
-                .as_ref()
-                .filter(|_| !error_hidden)
-                .or(self.sync.page_error.as_ref())
-        {
+        if !signing_in && let Some(error) = self.visible_page_error() {
             let theme = self.theme;
+            let page_error = self.sync.page_error.as_deref() == Some(error);
             // Retry reloads the page, so it only belongs under the page's own error.
-            if self.rows.is_empty() && !collection && self.sync.page_error.as_ref() == Some(error) {
+            if page_error && self.rows.is_empty() && !collection {
                 let offline = is_offline(error);
                 let message = if offline {
                     div()
@@ -1538,11 +1546,7 @@ impl Music {
                 error_message(error, theme),
                 button("dismiss-error", "close", "Close or remove", self.theme).on_click(
                     cx.listener(move |view, _, _, cx| {
-                        // Close the message shown, and the one it stood in for.
-                        if error_hidden
-                            || view.error.is_none()
-                            || view.error == view.sync.page_error
-                        {
+                        if page_error {
                             view.sync.page_error = None;
                         }
                         view.error = None;
