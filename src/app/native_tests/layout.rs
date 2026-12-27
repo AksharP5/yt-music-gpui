@@ -2274,6 +2274,19 @@ fn a_short_tile_keeps_the_video_beside_the_seek_bar() -> anyhow::Result<()> {
         ui.click(point(px(435.), px(168.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| assert_ne!(view.library.repeat, Repeat::Off));
+        // In portrait the video fits above a full-width timeline again.
+        ui.update(|_, win, _| win.resize(size(px(360.), px(452.))));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let video = view.player_page.video_bounds.get().unwrap();
+            let seek = view.seek_bounds.get();
+            assert!(
+                video.bottom() < seek.top()
+                    && seek.left() < video.left()
+                    && seek.right() > video.right(),
+                "{video:?} {seek:?}"
+            );
+        });
         ui.click(point(px(44.), px(32.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| assert!(!view.player_open));
