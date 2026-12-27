@@ -145,7 +145,7 @@ pub struct Library {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_position: Option<LastPosition>,
     pub liked: LikedSongs,
-    pub recent: Vec<Track>,
+    pub recent: SharedTracks,
     pub saved: Arc<Vec<Arc<Collection>>>,
     pub queue: Queue,
     pub repeat: Repeat,
@@ -197,7 +197,7 @@ impl Default for Library {
             positions: crate::listening::ResumePositions::default(),
             last_position: None,
             liked: LikedSongs::default(),
-            recent: Vec::new(),
+            recent: SharedTracks::default(),
             saved: Arc::default(),
             queue: Queue::default(),
             repeat: Repeat::default(),
@@ -278,9 +278,10 @@ impl Library {
     }
 
     pub fn record_play(&mut self, track: &Track) {
-        self.recent.retain(|t| t.id != track.id);
-        self.recent.insert(0, track.clone());
-        self.recent.truncate(100);
+        let recent = Arc::make_mut(&mut self.recent);
+        recent.retain(|t| t.id != track.id);
+        recent.insert(0, Arc::new(track.clone()));
+        recent.truncate(100);
     }
 }
 
@@ -668,7 +669,7 @@ impl Store {
         if library.queue.current().is_none() {
             library.queue.index = (!library.queue.tracks.is_empty()).then_some(0);
         }
-        library.recent.truncate(100);
+        Arc::make_mut(&mut library.recent).truncate(100);
         Ok((store, library))
     }
 
@@ -1584,6 +1585,7 @@ mod tests {
             details: Default::default(),
         };
         assert!(library.toggle_saved(album.clone()));
+        library.record_play(&track("first"));
         library.liked.toggle(&track("first"), |_| {});
         writer.save(&library);
         writing
@@ -1600,6 +1602,7 @@ mod tests {
             "a save copied the albums"
         );
         assert!(!library.toggle_saved(album));
+        library.record_play(&track("second"));
         library.liked.toggle(&track("second"), |_| {});
         release.send(()).unwrap();
         let read = || serde_json::from_slice::<Library>(&fs::read(&path).unwrap()).unwrap();
@@ -1610,12 +1613,14 @@ mod tests {
         let first = read();
         assert!(first.liked.iter().map(|t| &t.id).eq(["first"]));
         assert_eq!(first.saved[0].id, "MPREalbum");
+        assert!(first.recent.iter().map(|t| &t.id).eq(["first"]));
         release.send(()).unwrap();
         drop(writer);
         assert!(errors.is_empty());
         let last = read();
         assert!(last.liked.iter().map(|t| &t.id).eq(["second", "first"]));
         assert!(last.saved.is_empty());
+        assert!(last.recent.iter().map(|t| &t.id).eq(["second", "first"]));
     }
 
     #[test]

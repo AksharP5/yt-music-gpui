@@ -38,7 +38,12 @@ fn guest_history_follows_started_songs_without_reloading() -> Result<()> {
                     cx,
                 );
                 assert!(!view.guest_empty_prompt());
-                assert_eq!(view.page.tracks(), view.library.recent);
+                assert!(
+                    view.page
+                        .tracks()
+                        .iter()
+                        .eq(view.library.recent.iter().map(AsRef::as_ref))
+                );
             }
             assert_eq!(view.page.tracks(), [songs[1].clone(), songs[0].clone()]);
         });

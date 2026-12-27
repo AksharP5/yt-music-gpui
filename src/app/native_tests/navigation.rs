@@ -1160,7 +1160,7 @@ fn guest_history_keeps_scroll_positions_without_copying_local_lists() -> Result<
         assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 30);
         assert!(view.forward.last().unwrap().page.is_none());
 
-        view.library.recent.push(removed.clone());
+        view.library.record_play(&removed);
         view.navigate_history(gpui::NavigationDirection::Forward, cx);
         assert_eq!(view.row_at(0).id(), removed.id);
         assert!(!view.page_loading());

@@ -1792,8 +1792,7 @@ impl Music {
                 self.library
                     .recent
                     .iter()
-                    .cloned()
-                    .map(Item::Track)
+                    .map(|track| Item::Track(track.as_ref().clone()))
                     .collect(),
                 None,
             ),
