@@ -5342,6 +5342,8 @@ impl ScreenReaderBus {
         let bus = Self(
             std::process::Command::new(launcher)
                 .arg("--launch-immediately")
+                // The private session has no systemd user manager to start the AT-SPI registry.
+                .env("ATSPI_DBUS_IMPLEMENTATION", "dbus-daemon")
                 // The private session bus cannot start the dconf service.
                 .env("GSETTINGS_BACKEND", "memory")
                 .spawn()?,

@@ -108,7 +108,7 @@ Together these keep the tests away from your library, saved account, keyring and
 
 For the full suite on Linux, use a RAM-backed `/tmp` as CI does. The tests that exercise sign-in need it.
 
-The screen reader check starts its own AT-SPI bus inside that private session, so on Linux it needs `at-spi2-core` (for `at-spi-bus-launcher`) and `busctl`.
+On Linux the screen reader check needs `at-spi2-core`, `dbus-daemon` and `busctl`. It starts a private AT-SPI bus so it can activate the registry without the desktop’s systemd session.
 
 On Linux, `bin/test-native` loads the bundled Roboto before system fonts so a different installed version won't change the pixel checks. It sets `FONTCONFIG_FILE` only for the test run and keeps system fonts available for fallback.
 
