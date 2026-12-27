@@ -7,6 +7,8 @@ use crate::catalog::CreditRun;
 const ROW_HEIGHT: f32 = 57.;
 /// Below 616 px the web's rows are 64 px, with 48 px art and no divider.
 const PHONE_ROW_HEIGHT: f32 = 64.;
+const COMPACT_SOURCE: f32 = 40.;
+const COMPACT_FILTERS: f32 = 36.;
 /// The web's grey for Up next's artists, durations and Autoplay description.
 const SECONDARY: u32 = 0xaaaaaa;
 /// The width the web's scrollbar takes from the rows when it is always shown. Its
@@ -164,6 +166,14 @@ impl Music {
         self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
         // Playing from, Save and Autoplay scroll with the rows on the web, so the
         // list reserves their height, measured on the last frame, as top padding.
+        // The header hangs above row zero. If its padding fills the list, GPUI
+        // draws no rows at the top and the header itself becomes unreachable.
+        let compact = self.compact_player_sheet(window);
+        if compact {
+            self.player_page
+                .queue_header
+                .set(px(COMPACT_SOURCE + COMPACT_FILTERS));
+        }
         let header = self.player_page.queue_header.get();
         let theme = self.theme;
         let gutter = if scrolling::scrollbars_always_shown() {
@@ -226,7 +236,7 @@ impl Music {
                                                     .bottom_full()
                                                     .left_0()
                                                     .right_0()
-                                                    .child(view.up_next_header(cx)),
+                                                    .child(view.up_next_header(compact, cx)),
                                             )
                                             .child(element)
                                             .into_any_element()
@@ -321,7 +331,7 @@ impl Music {
         }
     }
 
-    fn up_next_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn up_next_header(&mut self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let save_bounds = HintAnchor::default();
         let measured = save_bounds.clone();
@@ -329,11 +339,13 @@ impl Music {
             .relative()
             .flex()
             .flex_col()
-            .child(measure_height(self.player_page.queue_header.clone()))
+            .when(!compact, |header| {
+                header.child(measure_height(self.player_page.queue_header.clone()))
+            })
             .child(
                 div()
-                    .pt(px(16.))
-                    .pb(px(16.))
+                    .when(compact, |source| source.h(px(COMPACT_SOURCE)))
+                    .when(!compact, |source| source.py(px(16.)))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -415,11 +427,15 @@ impl Music {
             // A mix plays on without autoplay, so the web shows its filters instead.
             .map(|header| {
                 if self.library.queue.chips.is_empty() {
-                    header.child(self.autoplay_switch(cx))
+                    header.child(self.autoplay_switch(compact, cx))
                 } else {
                     header.child(
                         div()
-                            .py(px(18.))
+                            .py(px(if compact {
+                                (COMPACT_FILTERS - 32.) / 2.
+                            } else {
+                                18.
+                            }))
                             .child(self.queue_chips(ChipSection::Queue, cx)),
                     )
                 }
@@ -446,7 +462,7 @@ impl Music {
         }))
     }
 
-    fn autoplay_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn autoplay_switch(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.library.autoplay;
         let blue = rgb(0x3ea6ff);
         div()
@@ -457,9 +473,9 @@ impl Music {
             .aria_toggled(on.into())
             .keyboard_control(self.theme)
             .border_0()
-            .min_h(px(50.))
+            .when(compact, |toggle| toggle.h(px(COMPACT_FILTERS)))
+            .when(!compact, |toggle| toggle.min_h(px(50.)).mb(px(12.)))
             .flex_shrink_0()
-            .mb(px(12.))
             .py(px(4.))
             .px(px(8.))
             .flex()
@@ -480,13 +496,15 @@ impl Music {
                             .font_weight(FontWeight::MEDIUM)
                             .child("Autoplay"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(rgb(SECONDARY))
-                            .child("Add similar content to the end of the queue"),
-                    ),
+                    .when(!compact, |label| {
+                        label.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(rgb(SECONDARY))
+                                .child("Add similar content to the end of the queue"),
+                        )
+                    }),
             )
             .child(
                 div()
