@@ -448,7 +448,8 @@ async fn compact_retry_position(
     width: f32,
     height: f32,
 ) -> Point<Pixels> {
-    ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+    let requested = size(px(width), px(height));
+    ui.update(|_, win, _| win.resize(requested));
     ui.frame().await;
     // Below 936 px the queue sits under the player, so scroll the page down to it.
     ui.update(|view, _, cx| {
@@ -458,7 +459,7 @@ async fn compact_retry_position(
     });
     ui.frame().await;
     ui.update(|view, win, cx| {
-        assert_eq!(win.viewport_size(), size(px(width), px(height)));
+        super::assert_viewport(win, requested);
         let QueueError { message, retry } = cx.remove_global::<QueueError>();
         assert_eq!(
             message.text(),
@@ -1103,8 +1104,9 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
             } else {
                 "MPREbmatrix"
             };
+            let requested = size(px(width), px(760.));
             ui.update(|view, win, cx| {
-                win.resize(size(px(width), px(760.)));
+                win.resize(requested);
                 view.sidebar_collapsed = true;
                 let mut collection = page(80, false);
                 collection.header = header.clone();
@@ -1122,7 +1124,7 @@ fn collection_columns_share_extra_width_and_scroll_from_either_side() -> anyhow:
             });
             ui.frame().await;
             let (header, list, row, back) = ui.update(|view, win, _| {
-                assert_eq!(win.viewport_size().width, px(width));
+                super::assert_viewport(win, requested);
                 assert_eq!(view.collection_header_scroll.max_offset().y, px(0.));
                 let list = view.detail_list.state.viewport_bounds();
                 let back = point(list.left() + px(view.page_layout(win).inset + 20.), px(76.));
