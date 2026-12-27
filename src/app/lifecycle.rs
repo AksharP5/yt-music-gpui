@@ -39,7 +39,7 @@ pub fn launch(startup: Startup, home: Option<HomePrefetch>, cx: &mut App) -> any
     open(cx, move |window, cx| {
         let data = bootstrap::StartupData {
             home,
-            library: futures_lite::future::block_on(library),
+            library: gpui::block_on(library),
         };
         Music::new(startup, Some(data), window, cx)
     })
