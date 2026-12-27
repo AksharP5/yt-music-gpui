@@ -186,20 +186,26 @@ pub(in crate::app) fn open(
         let Some(Running(music)) = cx.try_global::<Running>() else {
             return;
         };
-        music.clone().update(cx, |music, cx| {
-            if music
-                .window_handle
-                .is_some_and(|window| window.window_id() == id)
-            {
-                music.window_closed(cx);
-            } else if music
-                .mini_player
-                .as_ref()
-                .is_some_and(|mini_player| mini_player.window.window_id() == id)
-            {
-                music.mini_player_closed(cx);
+        let music = music.clone();
+        let view = music.read(cx);
+        if view
+            .window_handle
+            .is_some_and(|window| window.window_id() == id)
+        {
+            music.update(cx, Music::window_closed);
+        } else if let Some(mini) = &view.mini_player
+            && mini.window.window_id() == id
+        {
+            // The compositor closes a layer when its monitor disappears.
+            #[cfg(target_os = "linux")]
+            if mini.lost_output(cx) {
+                match mini_player::open(&music, cx) {
+                    Ok(()) => return,
+                    Err(error) => eprintln!("Could not move the mini player: {error:#}"),
+                }
             }
-        });
+            music.update(cx, Music::mini_player_closed);
+        }
     })
     .detach();
     cx.activate(true);
