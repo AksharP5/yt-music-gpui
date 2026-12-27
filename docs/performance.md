@@ -1,6 +1,6 @@
 # Performance
 
-The [v0.2.96 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.96) is **26.0 MB**. The timings below identify the build tested in each run.
+The [v0.2.97 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.97) is **26.0 MB**. The timings below identify the build tested in each run.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
@@ -95,6 +95,8 @@ Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 ti
 ## Volume and seeking
 
 When you adjust the volume or seek before pressing Play, the player responds immediately. It [saves the final value](https://github.com/AksharP5/yt-music-gpui/pull/1270) after 200 ms without another adjustment. If you quit mid-drag, the app saves your last volume setting before it closes.
+
+[Undoing a change within 200 ms](https://github.com/AksharP5/yt-music-gpui/pull/1339) now skips the save. With 10,000 songs liked and queued in Linux guest mode, five quick Right–Left pairs before playback rewrote `library.json` five times (41.8 MB) in v0.2.96 and **zero times** in v0.2.97. Both saved the final volume change on quit.
 
 | Rewrites of `library.json` | v0.2.91 | v0.2.92 |
 | --- | ---: | ---: |
