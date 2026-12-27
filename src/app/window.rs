@@ -1226,12 +1226,7 @@ impl Music {
             return;
         }
         self.reconnected(cx);
-        if self
-            .sync
-            .page_error
-            .as_deref()
-            .is_some_and(pages::is_offline)
-        {
+        if self.sync.page_failed_offline() {
             self.reload_current_page(cx);
         }
         cx.notify();

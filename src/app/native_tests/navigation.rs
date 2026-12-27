@@ -1438,21 +1438,27 @@ fn open_history_recovers_from_an_outdated_prefetch_and_a_failed_read() -> Result
         assert_eq!(view.page.title, "Fresh History");
 
         // A prefetch that lands after the page's own read failed clears that failure.
-        visit_explore(view, cx);
-        view.disk_page_cache
-            .invalidate(CacheKey::Library(Section::History));
-        let prefetch = start_prefetch(view);
-        view.navigate(Route::Recent, cx);
-        let foreground = take_page_request(view);
-        deliver_page(view, foreground, Err("Synthetic failure".into()), cx);
-        assert_eq!(view.error.as_deref(), Some("Synthetic failure"));
-        view.catalog_result(
-            CatalogResult::fixture(prefetch, Ok(page("Prefetched History", "history-4"))),
-            cx,
-        );
-        assert!(!view.rows.is_empty());
-        assert_eq!(view.error, None, "The loaded page must not show the error");
-        assert_eq!(view.sync.page_error, None);
+        for error in ["Synthetic failure", "Connection refused"] {
+            visit_explore(view, cx);
+            view.disk_page_cache
+                .invalidate(CacheKey::Library(Section::History));
+            let prefetch = start_prefetch(view);
+            view.navigate(Route::Recent, cx);
+            let foreground = take_page_request(view);
+            deliver_page(view, foreground, Err(error.into()), cx);
+            assert_eq!(view.error.as_deref(), Some(error));
+            view.catalog_result(
+                CatalogResult::fixture(prefetch, Ok(page("Prefetched History", "history-4"))),
+                cx,
+            );
+            assert!(!view.rows.is_empty());
+            assert_eq!(view.error, None, "The loaded page must not show the error");
+            assert_eq!(view.sync.page_error, None);
+            assert!(
+                view.catalog_requests.pending.is_empty(),
+                "already have History"
+            );
+        }
     })
 }
 
@@ -1928,6 +1934,30 @@ fn back_online_reloads_the_offline_page_without_retry() -> Result<()> {
         ));
         assert_eq!(view.page.title, "Explore recovered");
         assert!(view.sync.page_error.is_none());
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_sidebar_reply_after_an_outage_retries_only_the_failed_page() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.navigate(Route::Home, cx);
+        let home = take_page_request(view);
+        view.request(Query::SidebarPlaylists, cx);
+        let sidebar = view.catalog_requests.pending.try_recv().unwrap();
+        assert!(matches!(sidebar.query, Query::SidebarPlaylists));
+        deliver_page(view, home, Err("Connection refused".into()), cx);
+
+        // The guide comes back before the connection timer fires.
+        deliver_page(view, sidebar, Ok(page("Playlists", "guide-tail")), cx);
+        assert_eq!(view.catalog_requests.pending.len(), 1, "retry Home once");
+        assert!(matches!(
+            reply(view, page("Home recovered", "home-tail"), cx),
+            Query::Revalidate(query) if matches!(*query, Query::Home)
+        ));
+        assert_eq!(view.page.title, "Home recovered");
+        assert!(view.sync.page_error.is_none());
+        assert!(view.catalog_requests.pending.is_empty());
     })
 }
 
