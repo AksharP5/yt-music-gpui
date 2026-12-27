@@ -436,15 +436,19 @@ impl Music {
             self.listening
                 .seek_restored_to(track, seconds, self.measured_duration.as_ref());
         self.position = position;
-        self.library.last_position = synced;
-        self.library.positions.set(
+        let bookmark_changed = self.library.positions.set(
             &self.listening_scope(),
             track,
             position,
             transport::track_duration(track, self.measured_duration.as_ref()),
             false,
         );
-        self.save_positions();
+        if bookmark_changed || self.library.last_position != synced {
+            self.library.last_position = synced;
+            if let Some(store) = &self.store {
+                store.save_seek(&self.library);
+            }
+        }
         true
     }
 }

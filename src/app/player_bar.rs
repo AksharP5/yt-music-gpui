@@ -531,14 +531,12 @@ impl Music {
 
     fn volume_key(&mut self, key: SliderKey, cx: &mut Context<Self>) {
         // A muted slider sits at zero, and the keys step from there.
-        let changed = match key {
-            SliderKey::Step(step) => self.set_volume(self.library.effective_volume() + step, cx),
-            SliderKey::Start => self.set_volume(0., cx),
-            SliderKey::End => self.set_volume(100., cx),
+        let volume = match key {
+            SliderKey::Step(step) => self.library.effective_volume() + step,
+            SliderKey::Start => 0.,
+            SliderKey::End => 100.,
         };
-        if changed {
-            self.save_preferences();
-        }
+        self.set_volume(volume, cx);
     }
 
     pub(in crate::app) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
@@ -1343,12 +1341,7 @@ impl Music {
                                 if step != px(0.) {
                                     cx.stop_propagation();
                                     // A muted slider steps from the volume it will unmute to.
-                                    if view.set_volume(
-                                        view.library.volume + 10. * f64::from(step.signum()),
-                                        cx,
-                                    ) {
-                                        view.save_preferences();
-                                    }
+                                    view.step_volume(10. * f64::from(step.signum()), cx);
                                 }
                             }))
                             // A muted slider sits at zero, as on the web.

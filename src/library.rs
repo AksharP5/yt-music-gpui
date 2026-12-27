@@ -712,9 +712,25 @@ fn known_location<'de, D: Deserializer<'de>>(
         .and_then(Location::from_code))
 }
 
-/// Short window to coalesce back-to-back position saves with an immediate full save
-/// (such as `finish_listening` followed by `play_current_at` on track switches).
-const POSITION_COALESCE_WINDOW: Duration = Duration::from_millis(15);
+#[derive(Clone, Copy, Default)]
+enum SaveWhen {
+    #[default]
+    Now,
+    // A track switch normally follows its final checkpoint with a full save.
+    Checkpoint(Instant),
+    // Let a slider, desktop mixer or held key settle before rewriting the library.
+    AfterInput(Instant),
+}
+
+impl SaveWhen {
+    fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Now => None,
+            Self::Checkpoint(at) => Some(at + Duration::from_millis(15)),
+            Self::AfterInput(at) => Some(at + Duration::from_millis(200)),
+        }
+    }
+}
 
 /// A full save replaces everything queued before it. Later partial saves replace
 /// just their fields, whether the base is this snapshot, worker memory, or disk.
@@ -723,7 +739,7 @@ struct SaveRequest {
     snapshot: Option<Box<Library>>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
-    not_before: Option<Instant>,
+    when: SaveWhen,
 }
 
 #[derive(Clone)]
@@ -874,7 +890,7 @@ impl LibraryWriter {
                                     .unwrap_or_else(PoisonError::into_inner);
                                 continue;
                             };
-                            if let Some(deadline) = request.not_before {
+                            if let Some(deadline) = request.when.deadline() {
                                 let now = Instant::now();
                                 if now < deadline {
                                     let (guard, _) = worker_queue
@@ -929,7 +945,7 @@ impl LibraryWriter {
 
     pub fn save(&self, library: &Library) {
         let snapshot = Box::new(library.clone());
-        self.enqueue(|request| {
+        self.enqueue(SaveWhen::Now, |request| {
             *request = SaveRequest {
                 snapshot: Some(snapshot),
                 ..Default::default()
@@ -939,30 +955,46 @@ impl LibraryWriter {
 
     /// Save settings without cloning queue or library collections on the UI thread.
     pub fn save_preferences(&self, library: &Library) {
+        self.write_preferences(library, SaveWhen::Now);
+    }
+
+    pub fn save_volume(&self, library: &Library) {
+        self.write_preferences(library, SaveWhen::AfterInput(Instant::now()));
+    }
+
+    fn write_preferences(&self, library: &Library, when: SaveWhen) {
         let preferences = Preferences::from(library);
-        self.enqueue(|request| {
-            request.preferences = Some(preferences);
-            request.not_before = None;
-        });
+        self.enqueue(when, |request| request.preferences = Some(preferences));
     }
 
     pub fn save_positions(&self, library: &Library) {
-        let positions = (library.positions.clone(), library.last_position.clone());
-        self.enqueue(|request| {
-            request.positions = Some(positions);
-            if request.snapshot.is_none() && request.preferences.is_none() {
-                request.not_before = Some(Instant::now() + POSITION_COALESCE_WINDOW);
-            }
-        });
+        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()));
     }
 
-    fn enqueue(&self, update: impl FnOnce(&mut SaveRequest)) {
+    pub fn save_seek(&self, library: &Library) {
+        self.write_positions(library, SaveWhen::AfterInput(Instant::now()));
+    }
+
+    fn write_positions(&self, library: &Library, when: SaveWhen) {
+        let positions = (library.positions.clone(), library.last_position.clone());
+        self.enqueue(when, |request| request.positions = Some(positions));
+    }
+
+    fn enqueue(&self, when: SaveWhen, update: impl FnOnce(&mut SaveRequest)) {
         let mut pending = self
             .queue
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        update(pending.request.get_or_insert_with(SaveRequest::default));
+        let request = pending.request.get_or_insert_with(|| SaveRequest {
+            when,
+            ..Default::default()
+        });
+        // Only repeated input can move its own deadline back.
+        if matches!(request.when, SaveWhen::AfterInput(_)) || matches!(when, SaveWhen::Now) {
+            request.when = when;
+        }
+        update(request);
         self.queue.ready.notify_one();
     }
 }
@@ -1268,30 +1300,40 @@ mod tests {
             .unwrap();
         assert_eq!(index, Some(0));
 
-        // Back-to-back track switch: finish_listening (save_positions) immediately followed
-        // by play_current_at (save) must coalesce into a single write.
+        // Volume and seek changes can wait, but a checkpoint and track switch take priority.
         library.last_position = Some(LastPosition {
             track_id: "episode".into(),
             seconds: 125.,
             duration: Some(3600.),
         });
-        writer.save_positions(&library);
-        let waits = |writer: &LibraryWriter| {
+        let pending_save = || {
             let pending = writer.queue.pending.lock().unwrap();
-            pending.request.as_ref().unwrap().not_before.is_some()
+            pending.request.as_ref().unwrap().when
         };
+        writer.save_seek(&library);
+        writer.save_volume(&library);
+        assert!(matches!(pending_save(), SaveWhen::AfterInput(_)));
+
+        writer.save_positions(&library);
+        writer.save_volume(&library);
         assert!(
-            waits(&writer),
-            "an idle writer leaves time for the full save"
+            matches!(pending_save(), SaveWhen::Checkpoint(_)),
+            "changing volume must not postpone a checkpoint"
         );
         library.queue.select(1);
         writer.save(&library);
-        assert!(!waits(&writer), "a full save is written at once");
+        library.volume = 55.;
+        writer.save_volume(&library);
+        assert!(
+            matches!(pending_save(), SaveWhen::Now),
+            "a full save is written at once"
+        );
         resume.send(()).unwrap();
         let (index, last_position) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        assert_eq!(index, Some(1), "the two saves must be one write");
+        assert_eq!(index, Some(1), "the pending changes must be one write");
+        assert_eq!(Store::open(path.clone()).unwrap().1.volume, 55.);
         assert_eq!(last_position.as_ref().map(|p| p.seconds), Some(125.));
 
         library.positions.set("guest", &episode, 130., 3600., false);

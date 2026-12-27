@@ -1642,21 +1642,21 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn set_volume(&mut self, volume: f64, cx: &mut Context<Self>) -> bool {
+    pub(in crate::app) fn set_volume(&mut self, volume: f64, cx: &mut Context<Self>) {
         let volume = volume.clamp(0., 100.).round();
         if self.library.volume == volume && !self.library.muted {
-            return false;
+            return;
         }
         self.library.volume = volume;
         self.library.muted = false;
         self.apply_volume_change(cx);
-        true
+        if let Some(store) = &self.store {
+            store.save_volume(&self.library);
+        }
     }
 
     pub(in crate::app) fn step_volume(&mut self, step: f64, cx: &mut Context<Self>) {
-        if self.set_volume(self.library.volume + step, cx) {
-            self.save_preferences();
-        }
+        self.set_volume(self.library.volume + step, cx);
     }
 }
 
