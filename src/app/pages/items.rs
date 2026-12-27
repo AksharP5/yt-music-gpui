@@ -1287,11 +1287,11 @@ impl Music {
     /// A song's Like and Dislike buttons, as every song row shows them.
     fn rating_buttons(
         &self,
-        track: &Track,
+        track: Rc<Track>,
         id: u64,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, Stateful<Div>) {
-        let liked = self.is_liked(track);
+        let liked = self.is_liked(&track);
         let like_track = track.clone();
         let assisted_like = track.clone();
         let like = tinted_button(
@@ -1314,13 +1314,12 @@ impl Music {
             AccessibleAction::Click,
             assistive_press(cx, move |view, _, cx| view.toggle_like(&assisted_like, cx)),
         );
-        let disliked = is_disliked(&self.ratings, track);
+        let disliked = is_disliked(&self.ratings, &track);
         let bounds = HintAnchor::default();
         let measured = bounds.clone();
         // The web hangs a guest's sign-in prompt from the Like and Dislike pair, which has
         // 7.5px of its own space after it.
-        let press_dislike = Rc::new({
-            let track = track.clone();
+        let press_dislike = Rc::new(
             move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 view.toggle_dislike(&track, window, cx);
                 if let Some(overlay) = &mut view.overlay
@@ -1332,8 +1331,8 @@ impl Music {
                         dislike.bottom_right() + point(px(7.5), px(0.)),
                     )));
                 }
-            }
-        });
+            },
+        );
         let assisted_dislike = press_dislike.clone();
         let dislike = tinted_button(
             ("dislike", id),
@@ -1383,7 +1382,7 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
-        let (like, dislike) = self.rating_buttons(track, id as u64, cx);
+        let (like, dislike) = self.rating_buttons(Rc::new(track.clone()), id as u64, cx);
         div()
             .id(("quick-controls", id))
             .flex_shrink_0()
@@ -2355,12 +2354,13 @@ impl Music {
                 d.child(div().h(px(1.)).bg(gpui::white().opacity(0.1)))
             })
         };
-        let Some(track) = track else {
+        let Item::Track(track) = item else {
             // The web gives titles the menu's room until the row is hovered.
             let menu = self.item_row_menu("collection-menu", index, "music-row", cx);
             row = row.child(self.row_menu_slot(index, menu, MENU_WIDTH, keyboard_controls));
             return wrap_row(row).into_any_element();
         };
+        let track = Rc::new(track);
         let artist_table = style.artist();
         let controls_mode = if selecting {
             TrackControls::None
@@ -2469,10 +2469,10 @@ impl Music {
                 }
             }
             TrackControls::MenuOnly => {
-                let menu_track = track.clone();
+                let menu_track = track;
                 let menu = self
                     .row_menu_button(("track-menu", row_id), cx, move |view, window, cx| {
-                        view.open_track_menu(menu_track.clone(), Some(index), window, cx);
+                        view.open_track_menu((*menu_track).clone(), Some(index), window, cx);
                     })
                     .size(px(36.));
                 let width = if reserve { controls_width } else { MENU_WIDTH };
@@ -2510,7 +2510,7 @@ impl Music {
                 let menu_like = like_focus.clone();
                 let menu = self
                     .row_menu_button(("track-menu", row_id), cx, move |view, window, cx| {
-                        view.open_track_menu(menu_track.clone(), Some(index), window, cx);
+                        view.open_track_menu((*menu_track).clone(), Some(index), window, cx);
                         if let Some(overlay) = &mut view.overlay {
                             overlay.menu_tab_target = Some(menu_like.clone());
                         }
