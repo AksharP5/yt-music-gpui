@@ -2093,6 +2093,42 @@ fn cached_music_keeps_its_place_when_a_refresh_fails_offline() -> anyhow::Result
     })
 }
 
+/// At 360 × 480 the artwork is only 72 px wide. The age prompt must still have a
+/// reachable Sign in button, even after opening Up next and returning to the song.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn a_guest_can_sign_in_from_the_smallest_player() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let (commands, pending) = async_channel::unbounded();
+        ui.update(|view, win, cx| {
+            win.resize(size(px(360.), px(480.)));
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_commands = commands;
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            view.player_open = true;
+            view.player_event(
+                crate::player::PlayerEvent::AgeRestricted { track_id: 1 },
+                cx,
+            );
+        });
+        ui.frame().await;
+        ui.click(point(px(40.), px(436.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.player_page.sheet_open));
+        ui.click(point(px(40.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(!view.player_page.sheet_open));
+        ui.click(point(px(180.), px(108.)), MouseButton::Left);
+        ui.frame().await;
+        assert!(matches!(
+            pending.try_recv(),
+            Ok(crate::account::Command::Connect(_))
+        ));
+    })
+}
+
 /// The full-window player page hides the player bar and the page under it, so it has to
 /// show why playback stopped itself, over the art and in the raised sheet.
 #[test]

@@ -74,7 +74,11 @@ impl Music {
         let room = (height - AROUND_MEDIA).max(0.);
         let edge = (width - 2. * CONTROLS_INSET).min(room);
         let top = MEDIA_TOP + (room - edge) / 2.;
-        let full = if media.video {
+        let full = if media.age_check {
+            // A short window can leave just 44 px for the art. Give the prompt
+            // the full width between the controls' insets.
+            (CONTROLS_INSET, top, width - 2. * CONTROLS_INSET, edge)
+        } else if media.video {
             (0., top, width, edge)
         } else {
             ((width - edge) / 2., top, edge, edge)
@@ -88,7 +92,12 @@ impl Music {
             lerp(full.3, thumb.3),
         );
         let media_element = if media.age_check {
-            self.age_check(w, cx)
+            if open > 0. {
+                self.player_page.video_bounds.set(None);
+                icon("error", 32., theme.muted).into_any_element()
+            } else {
+                self.age_check(w, h, cx)
+            }
         } else if media.video {
             let video_width = w.min(h * 16. / 9.);
             self.video_viewport(window, cx)
