@@ -3024,6 +3024,55 @@ fn tab_reaches_each_link_in_the_description_dialog() -> anyhow::Result<()> {
     })
 }
 
+/// Tab brings a link into view, and the text then scrolls away from it freely.
+#[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn a_description_scrolls_past_its_focused_link() -> anyhow::Result<()> {
+    use gpui::px;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            let url = "https://example.com";
+            let text = format!("{}{url}\n{}", "Above.\n".repeat(80), "Below.\n".repeat(80));
+            let start = text.find(url).unwrap();
+            let links = vec![(
+                start..start + url.len(),
+                url.parse().unwrap(),
+                cx.focus_handle().tab_stop(true),
+            )];
+            music.open_overlay(
+                Overlay::Description {
+                    title: None,
+                    text,
+                    links,
+                },
+                window,
+                cx,
+            );
+        });
+        ui.frame().await;
+        let scrolled = |ui: &mut super::NativeWindow<'_>| {
+            ui.update(|music, _, _| -music.overlay_scroll.offset().y)
+        };
+        ui.key("tab").await;
+        assert_eq!(scrolled(&mut ui), px(0.), "The close button is in view");
+        ui.key("tab").await;
+        ui.frame().await;
+        let revealed = scrolled(&mut ui);
+        assert!(revealed > px(0.), "Tab reveals the link");
+        ui.key("end").await;
+        ui.frame().await;
+        let end = scrolled(&mut ui);
+        assert!(
+            end > revealed + px(500.),
+            "End reaches the end of the text: {end:?} after {revealed:?}"
+        );
+        ui.key("home").await;
+        ui.frame().await;
+        assert_eq!(scrolled(&mut ui), px(0.), "Home goes back to the top");
+    })
+}
+
 /// The last comment text drawn with links, recorded only while a test asks.
 #[derive(Default)]
 pub(in crate::app) struct CommentTextLayout(pub(in crate::app) Option<gpui::TextLayout>);
