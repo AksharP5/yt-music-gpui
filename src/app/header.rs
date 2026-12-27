@@ -149,6 +149,13 @@ impl Music {
                 ])
         };
         let buttons = self.window_buttons;
+        let guest_history = matches!(self.route, Route::Saved | Route::Library(_));
+        // At minimum width, History needs both gaps to keep Sign in clear of the scrollbar.
+        let guest_gap = if guest_history {
+            ((width - f32::from(lifecycle::WINDOW_MIN_SIZE.width)) / 2.).clamp(0., 8.)
+        } else {
+            8.
+        };
         let brand_width = match (compact, width < 1150.) {
             (true, true) => 148. + buttons,
             (true, false) => 72. + buttons,
@@ -341,46 +348,39 @@ impl Music {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.))
+                                        .gap(px(guest_gap))
                                         // On library pages the web offers guests History here.
                                         // Hovered, its icon only brightens to white.
-                                        .when(
-                                            matches!(self.route, Route::Saved | Route::Library(_)),
-                                            |header| {
-                                                header.child(
-                                                    div()
-                                                        .id("guest-history")
-                                                        .role(Role::Button)
-                                                        .group("guest-history")
-                                                        .icon_keyboard_control()
-                                                        .w(px(40.))
-                                                        .h(px(40.))
-                                                        .flex_shrink_0()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .cursor_pointer()
-                                                        .aria_label("History")
-                                                        .child(
-                                                            icon(
-                                                                "history",
-                                                                24.,
-                                                                rgb(0xf1f1f1).into(),
-                                                            )
+                                        .when(guest_history, |header| {
+                                            header.child(
+                                                div()
+                                                    .id("guest-history")
+                                                    .role(Role::Button)
+                                                    .group("guest-history")
+                                                    .icon_keyboard_control()
+                                                    .w(px(40.))
+                                                    .h(px(40.))
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .aria_label("History")
+                                                    .child(
+                                                        icon("history", 24., rgb(0xf1f1f1).into())
                                                             .group_hover("guest-history", |icon| {
                                                                 icon.text_color(gpui::white())
                                                             }),
-                                                        )
-                                                        .page_link(Route::Recent, cx)
-                                                        .on_click(cx.listener(
-                                                            |view, _, window, cx| {
-                                                                window.focus(&view.focus, cx);
-                                                                view.navigate(Route::Recent, cx);
-                                                            },
-                                                        )),
-                                                )
-                                            },
-                                        )
+                                                    )
+                                                    .page_link(Route::Recent, cx)
+                                                    .on_click(cx.listener(
+                                                        |view, _, window, cx| {
+                                                            window.focus(&view.focus, cx);
+                                                            view.navigate(Route::Recent, cx);
+                                                        },
+                                                    )),
+                                            )
+                                        })
                                         .child(
                                             // Like the web's, this button and Sign in don't
                                             // change on hover.

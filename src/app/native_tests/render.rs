@@ -1855,7 +1855,7 @@ fn guest_history_sign_in_stays_above_the_player() -> Result<()> {
 }
 
 /// A guest's Library adds History beside Sign in. At the 360px minimum window the whole
-/// pill still fits, as it does on Home.
+/// pill and its focus ring fit before the page scrollbar.
 #[test]
 #[ignore = "requires an isolated native window and guest data"]
 fn guest_library_header_fits_sign_in_at_the_minimum_width() -> Result<()> {
@@ -1888,8 +1888,9 @@ fn guest_library_header_fits_sign_in_at_the_minimum_width() -> Result<()> {
         });
         let library = pill_end(&capture_frame(ui.window, ui.cx, "guest-library-header-360"));
         assert!(
-            library.1 < 359 && library.1 - library.0 == home.1 - home.0,
-            "Sign in must end inside the window as on Home: library={library:?} home={home:?}"
+            library.1 + 2 < 360 - crate::app::pages::SCROLLBAR_WIDTH as u32
+                && library.1 - library.0 == home.1 - home.0,
+            "The scrollbar must clear Sign in and its focus ring: library={library:?} home={home:?}"
         );
     })
 }
