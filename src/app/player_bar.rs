@@ -135,7 +135,7 @@ impl PlayerBar {
             music: music.downgrade(),
             _subscription: subscription,
             controls_expanded: false,
-            controls_focus: cx.focus_handle(),
+            controls_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             seek_hover: None,
             seek: SliderStop::new(cx),
             volume: SliderStop::new(cx),
@@ -555,7 +555,7 @@ impl Music {
         let fullscreen = self.is_player_fullscreen(window);
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let height = player_bar_height(width, fullscreen_overlay);
-        let compact = width < COMPACT_BELOW;
+        let folded = width < COMPACT_BELOW && !expanded;
         let narrow = width < NARROW_BELOW;
         let theme = self.theme;
         self.rating_bounds.set(Bounds::default());
@@ -885,8 +885,7 @@ impl Music {
                     }))
                     .child(
                         div()
-                            .w(px(side))
-                            .relative()
+                            .min_w(px(side))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -904,16 +903,16 @@ impl Music {
                                     }
                                 },
                             ))
-                            .when(!compact, |group| {
+                            .when(width >= COMPACT_BELOW, |group| {
                                 group.child(self.player_controls(false, &sliders, cx))
                             })
-                            .when(compact && captions && !expanded, |group| {
+                            .when(folded && captions, |group| {
                                 group.child(
                                     self.caption_control(cx)
                                         .when(!narrow, |button| button.mr(px(4.))),
                                 )
                             })
-                            .when(compact, |group| {
+                            .when(folded, |group| {
                                 group.child(
                                     tinted_control(
                                         "more-player-controls",
@@ -924,8 +923,8 @@ impl Music {
                                         cx,
                                         |view, window, cx| {
                                             view.player_bar.update(cx, |bar, cx| {
-                                                bar.controls_expanded = !bar.controls_expanded;
-                                                window.focus(&bar.controls_focus, cx);
+                                                bar.controls_expanded = true;
+                                                window.focus(&bar.volume.handle, cx);
                                                 cx.notify();
                                             });
                                         },
@@ -935,23 +934,9 @@ impl Music {
                             })
                             .when(expanded, |group| {
                                 group.child(
-                                    div()
+                                    self.player_controls(true, &sliders, cx)
                                         .id("expanded-player-controls")
-                                        .absolute()
-                                        .right(px(36.))
-                                        .w(px(260.))
-                                        .h(px(36.))
-                                        .px(px(12.))
-                                        .bg(theme.panel)
-                                        .child(self.player_controls(true, &sliders, cx))
-                                        .occlude()
-                                        .on_click(|_, _, cx| cx.stop_propagation())
-                                        .on_mouse_down_out(cx.listener(|view, _, _, cx| {
-                                            view.player_bar.update(cx, |bar, cx| {
-                                                bar.controls_expanded = false;
-                                                cx.notify();
-                                            });
-                                        })),
+                                        .on_click(|_, _, cx| cx.stop_propagation()),
                                 )
                             })
                             .when(!narrow, |group| {
@@ -1196,12 +1181,7 @@ impl Music {
         )
     }
 
-    fn player_controls(
-        &self,
-        expanded: bool,
-        sliders: &Sliders,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn player_controls(&self, expanded: bool, sliders: &Sliders, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
         let volume_focus = sliders.volume.handle.clone();
         let volume_bounds = self.volume_bounds.clone();
@@ -1211,6 +1191,18 @@ impl Music {
         let (repeat_glyph, repeat_label) = repeat_control(repeat);
         let captions = !expanded && self.has_captions();
         div()
+            // Closing on press would move the song menu before its click lands.
+            .when(expanded && !adjusting_volume, |controls| {
+                controls.on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        view.player_bar.update(cx, |bar, cx| {
+                            bar.controls_expanded = false;
+                            cx.notify();
+                        });
+                    }),
+                )
+            })
             .w(px(if captions { 284. } else { 236. }))
             .h(px(36.))
             .flex_shrink_0()
