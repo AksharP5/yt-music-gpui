@@ -4,6 +4,25 @@
 use super::*;
 use std::cell::RefCell;
 
+/// GPUI's scroll_to_item uses the previous viewport on resize. Keep a visible
+/// choice on screen without pulling a manually scrolled menu back to it.
+pub(crate) fn keep_menu_focus(
+    scroll: &ScrollHandle,
+    height: Pixels,
+    focused: impl FnOnce() -> Option<usize>,
+) {
+    let previous = scroll.bounds();
+    if height < previous.size.height
+        && let Some(row) = focused().and_then(|index| scroll.bounds_for_item(index))
+    {
+        let offset = scroll.offset();
+        let bottom = row.bottom() + offset.y - previous.top();
+        if bottom > height && bottom <= previous.size.height {
+            scroll.set_offset(point(offset.x, offset.y + height - bottom));
+        }
+    }
+}
+
 /// Chrome's arrow-key step.
 pub(in crate::app) const LINE: f32 = 40.;
 /// Chrome pages by 87.5% of the viewport, so the lines at the edge stay in view.

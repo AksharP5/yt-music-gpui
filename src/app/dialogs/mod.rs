@@ -189,6 +189,7 @@ pub(in crate::app) struct OpenOverlay {
     pub(in crate::app) opened_by_click: bool,
     /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
     pub(in crate::app) menu_tab_target: Option<FocusHandle>,
+    focused_menu_row: Option<usize>,
     /// Enter went to a page control while a sign-in prompt stayed open. Like a click
     /// outside, it closes the prompt once the control has acted, as on the web.
     pub(in crate::app) prompt_enter: bool,
@@ -203,6 +204,7 @@ impl OpenOverlay {
             opener: None,
             opened_by_click: false,
             menu_tab_target: None,
+            focused_menu_row: None,
             prompt_enter: false,
             _subscription: None,
         }
@@ -798,7 +800,11 @@ impl Music {
             self.settings_category_stop = to_category;
         }
         if let Some((scroll, first)) = self.scrollable_menu() {
-            scroll.scroll_to_item(next + first);
+            let row = next + first;
+            scroll.scroll_to_item(row);
+            if let Some(overlay) = &mut self.overlay {
+                overlay.focused_menu_row = Some(row);
+            }
             cx.notify();
         }
         if matches!(self.overlay_kind(), Some(Overlay::Chapters(_))) {
@@ -1272,9 +1278,15 @@ impl Music {
                     },
                     |button| point(button.left(), button.bottom() + px(8.)),
                 );
-                self.anchored_menu(position, px(8.), picker.clone(), Self::close_overlay, cx)
-                    .id("menu-focus")
-                    .into_any_element()
+                self.anchored_menu(
+                    position,
+                    px(CountryPicker::MARGIN),
+                    picker.clone(),
+                    Self::close_overlay,
+                    cx,
+                )
+                .id("menu-focus")
+                .into_any_element()
             }
             Overlay::PlaylistForm { form, .. } => {
                 let viewport = window.viewport_size();
@@ -1389,6 +1401,13 @@ impl Music {
             .child(self.overlay_header(title, false, cx))
     }
 
+    fn menu_scroll_handle(&self, height: Pixels) -> &ScrollHandle {
+        keep_menu_focus(&self.menu_scroll, height, || {
+            self.overlay.as_ref()?.focused_menu_row
+        });
+        &self.menu_scroll
+    }
+
     fn action_menu(
         &self,
         title: &str,
@@ -1423,7 +1442,7 @@ impl Music {
             .py(px(16.))
             .rounded(px(2.))
             .max_h(place.size.height)
-            .track_scroll(&self.menu_scroll)
+            .track_scroll(self.menu_scroll_handle(place.size.height))
             .child(self.overlay_header(title, true, cx))
             .children(actions)
             .map(|body| Self::over_live_page(body, cx));
