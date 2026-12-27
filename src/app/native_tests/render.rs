@@ -6221,7 +6221,7 @@ fn cached_chrome_keeps_scrollbar_and_guide_in_sync() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated desktop; set YT_MUSIC_NATIVE_TESTS=1"]
 fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result<()> {
-    use crate::catalog::Track;
+    use crate::{catalog::Track, library::Repeat, media_controls::Event};
 
     super::run_window_test(
         "Targeted repaints for playback ticks, volume drag, seek hover, scroll keys and toast",
@@ -6314,13 +6314,21 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
 
                 ui.update(|music, _, cx| {
                     let speed = crate::player::PlaybackSpeed::try_from(1.5).unwrap();
-                    music.desktop_event(crate::media_controls::Event::Rate(speed), cx);
+                    music.desktop_event(Event::Rate(speed), cx);
                 });
                 ui.frame().await;
                 assert_eq!(
                     ui.update(counts), after_pos,
                     "changing speed outside Settings redrew Liked Music"
                 );
+
+                ui.update(|music, _, cx| {
+                    music.desktop_event(Event::LoopStatus(Repeat::All), cx);
+                });
+                ui.frame().await;
+                let after_repeat = ui.update(counts);
+                assert_eq!(after_repeat.1, after_pos.1, "changing repeat redrew Liked Music");
+                assert!(after_repeat.4 > after_pos.4, "repeat must redraw the player bar");
 
                 // 2. Volume drag across 10 steps redraws only PlayerBar (zero body/chrome renders).
                 let vol_bounds = ui.update(|music, _, _| music.volume_bounds.get());
