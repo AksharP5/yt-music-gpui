@@ -80,11 +80,6 @@ impl Music {
         self.mobile_layout && self.player_open && self.sheet_openness() > 0.
     }
 
-    /// Leave room for the queue header and at least one song above the offline banner.
-    pub(in crate::app) fn compact_player_sheet(&self, window: &Window) -> bool {
-        self.mobile_layout && window.viewport_size().height < px(400.)
-    }
-
     pub(super) fn mobile_player_page(
         &mut self,
         width: f32,
@@ -232,6 +227,12 @@ impl Music {
                     .child(error)
             }));
         }
+        let compact = window.viewport_size().height < px(400.);
+        let header = if compact {
+            QueueHeader::Compact
+        } else {
+            QueueHeader::Full
+        };
         let sheet_open = self.player_page.sheet_open;
         let tabs = self.player_tabs(width, Some(sheet_open), window, cx);
         let body = (open > 0.).then(|| {
@@ -243,11 +244,10 @@ impl Music {
                 .flex()
                 .flex_col()
                 .children(error)
-                .child(self.tab_body(width, width - 32., window, cx))
+                .child(self.tab_body(width, width - 32., header, window, cx))
         });
         let lowered = tab_room.clamp(TABS, LOWERED_SHEET);
         let travel = height - lowered - TOP_BAR;
-        let compact = self.compact_player_sheet(window);
         page.child(
             div()
                 .id("player-sheet")

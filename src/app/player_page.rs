@@ -6,7 +6,7 @@ use crate::song_text::{LyricsText, current_line};
 use pages::shelves::{
     CarouselMotion, ShelfHeight, ShelfSize, cards_height, carousel_page, visible_cards,
 };
-use queue_panel::Reorder;
+use queue_panel::{QueueHeader, Reorder};
 
 mod comments;
 mod mobile;
@@ -223,7 +223,7 @@ impl PlayerPage {
             followed: None,
             queue_row_height: px(0.),
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
-            queue_header: Rc::new(Cell::new(px(132.))),
+            queue_header: Rc::new(Cell::new(px(queue_panel::DEFAULT_HEADER))),
             reorder: None,
             drag_pointer: Point::default(),
             press: None,
@@ -636,20 +636,49 @@ impl Music {
             return self.mobile_player_page(width, height, media, window, cx);
         }
         let spacing = Spacing::for_width(width);
-        let inner = width - sidebar - spacing.horizontal * 2.;
         if self.player_page.stacked {
+            let inner = width - sidebar - spacing.horizontal * 2.;
             return self.stacked_player_page(width, inner, height, media, window, cx);
         }
-        let toggle_height = if media.toggle { TOGGLE_HEIGHT } else { 0. };
+
+        // Keep one complete song under the tabs. In a wide, short tile the
+        // queue controls fit beside the artwork even when they cannot fit above the list.
+        let spare = height - TABS_HEIGHT - queue_panel::MIN_QUEUE_HEIGHT;
+        let vertical = spacing.vertical.min((spare / 2.).max(8.));
+        let (inset, gap, header) = if spare < vertical {
+            (16., 16., QueueHeader::Beside)
+        } else {
+            (
+                spacing.horizontal,
+                spacing.gap,
+                QueueHeader::above(height - vertical - TABS_HEIGHT),
+            )
+        };
+        let inner = width - sidebar - inset * 2.;
         let side = inner * spacing.side;
-        let main_width = inner - side - spacing.gap;
-        let main_height = height - spacing.vertical * 2.;
+        let mut main_width = inner - side - gap;
+        let main_height = height - vertical * 2.;
+        let controls = (header == QueueHeader::Beside && self.player_page.tab == PlayerTab::UpNext)
+            .then(|| {
+                let width = ((main_width - gap) / 2.).clamp(200., 320.);
+                main_width -= width + gap;
+                div()
+                    .ml(px(gap))
+                    .w(px(width))
+                    .h(px(main_height))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .child(self.up_next_header(true, cx))
+            });
+        let toggle_height = if media.toggle { TOGGLE_HEIGHT } else { 0. };
         let shown = self.player_media(media, main_width, main_height - toggle_height, window, cx);
         let main = div()
             .flex_shrink_0()
             .w(px(main_width))
             .h(px(main_height))
-            .mb(px(spacing.vertical))
+            .mb(px(vertical))
             .flex()
             .flex_col()
             .items_center()
@@ -666,22 +695,23 @@ impl Music {
                     .child(shown),
             );
         let tabs = self.player_tabs(side, None, window, cx);
-        let body = self.tab_body(width, side, window, cx);
+        let body = self.tab_body(width, side, header, window, cx);
         let side_panel = div()
             .w(px(side))
             .flex_shrink_0()
             .min_h_0()
             .h_full()
-            .ml(px(spacing.gap))
+            .ml(px(gap))
             .flex()
             .flex_col()
             .child(tabs)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body));
         self.player_page_frame(media.video)
-            .pt(px(spacing.vertical))
-            .px(px(spacing.horizontal))
+            .pt(px(vertical))
+            .px(px(inset))
             .flex()
             .child(main)
+            .children(controls)
             .child(side_panel)
             .into_any_element()
     }
@@ -746,7 +776,7 @@ impl Music {
                 0.
             };
         let tabs = self.player_tabs(side, None, window, cx);
-        let body = self.tab_body(width, side - 32., window, cx);
+        let body = self.tab_body(width, side - 32., QueueHeader::above(height), window, cx);
         let page = self.player_page.page_scroll.clone();
         let scroller = match self.scroll_areas.page.take() {
             Some(tab) => Scroller::Stacked(page.clone(), Box::new(tab)),
@@ -1278,6 +1308,7 @@ impl Music {
         &mut self,
         width: f32,
         side: f32,
+        header: QueueHeader,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1286,7 +1317,7 @@ impl Music {
         let pending = self.watch_pending.is_some() && watch.is_none();
         let (id, slot, query, unavailable): (_, _, fn(String) -> TextQuery, _) =
             match self.player_page.tab {
-                PlayerTab::UpNext => return self.up_next(window, cx),
+                PlayerTab::UpNext => return self.up_next(header, window, cx),
                 PlayerTab::Comments => {
                     self.load_comments(cx);
                     return self.comments_tab(side, window, cx);
