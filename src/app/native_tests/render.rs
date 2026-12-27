@@ -3390,13 +3390,22 @@ fn arrowing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
             music.select_player_tab(PlayerTab::UpNext, cx);
         });
         ui.frame().await;
-        ui.update(|music, window, cx| {
+        ui.update(|music, _, _| {
             let strip = &music.player_page.tabs_scroll;
             assert!(
                 strip.max_offset().x > px(0.),
                 "The four tabs must overflow the strip at this width"
             );
             assert_eq!(strip.offset().x, px(0.));
+        });
+        resize_for_render(&mut ui, (1060., 700.), |_, _, _| {});
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            let strip = &music.player_page.tabs_scroll;
+            assert!(
+                strip.bounds_for_item(2).unwrap().right() <= strip.bounds().right() + px(1.),
+                "Comments must fit before the forward arrow"
+            );
             let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
             window.focus(comments, cx);
         });
@@ -3411,9 +3420,24 @@ fn arrowing_onto_a_clipped_player_tab_scrolls_it_into_view() -> Result<()> {
             let strip = &music.player_page.tabs_scroll;
             let related = strip.bounds_for_item(3).unwrap() + strip.offset();
             let shown = strip.bounds();
+            let lyrics = strip.bounds_for_item(1).unwrap() + strip.offset();
+            assert!(
+                lyrics.left() >= shown.left() - px(1.),
+                "Lyrics must fit after the back arrow"
+            );
             assert!(
                 related.left() >= shown.left() && related.right() <= shown.right(),
                 "Related must be fully visible once focused: {related:?} in {shown:?}"
+            );
+        });
+        resize_for_render(&mut ui, (936., 700.), |_, _, _| {});
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            let strip = &music.player_page.tabs_scroll;
+            let related = strip.bounds_for_item(3).unwrap() + strip.offset();
+            assert!(
+                related.right() <= strip.bounds().right() + px(1.),
+                "Related must stay visible after resizing to a two-tab strip"
             );
         });
         for _ in 0..3 {

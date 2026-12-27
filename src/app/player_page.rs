@@ -161,8 +161,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) stacked: bool,
     /// Whether the last frame of the page drew timed lyrics.
     lyrics_shown: bool,
-    /// Cached minimum widths for desktop [0] and mobile [1] player tab strips.
-    tabs_min_width: [Option<Pixels>; 2],
+    /// Measured labels without padding, cached separately for desktop and mobile.
+    tab_label_widths: [Option<[Pixels; PlayerTab::ALL.len()]>; 2],
     /// How far the stacked page has scrolled its media and tabs away.
     pub(in crate::app) page_scroll: ScrollHandle,
 }
@@ -212,7 +212,7 @@ impl PlayerPage {
             comments: comments::State::new(),
             related_list: ListState::new(0, ListAlignment::Top, px(400.)),
             tabs_scroll: ScrollHandle::new(),
-            tabs_min_width: [None; 2],
+            tab_label_widths: [None; 2],
             tab_focus: None,
             tab_stop: None,
             related_controls: Vec::new(),
@@ -1064,11 +1064,58 @@ impl Music {
                 shown
             };
             if target != shown {
-                // Subtracting from zero keeps the start at +0: Pixels orders -0 below zero,
-                // which would leave the strip's Back arrow showing.
                 scroll.set_offset(point(px(0.) - target, scroll.offset().y));
             }
         }
+        let cache_slot = usize::from(sheet.is_some());
+        let labels = *self.player_page.tab_label_widths[cache_slot].get_or_insert_with(|| {
+            PlayerTab::ALL.map(|tab| {
+                let text = label(tab);
+                let run = TextRun {
+                    len: text.len(),
+                    font: Font {
+                        weight: FontWeight::MEDIUM,
+                        ..roboto()
+                    },
+                    ..Default::default()
+                };
+                window
+                    .text_system()
+                    .layout_line(text, px(14.), &[run], None)
+                    .width
+            })
+        });
+        let padding = px(12.);
+        let arrow = px(48.);
+        let margin = px(4.);
+        let minimum = labels
+            .into_iter()
+            .map(|label| label + padding * 2.)
+            .sum::<Pixels>();
+        let overflow = minimum > px(width);
+        let shown = -scroll.offset().x;
+        let back = shown > px(0.);
+        let widths = overflow.then(|| {
+            let available = px(width) - arrow - margin * 2.;
+            // GPUI clamps to the new end during layout. The previous end may
+            // now be halfway through a label when only two tabs fit.
+            if back
+                && shown == scroll.max_offset().x
+                && available.round() != scroll.bounds().size.width
+            {
+                scroll.set_offset(point(-available, px(0.)));
+            }
+            // Equal end tabs let either arrow reveal three complete labels.
+            // If those would crowd together, show two tabs at a time.
+            let [queue, lyrics, comments, related] = labels;
+            let end = queue.max(related);
+            let extra = (available - end - lyrics - comments) / 3.;
+            if extra < px(16.) {
+                [available / 2.; 4]
+            } else {
+                [end, lyrics, comments, end].map(|label| label + extra)
+            }
+        });
         let selected = self.player_page.tab;
         let tabs = div()
             .id("player-tabs")
@@ -1118,7 +1165,6 @@ impl Music {
             .children(PlayerTab::ALL.into_iter().zip(focus).map(|(tab, focus)| {
                 let active = tab == selected;
                 let enabled = self.player_tab_available(tab);
-                // Tabs share spare width on top of their label, like the web's `flex: 1 0 auto`.
                 div()
                     .id(tab.label())
                     .when(enabled, |control| {
@@ -1133,7 +1179,10 @@ impl Music {
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .h(px(48.))
-                    .px(px(12.))
+                    .map(|button| match widths {
+                        Some(widths) => button.w(widths[tab as usize]),
+                        None => button.px(padding),
+                    })
                     .relative()
                     .flex()
                     .items_center()
@@ -1176,30 +1225,6 @@ impl Music {
                         }
                     }))
             }));
-        let cache_slot = usize::from(sheet.is_some());
-        let minimum = *self.player_page.tabs_min_width[cache_slot].get_or_insert_with(|| {
-            PlayerTab::ALL
-                .into_iter()
-                .map(|tab| {
-                    let text = label(tab);
-                    let run = TextRun {
-                        len: text.len(),
-                        font: Font {
-                            weight: FontWeight::MEDIUM,
-                            ..roboto()
-                        },
-                        ..Default::default()
-                    };
-                    window
-                        .text_system()
-                        .layout_line(text, px(14.), &[run], None)
-                        .width
-                        + px(24.)
-                })
-                .sum::<Pixels>()
-        });
-        let overflow = minimum > px(width);
-        let back = scroll.offset().x < px(0.);
         let mut control = overflow.then(|| {
             icon_button(
                 "player-tabs-scroll",
@@ -1208,8 +1233,8 @@ impl Music {
                 self.theme,
             )
             .hint(if back { "Previous" } else { "Next" }, self.theme)
-            .size(px(48.))
-            .mx(px(4.))
+            .size(arrow)
+            .mx(margin)
             .flex_shrink_0()
             .bg(self.theme.bg)
             .on_click(cx.listener(move |view, _, _, cx| {
