@@ -49,9 +49,11 @@ To upgrade manually, replace the app using a newer disk image. To uninstall, mov
 
 ## Windows
 
-Extract `yt-music-gpui-*-x86_64-windows.zip` to a writable folder. Run `yt-music-gpui.exe` there. The app needs the bundled libraries and `helpers` folder.
+Extract `yt-music-gpui-*-x86_64-windows.zip` to a writable folder. Run `yt-music-gpui.exe` there. Keep the bundled libraries and `helpers` folder with it.
 
-To upgrade manually, extract the new archive over the existing folder. To uninstall, remove the extracted app files. Your queue, settings and saved account stay in `%LOCALAPPDATA%\yt-music-gpui`.
+The app creates a **YouTube Music** Start menu shortcut so Windows can name it in the media controls. If a browser shortcut already uses that name, the player puts its shortcut in the **YouTube Music GPUI** folder. Launch the player once after moving it to update the shortcut.
+
+To upgrade manually, quit the player and extract the new archive over the existing folder. To uninstall, quit the player, remove the extracted files and delete only the Start menu shortcut that points to `yt-music-gpui.exe`. Your queue, settings and saved account stay in `%LOCALAPPDATA%\yt-music-gpui`.
 
 ## Signing in
 
