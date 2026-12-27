@@ -2,6 +2,8 @@
 
 use super::*;
 
+const GUIDE_ENTRY_HEIGHT: f32 = 56.;
+
 impl Music {
     pub(in crate::app) fn nav(
         &self,
@@ -27,7 +29,7 @@ impl Music {
             .aria_selected(active)
             .guide_keyboard_control(self.theme)
             .h(px(if compact { 65. } else { 48. }))
-            .flex_shrink_0()
+            .min_h(px(if compact { 65. } else { 32. }))
             .px(px(if compact { 4. } else { 16. }))
             .flex()
             .items_center()
@@ -68,7 +70,7 @@ impl Music {
     }
 
     /// The full guide drawn over the dimmed window, as the web opens it below 936px.
-    pub(in crate::app) fn guide_drawer(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::app) fn guide_drawer(&self, height: f32, cx: &Context<Self>) -> AnyElement {
         div()
             .id("guide-drawer")
             .absolute()
@@ -136,7 +138,7 @@ impl Music {
                                     .keyboard_control(self.theme),
                             ),
                     )
-                    .child(self.sidebar(false, true, cx)),
+                    .child(self.sidebar(false, true, height - HEADER_HEIGHT, cx)),
             )
             .into_any_element()
     }
@@ -171,7 +173,7 @@ impl Music {
             .role(Role::Link)
             .aria_label(title.clone())
             .guide_keyboard_control(self.theme)
-            .h(px(56.))
+            .h(px(GUIDE_ENTRY_HEIGHT))
             .px(px(16.))
             .rounded(px(8.))
             .flex()
@@ -258,6 +260,7 @@ impl Music {
         &self,
         compact: bool,
         drawer: bool,
+        height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let width = if compact { 72. } else { 240. };
@@ -344,13 +347,21 @@ impl Music {
                 })
                 .into_any_element();
         }
-        sidebar = sidebar.child(
-            div()
-                .h(px(1.))
-                .mx(px(16.))
-                .my(px(24.))
-                .bg(self.theme.border),
-        );
+        let playlists = self.sidebar_playlist_count();
+        // Leave room for the pinned links and at least one saved playlist.
+        let short = height < 484.;
+        if !drawer && self.player_bar_shown && (short || self.sidebar_error.is_some()) {
+            sidebar = sidebar.pb(px(player_bar::SEEK_OVERHANG));
+        }
+        if !short || self.sidebar_error.is_none() {
+            sidebar = sidebar.child(
+                div()
+                    .h(px(1.))
+                    .mx(px(16.))
+                    .my(px(if short { 6. } else { 24. }))
+                    .bg(self.theme.border),
+            );
+        }
         // Guests get the web's Sign in prompt where the account's New playlist
         // button sits; their local likes, history and saved collections follow.
         sidebar = if guest {
@@ -359,7 +370,8 @@ impl Music {
                 div()
                     .ml(px(16.))
                     .w(px(192.))
-                    .mb(px(16.))
+                    .mb(px(if short { 8. } else { 16. }))
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -397,18 +409,20 @@ impl Music {
                                 cx.listener(|view, _, window, cx| view.connect_account(window, cx)),
                             ),
                     )
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(rgb(0x909090))
-                            .child(
-                                "Sign in to create & share playlists,\n\
-                                 get personalized recommendations,\n\
-                                 and more.",
-                            ),
-                    ),
+                    .when(!short, |prompt| {
+                        prompt.child(
+                            div()
+                                .whitespace_normal()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(rgb(0x909090))
+                                .child(
+                                    "Sign in to create & share playlists,\n\
+                                     get personalized recommendations,\n\
+                                     and more.",
+                                ),
+                        )
+                    }),
             )
         } else {
             sidebar.child(
@@ -419,7 +433,8 @@ impl Music {
                     .keyboard_control(self.theme)
                     .mx(px(12.))
                     .h(px(36.))
-                    .mb(px(16.))
+                    .mb(px(if short { 4. } else { 16. }))
+                    .flex_shrink_0()
                     .rounded_full()
                     .bg(self.theme.selection)
                     .flex()
@@ -487,7 +502,7 @@ impl Music {
         sidebar = sidebar.child(
             uniform_list(
                 "sidebar-playlists",
-                self.sidebar_playlist_count(),
+                playlists,
                 cx.processor(|view, range: std::ops::Range<usize>, window, cx| {
                     if view.account.is_some()
                         && range.end.saturating_add(5) >= view.sidebar_playlists.len()
@@ -552,23 +567,34 @@ impl Music {
             )
             .track_scroll(&self.sidebar_scroll)
             .flex_1()
-            .min_h_0(),
+            .min_h(px(if playlists == 0 {
+                0.
+            } else {
+                GUIDE_ENTRY_HEIGHT
+            })),
         );
         if let Some(error) = &self.sidebar_error {
             sidebar = sidebar.child(
                 div()
                     .px(px(16.))
-                    .py(px(12.))
+                    .flex_shrink_0()
                     .text_size(px(12.))
                     .text_color(self.theme.muted)
-                    .child(error.clone())
+                    .when(!short, |footer| {
+                        footer
+                            .py(px(12.))
+                            .child(div().line_clamp(2).text_ellipsis().child(error.clone()))
+                    })
                     .child(
                         div()
                             .id("retry-sidebar")
                             .role(Role::Button)
                             .aria_label("Retry playlists")
                             .keyboard_control(self.theme)
-                            .mt(px(8.))
+                            .aria_description(error.clone())
+                            .hint(error.clone(), self.theme)
+                            .when(!short, |button| button.mt(px(8.)))
+                            .when(short, |button| button.line_height(px(28.)))
                             .text_color(self.theme.text)
                             .cursor_pointer()
                             .child("Retry playlists")

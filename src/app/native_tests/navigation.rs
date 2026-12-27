@@ -1753,6 +1753,63 @@ fn unreadable_library_warning_survives_an_offline_page_until_dismissed() -> Resu
     })
 }
 
+fn short_window_with_playlist(view: &mut Music, window: &mut Window) -> crate::catalog::Collection {
+    window.resize(size(px(1200.), px(480.)));
+    view.library.queue.replace(view.page.tracks(), 0);
+    view.network = crate::app::window::Network::Offline(
+        Instant::now().checked_sub(Duration::from_secs(1)).unwrap(),
+    );
+    crate::catalog::Collection {
+        id: "VLwalk".into(),
+        title: "Morning walk".into(),
+        subtitle: "Playlist".into(),
+        thumbnail: None,
+        details: Default::default(),
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_saved_playlist_is_clickable_above_the_player_in_a_short_window() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            view.clear_account_state(cx);
+            let playlist = short_window_with_playlist(view, window);
+            view.library.saved = vec![Arc::new(playlist)].into();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(96.), px(350.)), gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            let route = super::keyboard::destination(view);
+            assert!(matches!(route, Route::Browse(link) if link.id == "VLwalk"));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_short_sidebar_keeps_retry_visible_below_cached_playlists() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.sidebar_playlists = vec![short_window_with_playlist(view, window)];
+            view.sync.has_saved_episodes = true;
+            view.sidebar_error = Some("Could not refresh playlists".into());
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.click(point(px(72.), px(351.)), gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(view.sidebar_error.is_none());
+            assert!(
+                std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+                    .any(|job| matches!(job.query, Query::SidebarPlaylists))
+            );
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window"]
 fn offline_retry_stays_above_the_player_in_a_short_window() -> Result<()> {

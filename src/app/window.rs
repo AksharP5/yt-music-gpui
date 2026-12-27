@@ -68,7 +68,14 @@ impl Render for SidebarView {
         self.music
             .update(cx, |music, cx| {
                 let compact = music.sidebar_compact(width);
-                music.sidebar(compact, false, cx).into_any_element()
+                let mut height = music
+                    .network
+                    .page_height(window.viewport_size().height.into())
+                    - HEADER_HEIGHT;
+                if music.player_bar_shown {
+                    height -= player_bar_height(width, false);
+                }
+                music.sidebar(compact, false, height, cx).into_any_element()
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -979,7 +986,7 @@ impl Render for Music {
                 ))
         });
         self.guide_drawer &= width < GUIDE_DRAWER_BELOW;
-        let drawer = self.guide_drawer.then(|| self.guide_drawer(cx));
+        let drawer = self.guide_drawer.then(|| self.guide_drawer(height, cx));
         let overlay = self.render_overlay(window, cx);
         // A previous save can finish while the next playlist dialog is already open.
         let playlist_dialog = matches!(
