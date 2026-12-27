@@ -711,7 +711,7 @@ impl Music {
         let width = row_width + px(FLOAT_EXTRA_WIDTH);
         let origin = self.player_page.drag_pointer - grab - point(shift, px(0.));
         let more = div()
-            .size(px(36.))
+            .id("more")
             .flex()
             .items_center()
             .justify_center()
@@ -725,7 +725,7 @@ impl Music {
                 &track,
                 up_next_text(window),
                 active.then_some(playing),
-                Some(more.into_any_element()),
+                Some(more),
                 cx.focus_handle(),
                 |_, _| {},
                 cx,
@@ -870,11 +870,12 @@ impl Music {
         text: f32,
         // `Some(playing)` for the current track.
         current: Option<bool>,
-        menu: Option<AnyElement>,
+        menu: Option<Stateful<Div>>,
         focus: FocusHandle,
         play: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let inset = px(8.);
         let active = current.is_some();
         let playing = current == Some(true);
         let phone = self.mobile_layout;
@@ -950,8 +951,7 @@ impl Music {
             .relative()
             .w_full()
             .h(px(self.up_next_row_height()))
-            .pl(px(8.))
-            .pr(px(8.))
+            .px(inset)
             .flex()
             .items_center()
             .text_size(px(text))
@@ -970,11 +970,7 @@ impl Music {
                 )
             })
             .child(
-                div()
-                    .group("up-next-art")
-                    .relative()
-                    .flex_shrink_0()
-                    .child(art)
+                art.group("up-next-art")
                     .when(active, |thumb| {
                         thumb.child(
                             overlay(if playing { "volume" } else { "play" })
@@ -1026,22 +1022,16 @@ impl Music {
                     .w(px(35.))
                     .h(px(36.))
                     .flex_shrink_0()
-                    .relative()
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .text_color(rgb(SECONDARY))
-                            .when(menu.is_some(), |duration| {
-                                duration.group_hover("up-next-row", |duration| duration.invisible())
-                            })
-                            .child(duration),
-                    )
-                    .children(menu.map(|menu| div().absolute().top_0().right_0().child(menu))),
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_color(rgb(SECONDARY))
+                    .when(menu.is_some(), |duration| {
+                        duration.group_hover("up-next-row", |duration| duration.invisible())
+                    })
+                    .child(duration),
             )
+            .children(menu.map(|menu| menu.absolute().right(inset).size(px(36.))))
     }
 
     /// The hover menu button that replaces the duration, as on the web. Keyboard focus
@@ -1052,17 +1042,15 @@ impl Music {
         focus: FocusHandle,
         cx: &mut Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let theme = self.theme;
         self.menu_button(id, cx, open)
             .track_focus(&focus)
-            .size(px(36.))
             .opacity(0.)
             .group_hover("up-next-row", |menu| menu.opacity(1.))
             .menu_focus_style(theme, self.quiet_menu_button, move |menu| {
                 menu.opacity(1.).bg(theme.raised)
             })
-            .into_any_element()
     }
 
     /// Follow the pointer while reordering, scrolling the list when it nears either edge.

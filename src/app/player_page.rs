@@ -1937,14 +1937,16 @@ impl Music {
     ) -> Stateful<Div> {
         let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
         let active = matches!(item, Item::Track(_)) && self.item_active(item);
-        let art = self.row_thumbnail(
-            item.thumbnail(),
-            48.,
-            ArtworkShape::Square,
-            wide,
-            (!active).then_some("related-row"),
-            false,
-        );
+        let art = self
+            .row_thumbnail(
+                item.thumbnail(),
+                48.,
+                ArtworkShape::Square,
+                wide,
+                (!active).then_some("related-row"),
+                false,
+            )
+            .into_any_element();
         let play = |id, content| {
             let target = item.clone();
             self.play_target(id, content, item.track(), cx, move |view, cx| {

@@ -474,7 +474,7 @@ impl Music {
         wide: bool,
         group: Option<&'static str>,
         focused: bool,
-    ) -> AnyElement {
+    ) -> Div {
         let height = if wide { edge * 9. / 16. } else { edge };
         let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(height))));
         let radius = shape.radius(edge);
@@ -485,32 +485,26 @@ impl Music {
             .flex()
             .items_center()
             .justify_center();
-        let art = match image {
-            // The web rounds the square frame, which leaves a letterboxed video frame's corners square.
-            Some(image) => img(image)
-                .w(px(edge))
-                .h(px(height))
-                .when(!wide, |image| image.rounded(px(radius)))
-                .when(wide && edge == 48., |image| image.mt(px(1.)))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            None => div()
-                .size(px(edge))
-                .rounded(px(radius))
-                .bg(self.theme.raised)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon("music", edge.min(32.) * 0.6, self.theme.muted))
-                .into_any_element(),
+        let frame = match image {
+            // The web rounds the square frame, leaving letterboxed video corners square.
+            Some(image) => frame.child(
+                img(image)
+                    .w(px(edge))
+                    .h(px(height))
+                    .when(!wide, |image| image.rounded(px(radius)))
+                    .when(wide && edge == 48., |image| image.mt(px(1.)))
+                    .object_fit(ObjectFit::Cover),
+            ),
+            None => frame.rounded(px(radius)).bg(self.theme.raised).child(icon(
+                "music",
+                edge.min(32.) * 0.6,
+                self.theme.muted,
+            )),
         };
-        frame
-            .child(art)
-            .children(group.map(|group| {
-                self.play_scrim(group, 24.)
-                    .when(focused, |scrim| scrim.visible())
-            }))
-            .into_any_element()
+        frame.children(group.map(|group| {
+            self.play_scrim(group, 24.)
+                .when(focused, |scrim| scrim.visible())
+        }))
     }
 
     pub(super) fn play_scrim(&self, group: &'static str, glyph: f32) -> Div {
@@ -1476,6 +1470,7 @@ impl Music {
                     (has_play && !active).then_some("music-row"),
                     false,
                 )
+                .into_any_element()
             };
             let art = if active {
                 self.current_song_button(art, true, 24., cx)
@@ -2076,6 +2071,7 @@ impl Music {
                     (!active && !selecting && (track.is_some() || play.is_some())).then_some(group),
                     keyboard_controls,
                 )
+                .into_any_element()
             }
         };
         let art = if active {
