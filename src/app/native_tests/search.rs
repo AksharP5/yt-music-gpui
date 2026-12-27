@@ -391,6 +391,26 @@ fn check_repeated_songs(with_ids: bool) -> anyhow::Result<()> {
                 paused: false,
                 buffering: false,
             };
+            let song = super::account::track(&view.library.queue.current().unwrap().id);
+            let video = super::account::track("video000001");
+            view.load_current_details(cx);
+            let job = view.playback_jobs.captured().try_recv().unwrap();
+            view.playback_result(
+                job.watch_result(Ok(crate::watch::Watch {
+                    current: Some(song.clone()),
+                    alternatives: Some(Box::new(crate::watch::MediaPair { song, video })),
+                    ..Default::default()
+                })),
+                cx,
+            );
+            assert!(!view.item_active(&view.row_at(2).into_item()));
+
+            view.set_video_preference(true, cx);
+            assert_eq!(view.library.queue.current().unwrap().id, "video000001");
+            view.set_video_preference(false, cx);
+            assert!(view.item_active(&view.row_at(1).into_item()));
+            assert!(!view.item_active(&view.row_at(2).into_item()));
+            assert_eq!(requests().len(), 2);
             requests
         });
         ui.frame().await;

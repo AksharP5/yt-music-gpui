@@ -3738,6 +3738,7 @@ fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
                     song: song.clone(),
                     video,
                 }));
+                song.details.playlist_row = Some(("VLPLpairs".into(), n - 1));
                 song
             };
             view.library.queue.replace(
@@ -3754,6 +3755,13 @@ fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
             view.follow_queue_selection(view.playback, cx);
             view.library.video = false;
             view.previous(cx);
+            assert!(
+                view.library
+                    .queue
+                    .current()
+                    .unwrap()
+                    .same_playlist_entry(&paired(3))
+            );
 
             view.stop_playback(cx);
             view.library.video = true;
