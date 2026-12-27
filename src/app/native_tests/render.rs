@@ -3616,7 +3616,7 @@ fn up_next_centers_a_new_song_only_when_its_row_is_out_of_view() -> Result<()> {
 
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
-fn resizing_up_next_keeps_the_playing_song_visible_unless_scrolled_away() -> Result<()> {
+fn resizing_up_next_keeps_visible_songs_in_view_at_fractional_scale() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|music, win, cx| {
             win.resize(size(px(1200.), px(820.)));
@@ -3628,24 +3628,68 @@ fn resizing_up_next_keeps_the_playing_song_visible_unless_scrolled_away() -> Res
             music.select_player_tab(PlayerTab::UpNext, cx);
         });
         ui.frame().await;
-        ui.update(|_, win, _| win.resize(size(px(1200.), px(560.))));
+        for (width, height) in [(1200., 670.), (800., 480.), (1200., 560.)] {
+            ui.update(|_, win, _| win.resize(size(px(width), px(height))));
+            ui.frame().await;
+        }
+        ui.update(|music, win, cx| {
+            assert_row_visible(
+                &music.player_page.queue_scroll,
+                29,
+                music.up_next_layout().rows(),
+            );
+            win.resize(size(px(390.), px(640.)));
+            music.player_page.sheet_open = true;
+            cx.notify();
+        });
         ui.frame().await;
         ui.update(|music, _, cx| {
             let scroll = &music.player_page.queue_scroll;
             assert_row_visible(scroll, 29, music.up_next_layout().rows());
-            scroll.scroll_to_item_strict(0, gpui::ScrollStrategy::Top);
+            scroll.scroll_to_item_strict(15, gpui::ScrollStrategy::Top);
             cx.notify();
         });
         ui.frame().await;
         ui.update(|_, win, _| win.resize(size(px(1200.), px(480.))));
         ui.frame().await;
         ui.update(|music, _, _| {
-            let state = music.player_page.queue_scroll.0.borrow();
-            assert_eq!(
-                state.base_handle.offset().y,
-                px(0.),
-                "lost the user's place"
+            assert_row_visible(
+                &music.player_page.queue_scroll,
+                15,
+                music.up_next_layout().rows(),
             );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated X11 desktop at 150% scale"]
+fn dragging_a_queue_row_at_fractional_scale() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, win, cx| {
+            assert_eq!(win.scale_factor(), 1.5);
+            win.resize(size(px(1100.), px(660.)));
+            music
+                .library
+                .queue
+                .replace(crate::app::sync::tests::page(240, false).tracks(), 200);
+            music.toggle_player_page(cx);
+            music.select_player_tab(PlayerTab::UpNext, cx);
+        });
+        ui.frame().await;
+        let origin = ui.update(|music, _, _| music.player_page.queue_bounds.get().origin);
+        // Song 201 starts at the list origin. Drag Song 202 down two rows.
+        let from = origin + point(px(92.), px(85.));
+        let to = origin + point(px(92.), px(199.));
+        ui.hover(from).await;
+        ui.press(from).await;
+        ui.drag_to(to).await;
+        ui.release(to);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            let queue = &music.library.queue;
+            assert_eq!(queue.tracks[203].title, "Song 202");
+            assert_eq!(queue.index, Some(200));
         });
     })
 }

@@ -189,7 +189,7 @@ impl Music {
                                 view.player_page
                                     .queue_bounds
                                     .set(rect.intersect(&window.content_mask().bounds));
-                                view.follow_current_row(rect.size.height);
+                                view.follow_current_row(rect.size.height, window);
                             }),
                             |_, _, _, _| {},
                         )
@@ -664,7 +664,7 @@ impl Music {
             .y;
         point(
             bounds.left(),
-            bounds.top() + scrolled + px(self.up_next_row_height() * row as f32),
+            bounds.top() + scrolled + self.player_page.queue_row_height * row as f32,
         )
     }
 
@@ -1115,7 +1115,11 @@ impl Music {
 
     /// When another song starts, music.youtube.com centers its row if the row is out
     /// of view and leaves the list alone otherwise, even after the list was scrolled away.
-    fn follow_current_row(&mut self, below_header: Pixels) {
+    fn follow_current_row(&mut self, below_header: Pixels, window: &Window) {
+        // GPUI snaps each row to device pixels. Even a fraction of a pixel
+        // per row can put a drag target many songs away in a long queue.
+        let row = window.pixel_snap(px(self.up_next_row_height()));
+        let old_row = std::mem::replace(&mut self.player_page.queue_row_height, row);
         let queue = &self.library.queue;
         let (Some(index), Some(current)) = (queue.index, queue.current()) else {
             return;
@@ -1124,49 +1128,52 @@ impl Music {
             .player_page
             .followed
             .replace((index, current.id.clone()));
-        // Removing or moving a row above the song shifts its index without starting
-        // another song. Only a different song, or another copy of it, is followed.
-        let same_song = previous.is_some_and(|(row, id)| {
-            id == current.id
-                && (row == index || queue.tracks.get(row).is_none_or(|track| track.id != id))
-        });
         let scroll = self.player_page.queue_scroll.0.borrow();
-        // A scroll asked for this frame, such as opening the page or moving focus, wins.
-        // The stacked page, which scrolls as a whole on the web, doesn't follow at all.
-        if scroll.deferred_scroll_to_item.is_some() || self.player_page.stacked {
+        // Opening the page or moving keyboard focus takes priority.
+        if scroll.deferred_scroll_to_item.is_some() {
             return;
         }
-        // Rows start below the header, which scrolls away with them, so the web's
-        // viewport is the header plus GPUI's padded list area.
-        let header = self.player_page.queue_header.get();
-        let row = px(self.up_next_row_height());
-        let row_top = row * index as f32;
+        // Moving a row above this song can change its index without starting a
+        // new song. A different copy of the same song still counts as a change.
+        let same_song = previous.is_some_and(|(old_index, id)| {
+            id == current.id
+                && (old_index == index
+                    || queue
+                        .tracks
+                        .get(old_index)
+                        .is_none_or(|track| track.id != id))
+        });
         let offset = scroll.base_handle.offset();
-        let top = -offset.y;
-        let bottom = row_top + row - top;
+        let mut top = -offset.y;
+        // Preserve the first visible row when the layout or display scale changes.
+        if old_row > px(0.) && old_row != row {
+            top = row * (top / old_row);
+        }
+        let header = self.player_page.queue_header.get();
+        let row_top = row * index as f32;
+        let bottom = row * (index + 1) as f32;
         if same_song {
-            // Before the list lays out, the handle still has the old height. Only
-            // follow a row that the resize itself would push below the player.
+            // Only correct clipping caused by the resize itself, even when the
+            // player passes through the stacked layout on its way to a wide one.
             if self.player_page.reorder.is_none()
-                && bottom > below_header
-                && scroll
-                    .last_item_size
-                    .is_some_and(|old| bottom <= old.item.height)
+                && bottom > top + below_header
+                && scroll.last_item_size.is_some_and(|old| {
+                    let previous_bottom = old_row * (index + 1) as f32 + offset.y;
+                    window.pixel_snap(previous_bottom - old.item.height) <= px(0.)
+                })
             {
-                scroll
-                    .base_handle
-                    .set_offset(point(offset.x, below_header - row_top - row));
+                top = bottom - below_header;
             }
-            return;
+        } else if !self.player_page.stacked
+            && (row_top < top - header || bottom > top + below_header)
+        {
+            let end = (row * self.up_next_layout().rows() as f32 - below_header).max(px(0.));
+            let centered = row_top + (row + header - below_header) / 2.;
+            top = centered.clamp(px(0.), end);
         }
-        if row_top >= top - header && bottom <= below_header {
-            return;
+        if top != -offset.y {
+            scroll.base_handle.set_offset(point(offset.x, -top));
         }
-        let end = (row * self.up_next_layout().rows() as f32 - below_header).max(px(0.));
-        let centered = row_top + (row + header - below_header) / 2.;
-        scroll
-            .base_handle
-            .set_offset(point(offset.x, -centered.clamp(px(0.), end)));
     }
 
     fn autoscroll_queue(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1193,7 +1200,6 @@ impl Music {
     }
 
     fn retarget_queue_row(&mut self) {
-        let height = self.up_next_row_height();
         let Some(reorder) = &mut self.player_page.reorder else {
             return;
         };
@@ -1205,7 +1211,7 @@ impl Music {
         let scroll = self.player_page.queue_scroll.0.borrow();
         let handle = &scroll.base_handle;
         let scrolled = handle.offset().y.clamp(-handle.max_offset().y, px(0.));
-        let row = f32::from(position.y - bounds.top() - scrolled) / height;
+        let row = (position.y - bounds.top() - scrolled) / self.player_page.queue_row_height;
         let last = self.library.queue.tracks.len().saturating_sub(1);
         reorder.to = (row.max(0.) as usize).min(last);
     }
