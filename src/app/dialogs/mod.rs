@@ -722,6 +722,16 @@ impl Music {
         }
     }
 
+    /// Scrollable menu and index of its first action. More menus start with a hidden title.
+    pub(in crate::app) fn scrollable_menu(&self) -> Option<(&ScrollHandle, usize)> {
+        let first = match self.overlay_kind()? {
+            menu if menu.is_more_menu() => 1,
+            Overlay::SettingChoices(..) | Overlay::CountryPicker(_) => 0,
+            _ => return None,
+        };
+        Some((&self.menu_scroll, first))
+    }
+
     pub(in crate::app) fn move_overlay_focus(
         &mut self,
         backward: bool,
@@ -787,14 +797,8 @@ impl Music {
         if to_category.is_some() || (backward && from_category.is_some()) {
             self.settings_category_stop = to_category;
         }
-        // A menu's scroll children start with its hidden title.
-        let menu_preamble = match self.overlay_kind() {
-            Some(Overlay::Track { .. } | Overlay::Collection(_) | Overlay::Selection) => Some(1),
-            Some(Overlay::SettingChoices(..) | Overlay::CountryPicker(_)) => Some(0),
-            _ => None,
-        };
-        if let Some(preamble) = menu_preamble {
-            self.menu_scroll.scroll_to_item(next + preamble);
+        if let Some((scroll, first)) = self.scrollable_menu() {
+            scroll.scroll_to_item(next + first);
             cx.notify();
         }
         if matches!(self.overlay_kind(), Some(Overlay::Chapters(_))) {

@@ -2537,6 +2537,23 @@ fn compact_playlist_menu_focus_reveals_the_last_action() -> anyhow::Result<()> {
             assert_eq!(view.menu_scroll.offset().y, px(0.));
             assert!(visible(view, first));
         });
+        if crate::app::scrolling::scrollbars_always_shown() {
+            let menu = ui.update(|view, _, _| view.menu_scroll.bounds());
+            let start = point(menu.right() - px(4.), menu.top() + px(16.));
+            let end = point(start.x, menu.bottom() - px(4.));
+            ui.hover(start).await;
+            ui.press(start).await;
+            ui.drag_to(end).await;
+            ui.release(end);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.overlay.is_some());
+                assert!(
+                    visible(view, last),
+                    "Dragging the menu scrollbar must reveal the last action"
+                );
+            });
+        }
         ui.key("escape").await;
     })
 }
