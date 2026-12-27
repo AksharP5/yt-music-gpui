@@ -1444,6 +1444,38 @@ fn clicking_an_artist_credit_leaves_no_tooltip_on_the_artist_page() -> anyhow::R
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn revealing_more_on_a_song_never_shows_the_artists_tooltip() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            cx.set_global(ShownHint::default());
+            win.resize(size(px(1200.), px(750.)));
+            view.account = None;
+            view.library.liked = page(12, false).tracks().into();
+            view.navigate(Route::Liked, cx);
+        });
+        ui.frame().await;
+        // The artist line gives up this space when the row reveals its buttons.
+        let tooltip = async |ui: &mut NativeWindow<'_>, x| {
+            ui.hover(point(px(x), px(250.))).await;
+            ui.cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            ui.frame().await;
+            ui.cx.update(|cx| cx.global_mut::<ShownHint>().0.take())
+        };
+        if let Some(label) = tooltip(&mut ui, 1002.).await {
+            assert_eq!(label, "More options");
+        }
+        assert_eq!(
+            tooltip(&mut ui, 1003.).await.as_deref(),
+            Some("More options")
+        );
+    })
+}
+
 /// During the tooltip delay, resizing moves Repeat and clicking it changes the label.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]

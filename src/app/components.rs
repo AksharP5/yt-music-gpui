@@ -892,6 +892,13 @@ struct Hint {
 }
 impl Render for Hint {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Revealing buttons can shrink a song's text while its tooltip is pending.
+        // GPUI checks the bounds from the original mouse move.
+        if !window.last_input_was_touch()
+            && !self.state.anchor.get().contains(&window.mouse_position())
+        {
+            return Empty.into_any_element();
+        }
         let text = self.state.text.borrow().clone();
         if self.dismissed.as_ref() == Some(&text) {
             return Empty.into_any_element();
