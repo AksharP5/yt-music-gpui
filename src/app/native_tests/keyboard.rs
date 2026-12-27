@@ -4370,8 +4370,23 @@ fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
             (px(0.), false),
             "on open"
         );
-        // Tab passes the close button and the eight apps.
-        for _ in 0..10 {
+        // Tab past Close to Reddit, then shrink the row from four apps to three.
+        for _ in 0..7 {
+            ui.key("tab").await;
+        }
+        ui.update(|_, window, _| window.resize(size(px(360.), px(480.))));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let strip = &view.overlay_scroll;
+            let reddit = strip.bounds_for_item(5).expect("Reddit");
+            assert!(
+                reddit.left() + strip.offset().x >= strip.bounds().left()
+                    && reddit.right() + strip.offset().x <= strip.bounds().right(),
+                "The focused sharing app must stay visible"
+            );
+        });
+        // Pinterest, LinkedIn, then the link.
+        for _ in 0..3 {
             ui.key("tab").await;
         }
         assert_eq!(
@@ -4402,6 +4417,22 @@ fn a_long_share_link_shows_its_start() -> anyhow::Result<()> {
             px(0.),
             "Copy's selection shows the start"
         );
+
+        // Clicking the outer edge of Previous must scroll, not dismiss Share.
+        let (edge, before) = ui.update(|view, _, _| {
+            let strip = &view.overlay_scroll;
+            let bounds = strip.bounds();
+            (
+                gpui::point(bounds.left() - px(32.), bounds.top() + px(36.)),
+                strip.offset().x,
+            )
+        });
+        ui.click(edge, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay_kind(), Some(Overlay::Share(_))));
+            assert!(view.overlay_scroll.offset().x > before);
+        });
     })
 }
 
