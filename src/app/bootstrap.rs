@@ -48,38 +48,26 @@ pub(in crate::app) fn coalesce_player_event(batch: &mut Vec<PlayerEvent>, event:
     batch.push(event);
 }
 
+pub(super) struct StartupData {
+    pub(super) home: Option<HomePrefetch>,
+    pub(super) library: anyhow::Result<(Store, Library)>,
+}
+
 impl Music {
-    /// `home` is the guest Home or saved-account startup prefetch that `HomePrefetch::start`
-    /// began loading while GPUI opened the window, if any.
-    pub fn new(
+    pub(super) fn new(
         startup: Startup,
-        home: Option<HomePrefetch>,
+        data: Option<StartupData>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (session_prefetch, catalog_prefetch, startup_cache) = match home {
-            Some(prefetch) => {
-                let (session, catalog, startup_cache) = prefetch.split();
-                (session, Some(catalog), Some(startup_cache))
-            }
-            None => (None, None, None),
-        };
-        let restore_operation = session_prefetch
-            .as_ref()
-            .map(account::SessionPrefetch::operation);
-        Self::new_with_workers_and_operation(
+        Self::initialize(
             startup,
-            restore_operation,
-            startup_cache,
+            data,
             window,
             cx,
             Player::new,
-            move |session| account::start_with_prefetch(session, session_prefetch),
-            |cx| {
-                let prefetch = catalog_prefetch
-                    .and_then(|prefetch| prefetch.for_content(crate::catalog::content_settings()));
-                CatalogRequests::start(cx, prefetch)
-            },
+            account::start_with_prefetch,
+            CatalogRequests::start,
         )
     }
 
@@ -98,40 +86,49 @@ impl Music {
         ),
         start_catalog: impl FnOnce(&mut Context<Self>) -> CatalogRequests,
     ) -> Self {
-        Self::new_with_workers_and_operation(
+        Self::initialize(
             startup,
-            None,
             None,
             window,
             cx,
             start_player,
-            start_account,
-            start_catalog,
+            |session, _| start_account(session),
+            |cx, _| start_catalog(cx),
         )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal constructor accepting test worker overrides and startup prefetch handles"
-    )]
-    fn new_with_workers_and_operation(
+    fn initialize(
         startup: Startup,
-        restore_operation: Option<Operation>,
-        startup_cache: Option<StartupPageCache>,
+        data: Option<StartupData>,
         window: &mut Window,
         cx: &mut Context<Self>,
         start_player: impl FnOnce(PlayerOptions) -> anyhow::Result<Player>,
         start_account: impl FnOnce(
             SharedSession,
+            Option<account::SessionPrefetch>,
         ) -> (
             async_channel::Sender<account::Command>,
             async_channel::Receiver<account::Event>,
             account::Worker,
         ),
-        start_catalog: impl FnOnce(&mut Context<Self>) -> CatalogRequests,
+        start_catalog: impl FnOnce(&mut Context<Self>, Option<CatalogPrefetch>) -> CatalogRequests,
     ) -> Self {
         let search = Self::search_box(None, window, cx);
-        let (store, library, error) = match Store::load() {
+        let StartupData { home, library } = data.unwrap_or_else(|| StartupData {
+            home: None,
+            library: Store::load(),
+        });
+        let (session_prefetch, catalog_prefetch, startup_cache) = match home {
+            Some(prefetch) => {
+                let (session, catalog, startup_cache) = prefetch.split();
+                (session, Some(catalog), Some(startup_cache))
+            }
+            None => (None, None, None),
+        };
+        let restore_operation = session_prefetch
+            .as_ref()
+            .map(account::SessionPrefetch::operation);
+        let (store, library, error) = match library {
             Ok((s, l)) => (Some(s), l, None),
             Err(e) => (None, Library::new(), Some(format!("{e:#}"))),
         };
@@ -160,7 +157,8 @@ impl Music {
             writer
         });
         let session = auth::shared(None);
-        let (account_commands, account_events, account_worker) = start_account(session.clone());
+        let (account_commands, account_events, account_worker) =
+            start_account(session.clone(), session_prefetch);
         let account_operation =
             (auth::ACCOUNT_LOGIN_ENABLED && startup != Startup::Guest).then(|| {
                 let operation = if startup == Startup::Restore {
@@ -222,7 +220,9 @@ impl Music {
         };
         let mut error = player_startup_error.clone().or(error);
         let (artwork, loaded) = Artwork::new();
-        let catalog_requests = start_catalog(cx);
+        let catalog_prefetch = catalog_prefetch
+            .and_then(|prefetch| prefetch.for_content(crate::catalog::content_settings()));
+        let catalog_requests = start_catalog(cx, catalog_prefetch);
         let PlaybackChannels {
             playback_jobs,
             playback_generation,
@@ -650,6 +650,12 @@ impl Music {
                 // more frame loads libmpv only after the first frame presents and
                 // the GPU driver is loaded, even when offline or before Home loads.
                 window.on_next_frame(move |_, cx| {
+                    // Opening the renderer alongside a large library leaves temporary
+                    // allocations resident. Return them off the UI thread after first paint.
+                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                    cx.background_executor()
+                        .spawn(async { crate::player::release_freed_memory() })
+                        .detach();
                     let _ = music.update(cx, |view, _| {
                         if let Some(player) = &view.player {
                             player.load();
