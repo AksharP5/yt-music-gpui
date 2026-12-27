@@ -868,6 +868,73 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn an_edited_playlist_shows_its_new_privacy_and_links() -> anyhow::Result<()> {
+    use super::navigation::{deliver_page, take_page_request};
+    use crate::account::{Effect, Event, Mutation, Privacy};
+    use crate::catalog::{BrowseLink, parse_page};
+    use serde_json::json;
+
+    let playlist = |privacy: &str, before: &str, url: &str| {
+        parse_page(
+            &json!({"contents":[],"header":{"musicEditablePlaylistDetailHeaderRenderer":{
+                "editHeader":{"musicPlaylistEditHeaderRenderer":{"privacy":privacy}},
+                "header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"runs":[{"text":"Mix"}]},
+                    "subtitle":{"runs":[{"text":format!("Playlist • {privacy}")}]},
+                    "description":{"musicDescriptionShelfRenderer":{"description":{"runs":[
+                        {"text":before},
+                        {"text":url,"navigationEndpoint":{"urlEndpoint":{"url":url}}}
+                    ]}}}
+                }}
+            }}}),
+            "Playlist",
+        )
+        .unwrap()
+    };
+    check_cache_window(async move |mut ui| {
+        ui.update(|view, window, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPLmix", "Mix"));
+            let original = playlist("PRIVATE", "Songs from ", "https://old.example/");
+            view.page = original.clone();
+            view.rebuild_rows();
+            view.revalidate_page(cx);
+            let older_read = take_page_request(view);
+            let edited = playlist("PUBLIC", "More at ", "https://new.example/");
+            view.account_event(
+                Event::Applied {
+                    session: view.account.as_ref().unwrap().session.clone(),
+                    mutation: Box::new(Mutation::EditPlaylist {
+                        id: "PLmix".into(),
+                        title: "Mix".into(),
+                        // YouTube drops the space the form sent first.
+                        description: " More at https://new.example/".into(),
+                        privacy: Privacy::Public,
+                    }),
+                    result: Ok(Effect::EditedPlaylist(Box::new(edited))),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+            let check = |page: &crate::catalog::Page| {
+                let header = page.header.as_ref().unwrap();
+                assert_eq!(header.subtitle, "Playlist • PUBLIC");
+                let [(range, url)] = &header.description_links[..] else {
+                    panic!("expected only the new link");
+                };
+                assert_eq!(url.as_str(), "https://new.example/");
+                assert_eq!(page.description.get(range.clone()), Some(url.as_str()));
+            };
+            check(&view.page);
+            // A read sent before the edit must not bring the old details back.
+            deliver_page(view, older_read, Ok(original), cx);
+            check(&view.page);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
