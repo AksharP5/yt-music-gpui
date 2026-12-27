@@ -961,14 +961,6 @@ impl HintPlacement {
     }
 }
 
-impl IntoElement for HintPlacement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for HintPlacement {
     type RequestLayoutState = LayoutId;
     type PrepaintState = Bounds<Pixels>;
@@ -1176,14 +1168,6 @@ pub(in crate::app) enum PressFeedback {
     Icon,
     Shape,
     OnLight,
-}
-
-impl IntoElement for PressFeedback {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for PressFeedback {
@@ -1751,14 +1735,6 @@ impl Element for ClampedText {
             }
             origin.y += line.size(layout.line_height).height;
         }
-    }
-}
-
-impl IntoElement for ClampedText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
