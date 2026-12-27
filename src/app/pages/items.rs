@@ -1380,20 +1380,17 @@ impl Music {
         div()
             .id(("quick-controls", id))
             .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .items_center()
             .h(px(36.))
             .overflow_hidden()
+            .pr(px(8.))
             .w(px(if keyboard_controls { WIDTH } else { 8. }))
             .group_hover(group, |style| style.w(px(WIDTH)))
-            .child(
-                div()
-                    .w(px(WIDTH))
-                    .pr(px(8.))
-                    .flex()
-                    .items_center()
-                    .child(like)
-                    .child(dislike.ml(px(2.5)))
-                    .child(menu.size(px(36.)).opacity(1.).ml(px(16.))),
-            )
+            .child(like)
+            .child(dislike.ml(px(2.5)))
+            .child(menu.size(px(36.)).opacity(1.).ml(px(16.)))
             .into_any_element()
     }
 
@@ -2372,6 +2369,10 @@ impl Music {
                 style == RowStyle::Search && track.details.episode.is_none(),
             )
         };
+        // The duration takes the buttons' place when the pointer leaves the row.
+        // Keep the menu anchored until the click on its action has finished.
+        let menu_id = ("track-menu", row_id).into();
+        let show_controls = keyboard_controls || self.open_menu_anchor(&menu_id).is_some();
         let table_controls = song_table && style == RowStyle::ArtistTable;
         let narrow = page.tier == Tier::Narrow;
         let duration = (style != RowStyle::Search && !(artist_table && !song_table)).then(|| {
@@ -2407,7 +2408,7 @@ impl Music {
                     .justify_center()
                     .cursor_pointer()
                     .hover(|checkbox| checkbox.bg(gpui::white().opacity(0.1)))
-                    .when(!selecting && !keyboard_controls, |checkbox| {
+                    .when(!selecting && !show_controls, |checkbox| {
                         checkbox
                             .invisible()
                             .group_hover("music-row", |style| style.visible())
@@ -2431,7 +2432,7 @@ impl Music {
                 .text_color(self.theme.muted)
                 .child(
                     div()
-                        .when(keyboard_controls || selecting, |text| text.invisible())
+                        .when(show_controls || selecting, |text| text.invisible())
                         .group_hover("music-row", |style| style.invisible())
                         .child(duration),
                 )
@@ -2442,7 +2443,7 @@ impl Music {
             // Only the checkbox needs the duration's space while the buttons show.
             let width = px(if selectable { 28. } else { 0. });
             cell.id(("row-duration", row_id))
-                .when(keyboard_controls, |cell| cell.w(width))
+                .when(show_controls, |cell| cell.w(width))
                 .group_hover("music-row", move |cell| cell.w(width))
                 .into_any_element()
         });
@@ -2471,7 +2472,7 @@ impl Music {
             TrackControls::MenuOnly => {
                 let menu_track = track;
                 let menu = self
-                    .row_menu_button(("track-menu", row_id), cx, move |view, window, cx| {
+                    .row_menu_button(menu_id, cx, move |view, window, cx| {
                         view.open_track_menu((*menu_track).clone(), Some(index), window, cx);
                     })
                     .size(px(36.));
@@ -2509,7 +2510,7 @@ impl Music {
                 let menu_track = track.clone();
                 let menu_like = like_focus.clone();
                 let menu = self
-                    .row_menu_button(("track-menu", row_id), cx, move |view, window, cx| {
+                    .row_menu_button(menu_id, cx, move |view, window, cx| {
                         view.open_track_menu((*menu_track).clone(), Some(index), window, cx);
                         if let Some(overlay) = &mut view.overlay {
                             overlay.menu_tab_target = Some(menu_like.clone());
@@ -2530,7 +2531,7 @@ impl Music {
                         } else {
                             self.theme.bg
                         })
-                        .opacity(if keyboard_controls { 1. } else { 0. })
+                        .opacity(if show_controls { 1. } else { 0. })
                         .group_hover("music-row", |style| style.opacity(1.))
                         .child(like)
                         .child(dislike.ml(px(2.5)))
@@ -2541,14 +2542,12 @@ impl Music {
                         .id(("track-controls", row_id))
                         .h(px(36.))
                         .overflow_hidden()
-                        .w(px(if keyboard_controls || reserve {
+                        .w(px(if show_controls || reserve {
                             controls_width
                         } else {
                             0.
                         }))
-                        .when(reserve && !keyboard_controls, |controls| {
-                            controls.opacity(0.)
-                        })
+                        .when(reserve && !show_controls, |controls| controls.opacity(0.))
                         .group_hover("music-row", move |style| {
                             style.w(px(controls_width)).opacity(1.)
                         })

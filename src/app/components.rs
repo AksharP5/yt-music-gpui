@@ -1323,6 +1323,13 @@ impl Music {
         self.more_trigger(id, self.theme.text, hover, cx, open)
     }
 
+    pub(in crate::app) fn open_menu_anchor(&self, id: &ElementId) -> Option<&HintAnchor> {
+        match self.overlay.as_ref()?.placement.as_ref()? {
+            OverlayPlacement::MoreButton(opener, bounds) if opener == id => Some(bounds),
+            _ => None,
+        }
+    }
+
     fn more_trigger(
         &self,
         id: impl Into<ElementId>,
@@ -1332,16 +1339,9 @@ impl Music {
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let id = id.into();
-        let (bounds, menu_open) = match self
-            .overlay
-            .as_ref()
-            .and_then(|overlay| overlay.placement.as_ref())
-        {
-            Some(OverlayPlacement::MoreButton(opener, bounds)) if *opener == id => {
-                (bounds.clone(), true)
-            }
-            _ => (Rc::default(), false),
-        };
+        let anchor = self.open_menu_anchor(&id);
+        let menu_open = anchor.is_some();
+        let bounds = anchor.cloned().unwrap_or_default();
         let measured = bounds.clone();
         let music = cx.entity_id();
         let press = Rc::new({

@@ -450,8 +450,8 @@ pub struct TrackDetails {
     /// Saved with the queue, so a restored queue keeps its badges.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub explicit: bool,
-    /// Video and episode frames are 16:9 and must not be cropped square.
-    #[serde(skip)]
+    /// Wide frames also identify tracks that offer Song and Video before details load.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wide_thumbnail: bool,
     #[serde(skip)]
     pub rank: Option<ChartRank>,
