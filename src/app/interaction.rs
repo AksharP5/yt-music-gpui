@@ -39,7 +39,7 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Decrease volume", "-"),
             ("Toggle mute", "m"),
             ("Toggle queue/expanded player", "q"),
-            ("Close the top dialog or panel", "ESC"),
+            ("Close a dialog or panel, or clear selection", "ESC"),
             ("Toggle full screen", "f"),
             ("Toggle mini player", "CTRL/CMD + SHIFT + m"),
             ("Like current song", "+"),
@@ -581,7 +581,9 @@ impl Music {
                 if self.player_open {
                     self.close_player_page();
                     cx.notify();
+                    return;
                 }
+                self.clear_selection(cx);
             }
             ("?", _) | ("/", true) => self.open_overlay(Overlay::Help, window, cx),
             _ => {}

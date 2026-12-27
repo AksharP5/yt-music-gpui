@@ -186,7 +186,7 @@ impl Music {
                             tinted_button(
                                 "selection-dismiss",
                                 "close",
-                                "Close or remove",
+                                "Clear selection",
                                 rgb(CHECKBOX),
                                 theme,
                             )
