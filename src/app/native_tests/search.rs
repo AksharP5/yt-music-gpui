@@ -337,6 +337,31 @@ fn the_last_song_scrolls_clear_of_the_selection_bar() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn escape_closes_the_selection_menu_before_clearing_the_songs() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.navigate_with_page(
+                Route::Browse(crate::catalog::BrowseLink::new("VLPLrepeat", "Songs")),
+                Some(repeated_songs(true)),
+                cx,
+            );
+            let song = view.row_at(0).track().unwrap().clone();
+            view.toggle_selected(&song, cx);
+            view.open_overlay(crate::app::Overlay::Selection, window, cx);
+        });
+        ui.frame().await;
+        ui.key("escape").await;
+        ui.update(|view, _, _| {
+            assert!(view.overlay.is_none());
+            assert_eq!(view.selected_songs.len(), 1);
+        });
+        ui.key("escape").await;
+        ui.update(|view, _, _| assert!(view.selected_songs.is_empty()));
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn repeated_playlist_songs_select_and_play_independently() -> anyhow::Result<()> {
     check_repeated_songs(true)
 }
