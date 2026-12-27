@@ -3,8 +3,10 @@ use crate::player::{AudioDevice, AudioQuality, Equalizer, PlaybackSpeed, VideoQu
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    borrow::Borrow,
+    collections::{HashSet, VecDeque},
     fs,
+    hash::{Hash, Hasher},
     io::{BufWriter, Write},
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
@@ -35,20 +37,43 @@ pub(crate) fn shared_tracks(tracks: impl IntoIterator<Item = Track>) -> SharedTr
     Arc::new(tracks.into_iter().map(Arc::new).collect())
 }
 
-/// Guest likes keep newest-first order on disk. Only the UI needs the membership index.
+/// Guest likes are keyed by video ID, even when a queued copy has newer details.
+struct LikedTrack(Arc<Track>);
+
+impl Borrow<str> for LikedTrack {
+    fn borrow(&self) -> &str {
+        &self.0.id
+    }
+}
+
+impl PartialEq for LikedTrack {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+impl Eq for LikedTrack {}
+
+impl Hash for LikedTrack {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.id.hash(state);
+    }
+}
+
+/// The file and pending saves only need the songs in newest-first order.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct LikedSongs {
     tracks: SharedTracks,
     #[serde(skip)]
-    ids: OnceLock<HashSet<String>>,
+    by_id: OnceLock<HashSet<LikedTrack>>,
 }
 
 impl Clone for LikedSongs {
     fn clone(&self) -> Self {
         Self {
             tracks: self.tracks.clone(),
-            ids: OnceLock::new(),
+            by_id: OnceLock::new(),
         }
     }
 }
@@ -58,7 +83,7 @@ impl From<Vec<Track>> for LikedSongs {
     fn from(tracks: Vec<Track>) -> Self {
         Self {
             tracks: shared_tracks(tracks),
-            ids: OnceLock::new(),
+            by_id: OnceLock::new(),
         }
     }
 }
@@ -72,10 +97,13 @@ impl LikedSongs {
         self.tracks.clone()
     }
 
+    fn by_id(&self) -> &HashSet<LikedTrack> {
+        self.by_id
+            .get_or_init(|| self.tracks.iter().cloned().map(LikedTrack).collect())
+    }
+
     pub fn contains(&self, id: &str) -> bool {
-        self.ids
-            .get_or_init(|| self.iter().map(|t| t.id.clone()).collect())
-            .contains(id)
+        self.by_id().contains(id)
     }
 
     pub(crate) fn playable(&self) -> SharedTracks {
@@ -106,23 +134,25 @@ impl LikedSongs {
                 row += 1;
                 true
             });
-            if let Some(ids) = self.ids.get_mut() {
-                ids.remove(&track.id);
+            if let Some(index) = self.by_id.get_mut() {
+                index.remove(track.id.as_str());
             }
             false
         } else {
-            if let Some(ids) = self.ids.get_mut() {
-                ids.insert(track.id.clone());
-            }
             // A like belongs to the song, not to an occurrence in a playlist.
             let mut track = track.clone();
             track.details.set_video_id = None;
-            tracks.insert(0, Arc::new(track));
+            let track = Arc::new(track);
+            if let Some(index) = self.by_id.get_mut() {
+                index.insert(LikedTrack(track.clone()));
+            }
+            tracks.insert(0, track);
             true
         }
     }
 
     pub(crate) fn clear_account_state(&mut self) {
+        self.by_id.take();
         clear_track_accounts(&mut self.tracks);
     }
 }
@@ -651,14 +681,9 @@ impl Store {
         // Shuffling the queue or removing a like moves songs to different rows.
         // An ID finds a candidate, but the queue may have newer details.
         if !library.liked.tracks.is_empty() && !library.queue.tracks.is_empty() {
-            let likes: HashMap<_, _> = library
-                .liked
-                .tracks
-                .iter()
-                .map(|track| (&track.id, track))
-                .collect();
+            let likes = library.liked.by_id();
             for queued in library.queue.tracks_mut() {
-                if let Some(&liked) = likes.get(&queued.id)
+                if let Some(LikedTrack(liked)) = likes.get(queued.id.as_str())
                     && queued == liked
                 {
                     *queued = liked.clone();
