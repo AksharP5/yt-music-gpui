@@ -20,12 +20,15 @@ The resume and Next tests each ran seven times via MPRIS with muted output. The 
 
 ## Playback controls
 
-| Median time from keypress to the next frame | v0.2.94 | v0.2.95 |
+| Keypress to next frame, median | GPUI 0.3.12 | GPUI 0.3.13 |
 | --- | ---: | ---: |
-| Seek forward five seconds (`Right`) | 4.84&nbsp;ms | **3.63&nbsp;ms** |
-| Change repeat mode (`r`) | 4.77&nbsp;ms | **3.60&nbsp;ms** |
+| Seek forward five seconds | 3.59 ms | **2.05 ms** |
+| Change repeat mode | 3.46 ms | **2.11 ms** |
+| Adjust volume | 3.48 ms | **1.95 ms** |
 
-We alternated the published Linux builds for six runs each with 10,000 songs liked and queued. Each run started on Liked Music, paused and offline in guest mode. We timed 20 presses of `Right` and 12 of `r` from the Wayland key event to the next frame submitted to Sway (1200 × 750). We checked each position and repeat mode through MPRIS.
+[GPUI now sorts focus targets when you press Tab](https://github.com/AksharP5/yt-music-gpui/pull/1344). Across all three controls, the 95th percentile fell from 4.98 to 3.05 ms. The new build took 10 ms longer to submit its first frame (247 ms) and used 13 MiB more memory at startup (258 MiB PSS).
+
+We alternated [the previous Linux build](https://github.com/AksharP5/yt-music-gpui/commit/2960d181bfddc05ce3c6a3d0abbdb1b8d3cb4c4c) and the [updated build](https://github.com/AksharP5/yt-music-gpui/commit/2eec7cc3a3a40556072fcd69a8e73af66ea54ef5) for eight runs each with 10,000 songs liked and queued. Both ran offline on Liked Music in guest mode. We timed 416 keypresses per build from the Wayland event to the next frame submitted to Sway (1200 × 750) and verified each change through MPRIS.
 
 After a volume change, the [library writer](https://github.com/AksharP5/yt-music-gpui/pull/1321) made **128 write calls** per save, down from 1,022. Both versions wrote 8.36 MB. These are medians over 24 saves per build on Btrfs.
 
