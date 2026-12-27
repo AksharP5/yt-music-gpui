@@ -1626,8 +1626,9 @@ fn song_menu_tracks_the_player_bar_and_stays_usable_when_it_folds() -> anyhow::R
         ui.update(|view, window, _| {
             let menu = view.menu_scroll.bounds();
             let ratings = view.rating_bounds.get();
-            assert_eq!(menu.bottom(), ratings.top() - px(8.));
-            assert_eq!(menu.left(), ratings.right() + px(16.));
+            // GPUI rounds anchored offsets to whole logical pixels.
+            assert!((menu.bottom() - (ratings.top() - px(8.))).abs() < px(1.));
+            assert!((menu.left() - (ratings.right() + px(16.))).abs() < px(1.));
             window.resize(size(px(480.), px(480.)));
         });
         ui.frame().await;

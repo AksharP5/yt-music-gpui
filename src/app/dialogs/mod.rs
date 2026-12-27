@@ -1426,7 +1426,9 @@ impl Music {
     ) -> AnyElement {
         let actions = actions.into_iter();
         let viewport = window.viewport_size();
-        let menu = size(px(MENU_WIDTH), px(34. + 48. * actions.len() as f32));
+        let border = window.pixel_snap(px(1.));
+        let height = px(32. + 48. * actions.len() as f32) + border * 2.;
+        let menu = size(px(MENU_WIDTH), height);
         let place = match self
             .overlay
             .as_ref()
@@ -2661,8 +2663,11 @@ fn menu_bounds(target: MenuTarget, menu: Size<Pixels>, viewport: Size<Pixels>) -
             ]
         }
     };
+    // Measure from the menu's origin so fractional button positions don't
+    // change the area of a fully visible menu and break ties between spots.
+    let bounds = Bounds::new(Point::default(), menu);
     let hidden = |origin: Point<Pixels>| {
-        let shown = window.intersect(&Bounds::new(origin, menu)).size;
+        let shown = bounds.intersect(&(window - origin)).size;
         f32::from(w) * f32::from(h) - f32::from(shown.width) * f32::from(shown.height)
     };
     let (_, origin) = spots
@@ -3089,6 +3094,17 @@ mod tests {
         assert_eq!(place(900.01373, 770.0118), [900., 344., 418.]);
         // As much room above as below: below, cut to the window.
         assert_eq!(place(900.01373, 400.0024), [908., 400., 400.]);
+    }
+
+    #[test]
+    fn a_fractional_button_position_keeps_the_menu_aligned_to_its_left_edge() {
+        let button = Bounds::new(point(px(897.1429), px(905.7143)), size(px(36.), px(36.)));
+        let placed = menu_bounds(
+            MenuTarget::Button(button),
+            size(px(MENU_WIDTH), px(562.)),
+            size(px(1600.), px(960.)),
+        );
+        assert_eq!(placed.left(), button.left());
     }
 
     #[test]
