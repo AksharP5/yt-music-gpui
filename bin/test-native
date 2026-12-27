@@ -40,7 +40,7 @@ fi
 
 # Compile once and invoke the test executable directly to avoid repeating cargo fingerprint
 # checks and tests/menu_bar.rs on every single native test process.
-test_bin=$(cargo test --locked --jobs "${CARGO_BUILD_JOBS:-2}" --no-run --bin yt-music-gpui --message-format=json |
+test_bin=$(cargo test --locked --jobs "${CARGO_BUILD_JOBS:-2}" --no-run --bin yt-music-gpui --message-format=json-render-diagnostics |
   python3 -c '
 import json, sys
 bins = [
@@ -52,10 +52,10 @@ bins = [
     and m.get("target", {}).get("name") == "yt-music-gpui"
     and m.get("executable")
 ]
-if not bins:
-    sys.exit("failed to locate yt-music-gpui test executable")
-print(bins[-1])
+if bins:
+    print(bins[-1])
 ')
+[[ -n $test_bin ]] || { echo "failed to locate yt-music-gpui test executable" >&2; exit 1; }
 
 mapfile -t native < <("$test_bin" --ignored --list | sed -n \
   -e '/^app::native_tests::/s/: test$//p' \
