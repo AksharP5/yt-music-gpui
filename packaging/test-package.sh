@@ -19,9 +19,10 @@ elif command -v dnf >/dev/null; then
     files=$(rpm -ql yt-music-gpui | grep yt-music-gpui)
     remove='dnf remove -y yt-music-gpui'
 else
-    if ! zypper --non-interactive --gpg-auto-import-keys refresh repo-oss; then
-        # Regional openSUSE mirrors can lag behind repomd.xml right after a
-        # Tumbleweed snapshot; fall back to openSUSE's direct content host.
+    # A mirror can serve a fresh Tumbleweed index before it has the RPMs.
+    # Retry downloads from the direct host, but run the install only once.
+    if ! zypper --non-interactive --gpg-auto-import-keys refresh repo-oss ||
+        ! zypper --non-interactive install --download-only --allow-unsigned-rpm /dist/yt-music-gpui-*.x86_64.rpm; then
         zypper --non-interactive modifyrepo --disable repo-oss
         zypper --non-interactive addrepo --refresh \
             https://downloadcontent.opensuse.org/tumbleweed/repo/oss/ repo-oss-direct
