@@ -788,7 +788,7 @@ struct SaveRequest {
     when: SaveWhen,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Preferences {
     repeat: Repeat,
     autoplay: bool,
@@ -919,6 +919,7 @@ impl LibraryWriter {
             .name("library-writer".into())
             .spawn(move || {
                 let mut current = initial;
+                let mut dirty = false;
                 loop {
                     let request = {
                         let mut pending = worker_queue
@@ -956,6 +957,7 @@ impl LibraryWriter {
                     };
                     if let Some(snapshot) = request.snapshot {
                         current = Some(*snapshot);
+                        dirty = true;
                     }
                     let library = match &mut current {
                         Some(library) => library,
@@ -968,13 +970,21 @@ impl LibraryWriter {
                         },
                     };
                     if let Some(preferences) = request.preferences {
+                        dirty |= preferences != Preferences::from(&*library);
                         preferences.apply(library);
                     }
                     if let Some((positions, last_position)) = request.positions {
+                        dirty |= last_position != library.last_position
+                            || !positions.same_snapshot(&library.positions);
                         library.positions = positions;
                         library.last_position = last_position;
                     }
-                    if let Err(error) = save(&store, library) {
+                    if !dirty && matches!(request.when, SaveWhen::AfterInput(_)) {
+                        continue;
+                    }
+                    let result = save(&store, library);
+                    dirty = result.is_err();
+                    if let Err(error) = result {
                         let _ = errors.send_blocking(format!("{error:#}"));
                     }
                 }
@@ -1399,6 +1409,64 @@ mod tests {
             "shutdown must write a pending checkpoint"
         );
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn reverted_input_leaves_the_file_alone_but_new_bookmarks_are_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let original = br#"{"volume":31}"#;
+        fs::write(&path, original).unwrap();
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        let (writer, errors) = LibraryWriter::with_initial(store, library.clone());
+        library.volume = 41.;
+        writer.save_preferences_after_input(&library);
+        library.volume = 31.;
+        writer.save_preferences_after_input(&library);
+        writer.save_seek(&library);
+        drop(writer);
+        assert!(errors.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        let (writer, errors) = LibraryWriter::with_initial(store, library.clone());
+        let mut episode = track("episode");
+        episode.details.episode = Some(Box::default());
+        episode.duration = Some(3600);
+        library.positions.set("guest", &episode, 75., 3600., false);
+        writer.save_seek(&library);
+        writer.save_preferences_after_input(&library);
+        drop(writer);
+        assert!(errors.is_empty());
+        let (_, saved) = Store::open(path).unwrap();
+        assert_eq!(saved.positions.get("guest", &episode), 75.);
+    }
+
+    #[test]
+    fn matching_settings_retry_a_failed_library_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let (store, mut library) = Store::open(path.clone()).unwrap();
+        let (failed, first_attempt) = std::sync::mpsc::channel();
+        let mut fail_once = true;
+        let (writer, errors) = LibraryWriter::with_save(store, move |store, library| {
+            if fail_once {
+                fail_once = false;
+                failed.send(())?;
+                anyhow::bail!("disk full");
+            }
+            store.save(library)
+        });
+        library.queue.replace(vec![track("first")], 0);
+        writer.save(&library);
+        first_attempt.recv_timeout(Duration::from_secs(5)).unwrap();
+        writer.save_preferences_after_input(&library);
+        drop(writer);
+        assert_eq!(errors.try_recv().unwrap(), "disk full");
+        assert_eq!(
+            Store::open(path).unwrap().1.queue.current().unwrap().id,
+            "first"
+        );
     }
 
     #[test]
