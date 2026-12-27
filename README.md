@@ -1,6 +1,6 @@
 # YouTube Music GPUI
 
-A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.92](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.92).
+A fast, native YouTube Music client for Linux, macOS and Windows, built with Rust and GPUI. Audio and video play through libmpv. The Linux executable is **26.0 MB** in [v0.2.93](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.93).
 
 | Linux guest mode | Median | Build |
 | --- | ---: | --- |
@@ -19,6 +19,8 @@ A fast, native YouTube Music client for Linux, macOS and Windows, built with Rus
 | Extra memory to open Library (5,000 saved albums) | 7.54&nbsp;MiB → **1.59&nbsp;MiB** | v0.2.88 → v0.2.89 |
 | [Library saves for 40 volume changes in one second](#volume-and-seeking) | 40 → **1** | v0.2.91 → v0.2.92 |
 | CPU time spent saving those changes (10,000 likes) | 112.5&nbsp;ms → **2.9&nbsp;ms** | v0.2.91 → v0.2.92 |
+| [First frame with 10,000 likes queued](#restoring-a-queue) | 275&nbsp;ms → **247&nbsp;ms** | v0.2.92 → v0.2.93 |
+| App memory after restoring that queue | 261.4&nbsp;MiB → **247.0&nbsp;MiB** | v0.2.92 → v0.2.93 |
 
 | [Save 5,000 songs](#saving-a-queue) · offline Linux tests | Before | In v0.2.90 |
 | --- | ---: | ---: |
@@ -188,7 +190,7 @@ When the mini player has focus, the playback shortcuts above work there too, alo
 
 ## Performance
 
-The startup and playback timings in the top table come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and both Home timings measure elapsed time from launch over eight runs each. Home can appear before artwork finishes loading.
+The first five timings in the top table come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and both Home timings measure elapsed time from launch over eight runs each. Home can appear before artwork finishes loading.
 
 The resume and Next tests each ran seven times via MPRIS with muted output. The resume test sent Play about five seconds after Home appeared and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
 
@@ -262,6 +264,20 @@ When you adjust the volume or seek before pressing Play, the player responds imm
 We alternated the published Linux builds offline in guest mode, running each test five times with 100 and 10,000 synthetic songs. We sent volume updates through MPRIS every 25 ms and spaced key presses 70 ms apart. We counted file replacements on a memory-backed filesystem and checked the saved values and song order after quitting.
 
 With 10,000 likes, the 40 volume changes wrote **1.90 MB** of library data, down from 75.86 MB. The CPU times above measure the library writer thread. The app responded to all 40 updates in both versions.
+
+### Restoring a queue
+
+In v0.2.93 the app [reads the saved library while the window opens](https://github.com/AksharP5/yt-music-gpui/pull/1273). A queued song shares memory with a song in Liked Music when their positions and details match.
+
+| Saved queue | First frame | App memory |
+| --- | ---: | ---: |
+| 100 likes in order | 254&nbsp;ms → 255&nbsp;ms | 225.3&nbsp;MiB → 227.7&nbsp;MiB |
+| 10,000 likes in order | 275&nbsp;ms → 247&nbsp;ms | 261.4&nbsp;MiB → 247.0&nbsp;MiB |
+| 10,000 songs outside the 10,000 likes | 315&nbsp;ms → 283&nbsp;ms | 261.0&nbsp;MiB → 263.4&nbsp;MiB |
+
+Each row compares v0.2.92 with v0.2.93. We alternated the published Linux builds in a 1200 × 750 Sway window, offline in guest mode with synthetic songs. The medians cover ten launches per build for matching lists and six for different lists.
+
+We timed from launch to the first frame sent to Wayland and sampled the app’s proportional set size (PSS) about 350 ms later. Every launch restored the last song at 0:43 with volume at 31% and left the saved file unchanged.
 
 ### Local operations
 
