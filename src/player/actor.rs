@@ -708,7 +708,10 @@ impl Actor<'_> {
         if options.full_lookup {
             self.recent.forget(&key);
         } else if reusable.is_none() {
-            reusable = self.recent.take(&key);
+            reusable = self
+                .recent
+                .take(&key)
+                .filter(|stream| !self.lookup_beats_hold(stream));
         }
         // Skip ["stop"] when loadfile replace will run immediately so mpv does not
         // tear down and reopen the audio output between tracks.
@@ -2630,9 +2633,11 @@ pub(super) mod tests {
     fn next_does_not_wait_for_an_ad_that_a_new_lookup_avoids() {
         let url = "https://music.youtube.com/watch?v=abcdefghijk";
         let held = "https://rr1.googlevideo.com/held";
-        for (hold, waits) in [
-            (Duration::from_millis(500), true),
-            (Duration::from_secs(12), false),
+        for (hold, waits, skipped) in [
+            (Duration::from_millis(500), true, false),
+            (Duration::from_secs(12), false, false),
+            // Back to a prepared song the listener had passed over.
+            (Duration::from_secs(12), false, true),
         ] {
             let (client, mut mpv) = IpcStream::pair().unwrap();
             let (commands, _received) = command_channel().unwrap();
@@ -2680,6 +2685,10 @@ pub(super) mod tests {
                     captions: None,
                 },
             };
+            if skipped {
+                let next = std::mem::replace(&mut actor.next, NextTrack::None);
+                actor.keep_prepared(next);
+            }
             actor
                 .play(
                     2,
