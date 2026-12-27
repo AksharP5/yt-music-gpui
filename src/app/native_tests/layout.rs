@@ -2211,6 +2211,37 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn home_reaches_the_queue_controls_in_a_short_tile() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(493.), px(253.)));
+            super::isolate_playback(view);
+            view.library.queue.replace(page(30, false).tracks(), 29);
+            view.library.autoplay = false;
+            view.toggle_player_page(cx);
+            view.player_page.sheet_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, _| {
+            let queue = view.player_page.queue_scroll.0.borrow();
+            let bounds = queue.base_handle.bounds();
+            let device = |y: Pixels| (f32::from(y) * win.scale_factor()).round();
+            assert!(
+                device(bounds.bottom()) <= device(win.viewport_size().height),
+                "{bounds:?}"
+            );
+        });
+        ui.key("home").await;
+        ui.frame().await;
+        ui.click(point(px(425.), px(166.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.library.autoplay, "Home reveals the Autoplay switch"));
+    })
+}
+
 /// A Hyprland tile can be shorter than the app's requested minimum. The video
 /// used to have zero height there, and the title covered the collapse button.
 #[test]
