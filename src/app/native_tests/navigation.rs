@@ -5165,12 +5165,16 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
             view.rebuild_rows();
             cx.notify();
         });
-        for (cancel, partial) in [
-            (None, false),
-            (Some("escape"), false),
-            (Some("?"), false),
-            (None, true),
-        ] {
+        enum Gesture {
+            Drop,
+            Escape,
+            ToggleHelp,
+            Resize,
+            UnloadedTail,
+        }
+        use Gesture::*;
+        for gesture in [Drop, Escape, ToggleHelp, Resize, UnloadedTail] {
+            let partial = matches!(gesture, UnloadedTail);
             if partial {
                 ui.update(|view, _, cx| {
                     view.page.continuation = Some(
@@ -5208,9 +5212,10 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
             ui.update(|_, _, cx| {
                 assert!(cx.has_active_drag(), "The grip must start a playlist drag");
             });
-            if let Some(key) = cancel {
-                ui.key(key).await;
-                if key == "?" {
+            match gesture {
+                Escape => ui.key("escape").await,
+                ToggleHelp => {
+                    ui.key("?").await;
                     ui.update(|view, _, _| {
                         assert!(matches!(view.overlay_kind(), Some(Overlay::Help)))
                     });
@@ -5219,9 +5224,15 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
                     ui.update(|view, _, _| assert!(view.overlay.is_none()));
                     ui.drag_to(target).await;
                 }
+                Resize => {
+                    ui.update(|_, window, _| window.resize(size(px(1240.), px(800.))));
+                    ui.frame().await;
+                    ui.drag_to(target).await;
+                }
+                Drop | UnloadedTail => {}
             }
             ui.release(target);
-            if cancel.is_some() || partial {
+            if !matches!(gesture, Drop) {
                 assert!(
                     submitted.is_empty(),
                     "An aborted drop must not submit a move"
