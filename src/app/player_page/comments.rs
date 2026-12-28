@@ -234,6 +234,20 @@ fn prune_focus<V>(focus: &mut HashMap<Control, V>, controls: &[(usize, Control)]
     });
 }
 
+fn like_label(comment: &Comment) -> Option<String> {
+    let count = if comment.vote == Vote::Like {
+        &comment.likes_liked
+    } else {
+        &comment.likes
+    };
+    match count.as_str() {
+        "" => None,
+        _ if comment.toolbar.like.is_some() => Some(count.clone()),
+        "1" => Some("1 like".into()),
+        _ => Some(format!("{count} likes")),
+    }
+}
+
 fn comment_text_width(panel: Pixels, depth: usize) -> Pixels {
     let avatar = if depth == 0 { 36. } else { 24. };
     (panel - px(comment_indent(depth) + avatar + 16. + COMMENT_END)).max(px(1.))
@@ -2332,7 +2346,7 @@ impl Music {
                         )
                     })
                     .children(image)
-                    .child(toolbar)
+                    .children(toolbar)
                     .children(editor)
                     .children(toggle),
             )
@@ -2381,16 +2395,21 @@ impl Music {
             .on_click(cx.listener(move |view, _, _, cx| view.navigate(route.clone(), cx)))
     }
 
-    /// Like, the count, Dislike and Reply, each only where YouTube sent its command.
-    fn comment_toolbar(&mut self, index: usize, comment: &Comment, cx: &mut Context<Self>) -> Div {
+    fn comment_toolbar(
+        &mut self,
+        index: usize,
+        comment: &Comment,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let state = &mut self.player_page.comments;
         let toolbar = &comment.toolbar;
         let vote = comment.vote;
-        let likes = if vote == Vote::Like {
-            &comment.likes_liked
-        } else {
-            &comment.likes
-        };
+        let likes = like_label(comment);
+        let has_actions =
+            toolbar.like.is_some() || toolbar.dislike.is_some() || toolbar.reply.is_some();
+        if !has_actions && likes.is_none() {
+            return None;
+        }
         let like = toolbar
             .like
             .is_some()
@@ -2433,23 +2452,16 @@ impl Music {
             .on_a11y_action(AccessibleAction::Click, assistive_press(cx, press.clone()))
             .on_click(cx.listener(move |view, _, window, cx| press(view, window, cx)))
         };
-        div()
+        let row = div()
             .mt(px(4.))
-            .ml(px(-8.))
-            .h(px(32.))
+            .when(like.is_some() || likes.is_none(), |row| row.ml(px(-8.)))
+            .when(has_actions, |row| row.h(px(32.)))
             .flex()
             .items_center()
             .text_size(px(12.))
             .line_height(px(18.))
             .children(like.map(|(focus, active)| thumb(true, focus, active)))
-            .when(!likes.is_empty(), |row| {
-                row.child(
-                    div()
-                        .mr(px(8.))
-                        .text_color(rgb(0xaaaaaa))
-                        .child(likes.clone()),
-                )
-            })
+            .children(likes.map(|label| div().mr(px(8.)).text_color(rgb(0xaaaaaa)).child(label)))
             .children(dislike.map(|(focus, active)| thumb(false, focus, active)))
             .children(reply.map(|focus| {
                 let open = move |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -2476,7 +2488,8 @@ impl Music {
                     .child("Reply")
                     .on_a11y_action(AccessibleAction::Click, assistive_press(cx, open.clone()))
                     .on_click(cx.listener(move |view, _, window, cx| open(view, window, cx)))
-            }))
+            }));
+        Some(row)
     }
 
     fn comment_image(
@@ -2787,6 +2800,23 @@ mod tests {
             Load::Initial,
         );
         assert_eq!(state.measured_count, 0);
+    }
+
+    #[test]
+    fn a_like_count_needs_a_label_without_the_button() {
+        let mut page = crate::comments::parse_page(
+            &serde_json::from_str(include_str!("../../fixtures/comments/replies.json")).unwrap(),
+            None,
+        )
+        .unwrap();
+        let comment = &mut page.comments[0].comment;
+        assert_eq!(super::like_label(comment).as_deref(), Some("1.2K likes"));
+        comment.likes = "1".into();
+        assert_eq!(super::like_label(comment).as_deref(), Some("1 like"));
+        comment.toolbar.like = Some(crate::comments::CommentAction::SignIn);
+        assert_eq!(super::like_label(comment).as_deref(), Some("1"));
+        comment.likes.clear();
+        assert_eq!(super::like_label(comment), None);
     }
 
     #[test]
