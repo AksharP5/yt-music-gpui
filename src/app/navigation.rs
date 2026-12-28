@@ -1230,7 +1230,7 @@ impl Music {
             return;
         }
         let pressed = self.pressed_playlist.take();
-        self.leave_page(&route);
+        let forward = self.leave_page(&route);
         let cached = self
             .page_cache
             .iter()
@@ -1279,6 +1279,7 @@ impl Music {
                     .chain(
                         self.back
                             .iter()
+                            .chain(&forward)
                             .rev()
                             .filter_map(|visit| visit.page.as_deref()),
                     ),
@@ -1371,7 +1372,7 @@ impl Music {
             PageRead::Skip => return,
             PageRead::Disk(key) => {
                 if let Some(id) = route.playlist_rows_id()
-                    && !self.back.iter().any(|visit| {
+                    && !self.back.iter().chain(&self.forward).any(|visit| {
                         visit.route.same_page(&route)
                             && visit
                                 .page
@@ -1441,7 +1442,8 @@ impl Music {
     }
 
     /// Keeps the page on screen for Back and the page cache, as it gives way to `route`.
-    fn leave_page(&mut self, route: &Route) {
+    /// A new link replaces Forward, but its saved pages can still match the destination.
+    fn leave_page(&mut self, route: &Route) -> Vec<NavigationState> {
         let cache = self
             .forward_page
             .as_ref()
@@ -1481,22 +1483,24 @@ impl Music {
         }
         self.playlist_find = None;
         self.selected_songs.clear();
-        if push_back {
-            self.forward.clear();
+        let forward = if push_back {
             let state =
                 self.take_navigation_state_with(snapshot_for_back.then_some(()).and(shared));
             self.back.push(state);
             if self.back.len() > 12 {
                 self.back.remove(0);
             }
+            std::mem::take(&mut self.forward)
         } else {
             self.clear_suggestions();
-        }
+            Vec::new()
+        };
         self.forward_page = Some(ForwardPage::new(
             self.list_id.wrapping_add(1),
             self.account_generation,
             self.history_generation,
         ));
+        forward
     }
 
     /// Moves to the page a waiting navigation asked for, now that its read is back.
