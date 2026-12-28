@@ -131,9 +131,9 @@ impl Music {
         true
     }
 
-    pub(super) fn cancel_seek_drag(&mut self) -> bool {
+    pub(super) fn cancel_slider_drag(&mut self) -> bool {
         self.drag
-            .take_if(|drag| matches!(drag, Drag::Seek { .. }))
+            .take_if(|drag| matches!(drag, Drag::Seek { .. } | Drag::Volume))
             .is_some()
     }
 
@@ -592,7 +592,7 @@ impl Music {
                 }
                 if cx.stop_active_drag(window)
                     || self.cancel_queue_drag()
-                    || self.cancel_seek_drag()
+                    || self.cancel_slider_drag()
                 {
                     cx.notify();
                     return;
