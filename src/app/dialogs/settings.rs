@@ -774,11 +774,7 @@ impl Music {
                     .aria_label(label)
                     .aria_selected(selected)
                     .track_focus(&self.settings_categories[section as usize])
-                    // The web marks a focused category with a fill and no ring, and leaves
-                    // the selected one as it is.
-                    .when(!selected, |row| {
-                        row.focus_visible(|style| style.bg(rgb(0x555555)))
-                    })
+                    .inset_keyboard_control(self.theme)
                     .h(px(48.))
                     .px(px(16.))
                     .flex()
