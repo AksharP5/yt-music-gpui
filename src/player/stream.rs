@@ -161,10 +161,11 @@ impl ResolvedStream {
                     && parsed
                         .host_str()
                         .is_some_and(|host| host.ends_with(".googlevideo.com"))
-                    // Tests play prepared streams from local files with this suffix.
+                    // Tests play prepared audio and video from local files.
                     || cfg!(test)
                         && parsed.scheme() == "file"
-                        && parsed.path().ends_with(".test-stream.wav"),
+                        && (parsed.path().ends_with(".test-stream.wav")
+                            || parsed.path().ends_with(".test-stream.y4m")),
                 "Unsupported prepared stream host"
             );
             if let Some(expiry) = parsed.query_pairs().find_map(|(name, value)| {

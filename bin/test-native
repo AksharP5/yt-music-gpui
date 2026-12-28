@@ -17,7 +17,6 @@ measurements=(
 # These play, read or download from YouTube, which blocks GitHub's runners.
 online=(
   app::native_tests::playback::fallback_notice_survives_playback_and_shuffle_loads_the_whole_playlist
-  app::native_tests::render::paused_video_stays_visible_under_menus
   app::native_tests::restart::partial_playlist_continues_after_process_restart
   app::native_tests::resume::the_last_song_continues_after_process_restart
   app::player_page::comments::tests::native_comments_read_controls_and_playback_cost

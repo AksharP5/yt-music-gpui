@@ -5638,11 +5638,14 @@ fn enabling_restored_video_respects_the_opening_seek() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires an isolated X11 desktop, network, yt-dlp and ImageMagick; set YT_MUSIC_NATIVE_TESTS=1"]
+#[ignore = "requires an isolated X11 desktop, libmpv and ImageMagick; set YT_MUSIC_NATIVE_TESTS=1"]
 fn paused_video_stays_visible_under_menus() -> Result<()> {
-    use crate::{catalog::Track, player::VideoStatus, watch::WatchMode};
+    use crate::player::{Player, VideoStatus, tests::local_video_extractor};
 
-    super::run_window_test("Paused video", Some(Duration::from_secs(120)), move |cx| {
+    let directory = tempfile::tempdir()?;
+    let video = super::account::track("red-video-1");
+    let extractor = local_video_extractor(directory.path(), &video.id)?;
+    super::run_window_test("Paused video", Some(Duration::from_secs(45)), move |cx| {
         let window = cx
             .open_window(
                 super::popup(
@@ -5653,9 +5656,22 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
                 ),
                 |window, cx| {
                     cx.new(|cx| {
-                        let mut music = Music::new(Startup::Guest, None, window, cx);
+                        let mut music = Music::new_with_workers(
+                            Startup::Guest,
+                            window,
+                            cx,
+                            |mut options| {
+                                options.volume = 0.;
+                                options.audio_output = Some("null".into());
+                                Player::with_extractor(options, extractor)
+                            },
+                            crate::account::start,
+                            |_| crate::app::CatalogRequests::new(),
+                        );
+                        let (jobs, pending) = async_channel::bounded(1);
+                        music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                         music.library.volume = 0.;
-                        music.player.as_ref().unwrap().set_volume(0.).unwrap();
+                        music.library.autoplay = false;
                         music
                     })
                 },
@@ -5664,22 +5680,17 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
         cx.spawn(async move |cx| {
             window
                 .update(cx, |music, _, cx| {
-                    let video: Track = serde_json::from_value(serde_json::json!({
-                        "id": "kTJczUoc26U", "title": "STAY (Official Video)",
-                        "artist": "The Kid LAROI & Justin Bieber", "duration": 158,
-                    }))
-                    .unwrap();
                     music.library.video = true;
                     music.library.queue.replace(vec![video], 0);
                     music.player_open = true;
-                    music.play_current_resuming(false, WatchMode::Details, cx);
+                    music.play_current(cx);
                 })
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let deadline = Instant::now() + Duration::from_secs(15);
             while !window
                 .update(cx, |music, _, _| {
                     music.playback.is_advancing()
-                        && music.position > 3.
+                        && music.position > 1.
                         && music
                             .video
                             .as_ref()
@@ -5723,12 +5734,15 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
             };
             let menu_color = image::Rgba([0x21, 0x21, 0x21, 0xff]);
             // The menu opens over the right half of the frame and leaves its left half clear.
-            let beside = point(video.left() + px(60.), video.center().y);
+            let beside = point(video.center().x - px(60.), video.center().y);
             let under = point(video.center().x + px(60.), video.center().y);
-            assert!(
-                !close(pixel(&paused, under), menu_color),
-                "Pick a frame point that differs from the menu"
-            );
+            for at in [beside, under] {
+                let color = pixel(&paused, at);
+                assert!(
+                    close(color, image::Rgba([255, 0, 0, 255])),
+                    "Expected a red video frame at {at:?}, got {color:?}"
+                );
+            }
             window
                 .update(cx, |music, window, cx| {
                     let track = music.library.queue.current().unwrap().clone();

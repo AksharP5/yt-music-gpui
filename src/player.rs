@@ -2338,6 +2338,18 @@ os.kill(os.getpid(), signal.SIGSTOP)
         Ok(())
     }
 
+    fn red_video(path: &Path, fps: u32, seconds: u32) -> Result<()> {
+        let mut file = File::create(path)?;
+        writeln!(file, "YUV4MPEG2 W64 H64 F{fps}:1 Ip A1:1 C444")?;
+        for _ in 0..fps * seconds {
+            file.write_all(b"FRAME\n")?;
+            for level in [81, 90, 240] {
+                file.write_all(&[level; 64 * 64])?;
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "requires libmpv; offline, drawn off screen"]
@@ -2346,13 +2358,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         // new DLL could take every music video away.
         let directory = tempfile::tempdir()?;
         let clip = directory.path().join("red.y4m");
-        let mut file = File::create(&clip)?;
-        writeln!(file, "YUV4MPEG2 W64 H64 F1:1 Ip A1:1 C444")?;
-        file.write_all(b"FRAME\n")?;
-        for level in [81, 90, 240] {
-            file.write_all(&[level; 64 * 64])?;
-        }
-        drop(file);
+        red_video(&clip, 1, 1)?;
 
         let (core, mut socket) = silent_mpv(directory.path())?;
         let [blue, green, red, _] = crate::video::draw_first_frame(core.handle.as_ptr(), || {
@@ -2753,6 +2759,13 @@ printf 'file://%s\n' '{}'
     }
 
     #[cfg(unix)]
+    pub(crate) fn local_video_extractor(dir: &Path, id: &str) -> Result<PathBuf> {
+        let seconds = 20;
+        red_video(&dir.join(format!("{id}.test-stream.y4m")), 24, seconds)?;
+        Ok(local_song_extractor(dir, &[(id, seconds)]))
+    }
+
+    #[cfg(unix)]
     pub(crate) fn local_song_extractor(dir: &Path, songs: &[(&str, u32)]) -> PathBuf {
         for (id, seconds) in songs {
             let path = dir.join(format!("{id}.test-stream.wav"));
@@ -2767,6 +2780,8 @@ id=${url##*=}
 file="${0%/*}/$id.test-stream.wav"
 [ -f "$file" ] || exit 1
 echo "$id" >> "${0%/*}/calls"
+video="${file%.wav}.y4m"
+if [ -f "$video" ]; then printf 'file://%s\n' "$video"; fi
 printf 'file://%s\n' "$file"
 "#,
         );
