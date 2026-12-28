@@ -118,8 +118,11 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 fn wait_for_instance() -> anyhow::Result<Option<std::fs::File>> {
     use std::time::{Duration, Instant};
 
-    let bus = zbus::blocking::Connection::session()?;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    let bus = zbus::blocking::connection::Builder::session()?
+        .method_timeout(TIMEOUT)
+        .build()?;
+    let deadline = Instant::now() + TIMEOUT;
     while !media_controls::raise_running(&bus)? {
         std::thread::sleep(Duration::from_millis(50));
         match auth::lock_instance() {
@@ -212,7 +215,7 @@ fn main() {
         Err(error) if auth::instance_running(&error) => match wait_for_instance() {
             Ok(Some(lock)) => lock,
             Ok(None) => return,
-            Err(cause) => exit_on_startup_error(&cause.context(error)),
+            Err(cause) => exit_on_startup_error(&cause.context("YouTube Music is already running")),
         },
         Err(error) => {
             #[cfg(windows)]

@@ -161,6 +161,9 @@ pub fn raise_running(bus: &Connection) -> Result<bool> {
     match reply.map_err(fdo::Error::from) {
         Ok(_) => Ok(true),
         Err(fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)) => Ok(false),
+        Err(fdo::Error::ZBus(zbus::Error::InputOutput(error))) => {
+            Err(anyhow::Error::new(error).context("Could not activate the window"))
+        }
         Err(error) => Err(error.into()),
     }
 }
