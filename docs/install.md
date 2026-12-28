@@ -16,7 +16,9 @@ Run the following command to install or upgrade. The script checks for missing p
 curl -fsSL https://github.com/AksharP5/yt-music-gpui/releases/latest/download/install.sh | sh
 ```
 
-To inspect the script or use a local archive, download `install.sh` from the release first. Run `sh install.sh --check-deps` to check dependencies or `sh install.sh --archive /path/to/release.tar.gz` to install an archive.
+To check an existing installation, download `install.sh` from the release and run `sh install.sh --check-deps`. It checks system dependencies, yt-dlp and Deno. Rerun the install command above to repair the playback tools.
+
+For a local archive, keep the Linux `.tar.gz` and its matching `.sha256` file together. Run `sh install.sh --archive /path/to/release.tar.gz`. The installer may still download yt-dlp or Deno.
 
 To uninstall, run `sh install.sh --uninstall` or use the published script.
 

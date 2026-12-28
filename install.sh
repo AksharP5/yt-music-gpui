@@ -138,7 +138,7 @@ def directory(path, create=False):
         raise
 
 @contextmanager
-def open_installed(path):
+def open_installed(path, *, executable=False):
     parent = directory(path.parent)
     try:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -146,6 +146,8 @@ def open_installed(path):
             info = os.fstat(file.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
                 raise ValueError(f'Unsafe installed file: {path}')
+            if executable and not info.st_mode & stat.S_IXUSR:
+                raise ValueError(f'{path} is not executable. Run the installer to restore {path.name}.')
             yield file
     finally:
         os.close(parent)
@@ -259,7 +261,7 @@ try:
             # ownership checks as the app; then import a private copy of it.
             copy = Path(__file__).parent / 'installed-yt-dlp'
             try:
-                with open_installed(zipapp) as file:
+                with open_installed(zipapp, executable=True) as file:
                     contents = file.read()
             except FileNotFoundError:
                 sys.exit(f'Missing {zipapp}. Run the installer to restore yt-dlp.')
@@ -274,26 +276,24 @@ try:
             raise
         # Only Deno sandboxes YouTube's player code as yt-dlp runs it; Bun, Node
         # and QuickJS can reach files, processes or the network.
-        runtimes = [DenoJsRuntime()]
+        # The player prefers a trusted private executable even if it no longer works.
         try:
-            with open_installed(private / 'deno'):
-                installed = DenoJsRuntime(str(private / 'deno'))
-            wanted = args[1] if len(args) > 1 else ''
-            if wanted and (not installed.info or installed.info.version != wanted):
-                print("The private Deno runtime needs this release's pinned update.")
-                sys.exit(1)
-            runtimes.insert(0, installed)
+            with open_installed(private / 'deno', executable=True):
+                deno = str(private / 'deno')
         except (OSError, ValueError):
-            pass
-        for runtime in runtimes:
-            info = runtime.info
-            if info and info.supported:
-                print(f'Using {info.name} {info.version}')
-                break
-        else:
+            deno = None
+        info = DenoJsRuntime(deno).info
+        wanted = args[1] if len(args) > 1 else ''
+        if deno and wanted and (not info or info.version != wanted):
+            print("The private Deno runtime needs this release's pinned update.")
+            sys.exit(1)
+        if not info or not info.supported:
             if checking:
+                if deno:
+                    sys.exit(f'Cannot use {deno}. Run the installer to restore Deno.')
                 sys.exit('No supported Deno runtime found. Run the installer to add one.')
             sys.exit(1)
+        print(f'Using {info.name} {info.version}')
     elif action == 'libraries':
         for name in ['mpv.so.2', 'EGL.so.1', 'GLESv2.so.2', 'X11.so.6', 'Xext.so.6',
                      'wayland-client.so.0', 'wayland-egl.so.1', 'xcb.so.1',
