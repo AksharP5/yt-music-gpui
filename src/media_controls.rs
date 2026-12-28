@@ -355,7 +355,9 @@ impl MediaControls {
             .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if published.state.track_id == Some(track_id) && published.state.position != seconds {
+        if published.state.track_id == Some(track_id)
+            && (published.clock == Clock::Waiting || published.state.position != seconds)
+        {
             published.clock =
                 if published.clock != Clock::Waiting && seconds > published.state.position {
                     Clock::Moving(seconds)
@@ -582,8 +584,9 @@ mod tests {
         // A seek, resume or saved position waits for the clock again.
         state.position = 28.;
         mpris.publish(state.clone());
-        mpris.position_sample(7, 28.001);
-        assert_eq!(position(&mpris, 1.), 28_001_000);
+        // mpv can report the exact saved position before the first advancing sample.
+        mpris.position_sample(7, 28.);
+        assert_eq!(position(&mpris, 1.), 28_000_000);
         mpris.position_sample(7, 28.06);
         assert_eq!(position(&mpris, 1.), 29_060_000);
     }
