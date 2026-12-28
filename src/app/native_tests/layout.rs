@@ -2967,6 +2967,29 @@ fn country_menu_opens_eight_pixels_under_the_chip_edge() -> anyhow::Result<()> {
 /// Failed installs often explain themselves with long paths. The reason wraps under the summary
 /// instead of squeezing the section list or pushing Open release out of the window.
 #[test]
+#[ignore = "requires an isolated X11 desktop and ImageMagick to read Settings"]
+fn tabbing_to_the_selected_settings_category_shows_focus() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            cx.set_global(SettingsLayout::default());
+            view.open_overlay(Overlay::Settings, window, cx);
+        });
+        ui.frame().await;
+        let list = ui.update(|_, _, cx| cx.global::<SettingsLayout>().panes[0]);
+        let before = ui.logical_frame("settings-open");
+        ui.key("tab").await; // Close
+        ui.key("tab").await; // General
+        let focused = ui.logical_frame("settings-general-focus");
+        let x = f32::from(list.center().x) as u32;
+        let top = f32::from(list.top()).round() as u32;
+        assert!(
+            (top..top + 3).any(|y| before.get_pixel(x, y) != focused.get_pixel(x, y)),
+            "Tab must visibly distinguish focus from the selected category"
+        );
+    })
+}
+
+#[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn a_long_update_failure_keeps_settings_sections_and_open_release_in_place() -> anyhow::Result<()> {
     use crate::app::SettingsSection::About;
