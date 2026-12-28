@@ -6,6 +6,10 @@ description = "A native YouTube Music player for Linux, macOS and Windows, built
 license = "MIT"
 publish = false
 
+[patch.crates-io]
+# Remove when the pinned GPUI includes zed-industries/gpui#494.
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
