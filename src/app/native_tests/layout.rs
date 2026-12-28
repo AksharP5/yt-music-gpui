@@ -3072,6 +3072,37 @@ fn country_menu_opens_eight_pixels_under_the_chip_edge() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn settings_back_preserves_scroll_while_browsing_categories() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(360.), px(480.)));
+            cx.set_global(DialogLayout::default());
+            view.open_overlay(Overlay::Settings, window, cx);
+        });
+        ui.frame().await;
+        let origin = ui.update(|_, _, cx| cx.global::<DialogLayout>().0.unwrap().origin);
+        let playback = origin + point(px(150.), px(136.));
+        ui.click(playback, MouseButton::Left);
+        ui.frame().await;
+        ui.key("end").await;
+        let offset = ui.update(|view, _, _| view.overlay_scroll.offset().y);
+        assert!(offset < px(0.));
+
+        ui.click(origin + point(px(36.), px(32.)), MouseButton::Left); // Back
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.settings_listed));
+        ui.key("home").await;
+        ui.click(playback, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.settings_section, crate::app::SettingsSection::Playback);
+            assert_eq!(view.overlay_scroll.offset().y, offset);
+        });
+    })
+}
+
 /// Failed installs often explain themselves with long paths. The reason wraps under the summary
 /// instead of squeezing the section list or pushing Open release out of the window.
 #[test]

@@ -770,14 +770,18 @@ impl Music {
             )
     }
 
+    pub(in crate::app) fn settings_list_only(&self) -> bool {
+        self.mobile_layout && self.settings_listed
+    }
+
     pub(in crate::app) fn settings_dialog(
         &self,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         // Below 616px the web shows either the list of sections or one section.
-        let phone = window.viewport_size().width < px(616.);
-        let listed = phone && self.settings_listed;
+        let phone = self.mobile_layout;
+        let listed = self.settings_list_only();
         let mut categories = div()
             .flex()
             .flex_col()

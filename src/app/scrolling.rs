@@ -885,6 +885,7 @@ impl Music {
     fn dialog_scroller(&self) -> Option<Scroller> {
         match self.overlay_kind()? {
             Overlay::PlaylistPicker { .. } => Some(Scroller::from(&self.picker_scroll)),
+            Overlay::Settings if self.settings_list_only() => None,
             Overlay::Help
             | Overlay::Settings
             | Overlay::SongText { .. }
