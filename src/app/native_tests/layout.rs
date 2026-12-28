@@ -1831,6 +1831,32 @@ fn expanded_controls_leave_shuffle_and_the_song_menu_clickable() -> anyhow::Resu
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn escape_stops_a_volume_drag_at_the_last_applied_level() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            view.library.queue.replace(page(4, false).tracks(), 0);
+            view.library.volume = 20.;
+            view.player_open = true;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let slider = ui.update(|view, _, _| view.volume_bounds.get());
+        let end = point(slider.right(), slider.center().y);
+        ui.hover(slider.center()).await;
+        ui.press(slider.center()).await;
+        ui.key("escape").await;
+        ui.drag_to(end).await;
+        ui.release(end);
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.effective_volume(), 50.);
+            assert!(view.player_open);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn dragging_volume_across_the_seek_bar_keeps_the_controls_open() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {

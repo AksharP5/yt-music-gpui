@@ -895,7 +895,10 @@ impl Music {
                             .gap(px(12.))
                             .on_key_down(cx.listener(
                                 move |view, event: &KeyDownEvent, window, cx| {
-                                    if expanded && event.keystroke.key == "escape" {
+                                    if expanded
+                                        && event.keystroke.key == "escape"
+                                        && view.drag != Some(Drag::Volume)
+                                    {
                                         view.player_bar.update(cx, |bar, cx| {
                                             bar.controls_expanded = false;
                                             window.focus(&bar.controls_focus, cx);
