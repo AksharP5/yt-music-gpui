@@ -177,6 +177,21 @@ jobs:
             throw "Expected the libmpv install message and exit code 1. Got $LASTEXITCODE. $message"
           }
           Write-Host $message.Trim()
+          # A player can own the session lock before its window exists, then quit.
+          # The next launch should wait, take over and reach the same libmpv check.
+          $owner = [System.Threading.Mutex]::new($false, 'Local\yt-music-gpui')
+          try {
+            $next = Start-Process .\yt-music-gpui.exe -ArgumentList '--guest' -PassThru -RedirectStandardError 'reopen.txt'
+            if ($next.WaitForExit(300)) { throw "Second launch exited while the first was starting" }
+          } finally {
+            $owner.Dispose()
+          }
+          if (-not $next.WaitForExit(10000)) { throw "Second launch did not take over" }
+          $next.WaitForExit()
+          $reopened = Get-Content -Raw reopen.txt
+          if ($next.ExitCode -ne 1 -or $reopened -notlike '*libmpv-2.dll*') {
+            throw "Expected the same missing libmpv message after reopening. Got $reopened"
+          }
           # PowerShell waits for a GUI program's output only in a pipeline.
           $version = & .\yt-music-gpui.exe --version | Out-String
           if ($LASTEXITCODE -ne 0 -or $version -notlike 'yt-music-gpui *') {

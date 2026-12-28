@@ -1068,13 +1068,18 @@ pub fn instance_running(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(unix)]
-pub fn lock_instance() -> Result<File> {
+pub type InstanceLock = File;
+#[cfg(windows)]
+pub type InstanceLock = std::os::windows::io::OwnedHandle;
+
+#[cfg(unix)]
+pub fn lock_instance() -> Result<InstanceLock> {
     lock_file(&private_runtime()?.join("yt-music-gpui.lock"))
 }
 
 /// Windows has no flock; a named mutex in this login session does the same.
 #[cfg(windows)]
-pub fn lock_instance() -> Result<std::os::windows::io::OwnedHandle> {
+pub fn lock_instance() -> Result<InstanceLock> {
     crate::os::instance_mutex("yt-music-gpui")
         .context("Could not lock the music application")?
         .context(ALREADY_RUNNING)
