@@ -120,6 +120,36 @@ async fn close_while_playing(window: WindowHandle<Music>, cx: &mut AsyncApp) -> 
 }
 
 #[test]
+#[ignore = "requires a private session bus"]
+fn second_launch_waits_for_the_first_to_publish_its_window_controls() -> Result<()> {
+    use crate::media_controls::{Event, MediaControls};
+
+    super::isolate()?;
+    let _lock = crate::auth::lock_instance()?;
+    let second = std::thread::spawn(crate::wait_for_instance);
+    std::thread::sleep(Duration::from_millis(100));
+    let first = MediaControls::new()?;
+    assert!(second.join().unwrap()?.is_none());
+    assert_eq!(first.events().try_recv()?, Event::Raise);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a private session bus"]
+fn reopening_while_quitting_waits_for_the_previous_instance_lock() -> Result<()> {
+    super::isolate()?;
+    let first = crate::auth::lock_instance()?;
+    let second = std::thread::spawn(crate::wait_for_instance);
+    std::thread::sleep(Duration::from_millis(100));
+    drop(first);
+    let _lock = second.join().unwrap()?.expect("new instance owns the lock");
+    assert!(crate::auth::instance_running(
+        &crate::auth::lock_instance().unwrap_err()
+    ));
+    Ok(())
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
 fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
