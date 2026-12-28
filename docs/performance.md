@@ -1,6 +1,6 @@
 # Performance
 
-The [v0.2.100 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.100) is **23.6 MB**, down from 26.0 MB in v0.2.97.
+The [v0.2.101 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.101) is **23.6 MB**, down from 26.0 MB in v0.2.97.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Playlists](#playlists) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
@@ -38,10 +38,27 @@ At 1060 × 720, [volume and repeat sit behind a menu](https://github.com/AksharP
 
 ## Playlists
 
+### Opening a cached playlist
+
+| Mouse release to first song | [v0.2.100](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.100) | [v0.2.101](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.101) |
+| --- | ---: | ---: |
+| Country Hotlist, 51 songs | 7.7&nbsp;ms | **6.6&nbsp;ms** |
+| 1,000 songs | 8.5&nbsp;ms | **6.1&nbsp;ms** |
+| 8,000 songs | 29.8&nbsp;ms | **10.5&nbsp;ms** |
+| 8,000 songs, return visit | 27.4&nbsp;ms | **9.3&nbsp;ms** |
+
+These medians use a 55 ms press. In v0.2.101 the app [starts reading on mouse down](https://github.com/AksharP5/yt-music-gpui/pull/1394) and [reuses unchanged playlists](https://github.com/AksharP5/yt-music-gpui/pull/1393). With a 14 ms press on an 8,000-song playlist, the wait fell from 28.9 to 21.8 ms. With no delay between press and release, the wait rose from 29.8 to 32.2 ms.
+
+We alternated the Linux builds offline in guest mode on Sway (1200 × 750, focused). We timed the first visible title on 12 visits per build to each smaller playlist. The larger lists used synthetic songs. For 8,000 songs we timed 18 first visits each at 55 and 14 ms, 30 immediate clicks and 36 returns at 55 ms.
+
+After 36 visits across three 8,000-song playlists, memory use fell from 395.5 MiB to 281.7 MiB (median proportional set size over four runs per release).
+
+### Choosing a song
+
 | Click to next frame, median | [v0.2.99](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) | [v0.2.100](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.100) |
 | --- | ---: | ---: |
-| [First click](https://github.com/AksharP5/yt-music-gpui/pull/1385) | 14.06 ms | **9.09 ms** |
-| [Choose another song](https://github.com/AksharP5/yt-music-gpui/pull/1371) | 6.80 ms | **5.23 ms** |
+| [First click](https://github.com/AksharP5/yt-music-gpui/pull/1385) | 14.06&nbsp;ms | **9.09&nbsp;ms** |
+| [Choose another song](https://github.com/AksharP5/yt-music-gpui/pull/1371) | 6.80&nbsp;ms | **5.23&nbsp;ms** |
 
 In v0.2.100, the queue shares song details with the playlist from the first click. [Play next and Add to queue](https://github.com/AksharP5/yt-music-gpui/pull/1389) reuse the same data. In both versions, [the rows stayed in place](https://github.com/AksharP5/yt-music-gpui/pull/1372) on all 48 returns from the player.
 
