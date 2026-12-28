@@ -620,13 +620,7 @@ impl Music {
                 if kind == SettingMenu::AudioDevice {
                     view.player_command(Player::watch_audio_devices);
                 }
-                if let Some(index) = selected {
-                    if kind == SettingMenu::Location {
-                        let above = (LOCATIONS_HEIGHT - CHOICE_HEIGHT) / 2.;
-                        let top = CHOICE_HEIGHT * index as f32;
-                        view.menu_scroll
-                            .set_offset(point(px(0.), (above - top).min(px(0.))));
-                    }
+                if selected.is_some() {
                     window.focus(&view.settings_selection_focus, cx);
                 } else {
                     window.focus(&view.settings_focus, cx);
@@ -1235,7 +1229,6 @@ impl Music {
             };
             let reveal = selected.filter(|&index| {
                 index > 0
-                    && kind != SettingMenu::Location
                     && self.menu_scroll.bounds_for_item(index).is_none()
                     && self.menu_scroll.max_offset().y == px(0.)
             });
@@ -1245,16 +1238,26 @@ impl Music {
                         self.menu_scroll.scroll_to_bottom();
                         return menu;
                     }
-                    // GPUI needs a measured viewport to reveal a row. Output names can wrap.
                     let scroll = self.menu_scroll.clone();
-                    menu.on_children_prepainted(move |_, window, _| {
-                        if let Some(row) = scroll.bounds_for_item(index)
-                            && row.bottom() > scroll.bounds().bottom()
-                        {
-                            scroll.scroll_to_item(index);
+                    // Country names can wrap. Measure the rows before showing the menu
+                    // so it opens on the saved country without a visible jump.
+                    let center = kind == SettingMenu::Location;
+                    menu.when(center, |menu| menu.invisible())
+                        .on_children_prepainted(move |_, window, _| {
+                            let Some(row) = scroll.bounds_for_item(index) else {
+                                return;
+                            };
+                            let bounds = scroll.bounds();
+                            if center {
+                                scroll
+                                    .set_offset(point(px(0.), bounds.center().y - row.center().y));
+                            } else if row.bottom() > bounds.bottom() {
+                                scroll.scroll_to_item(index);
+                            } else {
+                                return;
+                            }
                             window.request_animation_frame();
-                        }
-                    })
+                        })
                 })
                 .id("settings-options")
                 .role(Role::ListBox)
