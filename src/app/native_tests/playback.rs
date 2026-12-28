@@ -1570,8 +1570,13 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
             requests();
 
             let track_id = play_to(view, cx, 40.);
+            assert!(view.stall_check.is_some());
             view.stalled(track_id, false, cx);
             assert!(matches!(view.network, Network::Offline(_)));
+            assert!(
+                view.network_recheck.is_some() && view.stall_check.is_none(),
+                "Only the offline banner should keep checking the connection"
+            );
             assert_eq!(requests(), [], "Nothing to reopen while offline");
             view.back_online(cx);
             assert_eq!(requests(), [(40., false)]);

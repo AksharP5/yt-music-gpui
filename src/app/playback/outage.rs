@@ -22,7 +22,7 @@ pub(in crate::app) enum Outage {
 impl Music {
     /// Checks the connection while a song loads, buffers or seeks without receiving anything.
     pub(super) fn watch_for_stall(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.waiting_stream();
+        let waiting = self.stream_to_check();
         if waiting == self.stall_check.as_ref().map(|(id, _)| *id) {
             return;
         }
@@ -49,9 +49,10 @@ impl Music {
         });
     }
 
-    /// The song that should play but waits for its stream.
-    fn waiting_stream(&self) -> Option<u64> {
-        self.active_id.filter(|_| match self.playback {
+    /// A stream to check for a stall. Once an outage is confirmed, the offline
+    /// banner checks the connection until it returns.
+    fn stream_to_check(&self) -> Option<u64> {
+        let waiting = match self.playback {
             Playback::Loading { .. } => true,
             // mpv does not call it buffering while a seek waits for the stream.
             Playback::Loaded {
@@ -59,7 +60,9 @@ impl Music {
                 buffering,
             } => buffering || self.pending_seek.is_some(),
             _ => false,
-        })
+        };
+        self.active_id
+            .filter(|&id| waiting && self.waiting_since(id).is_none())
     }
 
     /// Nothing has arrived for the waiting song in a while.
@@ -69,7 +72,7 @@ impl Music {
         reachable: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.waiting_stream() != Some(track_id) || self.waiting_since(track_id).is_some() {
+        if self.stream_to_check() != Some(track_id) {
             return;
         }
         if !reachable {
