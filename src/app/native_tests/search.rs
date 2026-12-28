@@ -1021,7 +1021,7 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
             let mut guide = page(0, false);
             guide.shelves[0]
                 .items
-                .push(Item::Collection(view.sidebar_playlists[0].clone()));
+                .push(Item::from(view.sidebar_playlists[0].clone()));
             view.request(Query::SidebarPlaylists, cx);
             let stale_guide = view.catalog_requests.pending.try_recv().unwrap();
             (initial, stale_read, guide, stale_guide)
@@ -1964,7 +1964,7 @@ fn an_albums_picture_plays_it_and_its_title_opens_it() -> anyhow::Result<()> {
                 } else {
                     ShelfLayout::Songs
                 };
-                shelf.items.push(Item::Collection(Collection {
+                shelf.items.push(Item::from(Collection {
                     id: "MPREb_album".into(),
                     title: "Album".into(),
                     subtitle: "Album".into(),

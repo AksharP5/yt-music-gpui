@@ -524,14 +524,14 @@ pub enum Suggestion {
         remove: Option<String>,
     },
     /// An artist, album, song or video to open directly.
-    Item(Box<Item>),
+    Item(Item),
 }
 
 impl Suggestion {
     pub(crate) fn same_destination(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Query { query: a, .. }, Self::Query { query: b, .. }) => a == b,
-            (Self::Item(a), Self::Item(b)) => match (a.as_ref(), b.as_ref()) {
+            (Self::Item(a), Self::Item(b)) => match (a, b) {
                 (Item::Track(a), Item::Track(b)) => a.id == b.id,
                 (Item::Collection(a), Item::Collection(b)) => a.id == b.id,
                 (Item::Navigation(a), Item::Navigation(b)) => a == b,
@@ -562,8 +562,7 @@ fn parse_suggestions(response: &Value) -> Result<Vec<Suggestion>> {
                 }) {
                 Some(found) => found,
                 None => {
-                    suggestions
-                        .extend(parse_item(item).map(|item| Suggestion::Item(Box::new(item))));
+                    suggestions.extend(parse_item(item).map(Suggestion::Item));
                     continue;
                 }
             };
@@ -1071,7 +1070,7 @@ mod tests {
                 suggestions.as_slice(),
                 [Suggestion::Query { query, .. }, Suggestion::Item(item)]
                     if query == "the cure"
-                        && matches!(item.as_ref(), Item::Collection(artist) if artist.id == "UCcure")
+                        && matches!(item, Item::Collection(artist) if artist.id == "UCcure")
             ));
         }
     }
@@ -1128,11 +1127,11 @@ mod tests {
         ));
         assert!(matches!(
             &suggestions[2],
-            Suggestion::Item(item) if matches!(item.as_ref(), Item::Collection(artist) if artist.id == "UCartist")
+            Suggestion::Item(item) if matches!(item, Item::Collection(artist) if artist.id == "UCartist")
         ));
         assert!(matches!(
             &suggestions[3],
-            Suggestion::Item(item) if matches!(item.as_ref(), Item::Track(song) if song.id == "abcdefghijk" && song.artist == "An artist")
+            Suggestion::Item(item) if matches!(item, Item::Track(song) if song.id == "abcdefghijk" && song.artist == "An artist")
         ));
         assert!(
             parse_suggestions(&json!({"contents":[]}))

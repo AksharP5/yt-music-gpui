@@ -68,25 +68,23 @@ fn chart_cover_plays_while_the_title_opens_the_show() -> anyhow::Result<()> {
             view.page = page(0, false);
             view.page.title = "Charts".into();
             view.page.shelves[0].title = "Weekly top podcast shows".into();
-            view.page.shelves[0]
-                .items
-                .push(Item::Collection(Collection {
-                    id: show.id.clone(),
-                    title: show.title.clone(),
-                    subtitle: "The host".into(),
-                    thumbnail: None,
-                    details: CollectionDetails {
-                        play: PlaylistTarget::from_navigation(&serde_json::json!({
-                            "watchPlaylistEndpoint": {"playlistId": "PLrankedShow"}
-                        }))
-                        .map(Arc::new),
-                        rank: Some(ChartRank {
-                            position: "1".into(),
-                            movement: None,
-                        }),
-                        ..Default::default()
-                    },
-                }));
+            view.page.shelves[0].items.push(Item::from(Collection {
+                id: show.id.clone(),
+                title: show.title.clone(),
+                subtitle: "The host".into(),
+                thumbnail: None,
+                details: CollectionDetails {
+                    play: PlaylistTarget::from_navigation(&serde_json::json!({
+                        "watchPlaylistEndpoint": {"playlistId": "PLrankedShow"}
+                    }))
+                    .map(Arc::new),
+                    rank: Some(ChartRank {
+                        position: "1".into(),
+                        movement: None,
+                    }),
+                    ..Default::default()
+                },
+            }));
             view.page.shelves.push(Shelf {
                 title: "Top artists".into(),
                 ..Default::default()
@@ -3882,7 +3880,7 @@ fn shelf_card_play_and_title_are_separate_tab_stops() -> anyhow::Result<()> {
             view.page = page(0, false);
             let shelf = &mut view.page.shelves[0];
             shelf.layout = ShelfLayout::Cards;
-            shelf.items.push(Item::Collection(Collection {
+            shelf.items.push(Item::from(Collection {
                 id: link.id.clone(),
                 title: link.title.clone(),
                 subtitle: "An Artist".into(),

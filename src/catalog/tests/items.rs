@@ -393,7 +393,7 @@ fn collections_keep_the_links_in_their_visible_subtitles() -> Result<()> {
             bail!("missing collection");
         };
         assert_eq!(collection.subtitle, label);
-        let runs = collection.details.subtitle_runs;
+        let runs = &collection.details.subtitle_runs;
         assert_eq!(runs.iter().map(CreditRun::label).collect::<String>(), label);
         assert_eq!(
             runs.iter()

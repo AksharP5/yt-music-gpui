@@ -1630,7 +1630,7 @@ fn pressing_a_link_reads_its_page_but_only_a_click_opens_it() -> Result<()> {
         let shown = Route::Search(Search::new("Song", SearchScope::Catalog));
         ui.update(|view, _, cx| {
             view.route = shown.clone();
-            view.page.shelves[0].items[0] = crate::catalog::Item::Navigation(link.clone());
+            view.page.shelves[0].items[0] = crate::catalog::Item::from(link.clone());
             // A settled page: no next page to read, and nothing loading, so the
             // press is free to start its own read.
             view.page.continuation = None;
@@ -2996,7 +2996,7 @@ fn unsubscribing_in_the_library_removes_the_channel() -> Result<()> {
             let Row::Collection(channel) = view.row_at(0) else {
                 panic!("expected a channel in {section:?}")
             };
-            let collection = channel.clone();
+            let collection = channel.as_ref().clone();
             assert!(view.is_saved(&collection), "{section:?} offered Subscribe");
             let mut found_in_search = collection.clone();
             found_in_search.id = "UCother".into();

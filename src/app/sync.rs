@@ -527,7 +527,7 @@ impl SyncState {
                 Item::Collection(collection)
                     if collection.id != "VLLM" && seen.insert(collection.id.clone()) =>
                 {
-                    Some(collection)
+                    Some(Arc::unwrap_or_clone(collection))
                 }
                 _ => None,
             })
@@ -746,12 +746,12 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
                     Mutation::CollectionLibrary { collection, save }
                         if current.id == collection.id =>
                     {
-                        current.details.saved = Some(*save)
+                        Arc::make_mut(current).details.saved = Some(*save)
                     }
                     Mutation::EditPlaylist { id, title, .. }
                         if current.id.trim_start_matches("VL") == id.trim_start_matches("VL") =>
                     {
-                        current.title = title.trim().into()
+                        Arc::make_mut(current).title = title.trim().into()
                     }
                     _ => {}
                 },

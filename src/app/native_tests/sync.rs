@@ -1770,7 +1770,7 @@ fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
                 let crate::catalog::Item::Collection(alpha) = &mut guide.shelves[0].items[0] else {
                     panic!()
                 };
-                alpha.subtitle = "1 track".into();
+                std::sync::Arc::make_mut(alpha).subtitle = "1 track".into();
                 deliver(view, newer_guide, Ok(guide), cx);
                 assert_eq!(
                     view.sidebar_playlists[0].subtitle, "1 track",
@@ -1994,7 +1994,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             let job = older_guide;
             assert!(job.query.target() == CatalogTarget::Sidebar);
             let mut guide = page(0, true);
-            guide.shelves[0].items.push(crate::catalog::Item::Collection(view.sidebar_playlists[0].clone()));
+            guide.shelves[0].items.push(crate::catalog::Item::from(view.sidebar_playlists[0].clone()));
             deliver(view, job, Ok(guide), cx);
             assert_eq!(view.sidebar_playlists[1].subtitle, "0 tracks", "A playlist in the loaded guide tail must update without scanning it again");
             assert!(view.error.is_none());

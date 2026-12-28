@@ -2268,12 +2268,17 @@ impl Music {
             .into_any_element()
     }
 
-    fn open_related_menu(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        match item.clone() {
-            Item::Track(track) => {
-                self.open_track_menu(Arc::unwrap_or_clone(track), None, window, cx)
+    pub(in crate::app) fn open_related_menu(
+        &mut self,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            Item::Track(track) => self.open_track_menu(track.as_ref().clone(), None, window, cx),
+            Item::Collection(collection) => {
+                self.open_collection_menu(collection.as_ref().clone(), window, cx)
             }
-            Item::Collection(collection) => self.open_collection_menu(collection, window, cx),
             Item::Navigation(_) => {}
         }
     }

@@ -1484,7 +1484,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Item::Navigation(link) = item {
-            return self.mood_button(link, id, width, cx);
+            return self.mood_button(Arc::unwrap_or_clone(link), id, width, cx);
         }
         let text_size = page.text_size();
         if layout == ShelfLayout::Songs {
@@ -1636,7 +1636,7 @@ impl Music {
         let active = (track || play.is_some()) && self.item_active(&item);
         let link_route = Route::of_item(&item);
         let collection = match item {
-            Item::Collection(collection) => Some(Arc::new(collection)),
+            Item::Collection(collection) => Some(collection),
             _ => None,
         };
         let controls = play.as_ref().map(|_| {
@@ -2004,7 +2004,7 @@ impl Music {
         let item = self.row_at(index);
         if let Row::Navigation(link) = item {
             return self
-                .navigation(link.clone(), ("browse-link", index), cx)
+                .navigation(link.as_ref().clone(), ("browse-link", index), cx)
                 .w_full()
                 .h(px(64.))
                 .px(px(inset))

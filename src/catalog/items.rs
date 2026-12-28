@@ -27,7 +27,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             .pointer("/solid/leftStripeColor")
             .and_then(Value::as_u64)
             .map(|argb| (argb & 0xff_ffff) as u32);
-        return Some(Item::Navigation(link));
+        return Some(Item::from(link));
     }
     let row = value
         .get("musicResponsiveListItemRenderer")
@@ -171,7 +171,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
             details.subtitle_runs.clear();
         }
     }
-    Some(Item::Collection(Collection {
+    Some(Item::from(Collection {
         id: id.to_owned(),
         title,
         subtitle: subtitle.map(|(_, label)| label).unwrap_or_default(),

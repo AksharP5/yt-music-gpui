@@ -549,15 +549,15 @@ impl CachedItem {
             Item::Collection(collection) => {
                 Self::Collection(Box::new(CachedCollection::from_collection(collection)))
             }
-            Item::Navigation(link) => Self::Navigation(link.clone()),
+            Item::Navigation(link) => Self::Navigation(link.as_ref().clone()),
         }
     }
 
     fn into_item(self) -> Item {
         match self {
-            Self::Track(track) => Item::Track(Arc::new(track.into_track())),
-            Self::Collection(collection) => Item::Collection(collection.into_collection()),
-            Self::Navigation(link) => Item::Navigation(link),
+            Self::Track(track) => Item::from(track.into_track()),
+            Self::Collection(collection) => Item::from(collection.into_collection()),
+            Self::Navigation(link) => Item::from(link),
         }
     }
 }
@@ -1983,8 +1983,8 @@ mod tests {
                 }),
                 items: vec![
                     Item::from(sample_track("00000000001", "One More Time")),
-                    Item::Collection(sample_collection("VLPLmix", "Night Drive")),
-                    Item::Navigation(BrowseLink::new("FEmusic_moods_and_genres", "Chill")),
+                    Item::from(sample_collection("VLPLmix", "Night Drive")),
+                    Item::from(BrowseLink::new("FEmusic_moods_and_genres", "Chill")),
                 ],
                 layout: ShelfLayout::Songs,
                 rows_per_column: NonZeroUsize::new(4),
@@ -2013,7 +2013,7 @@ mod tests {
             shelves: vec![Shelf {
                 title: String::new(),
                 layout: ShelfLayout::Grid,
-                items: vec![Item::Collection(sample_collection("VLPL1", "Favorites"))],
+                items: vec![Item::from(sample_collection("VLPL1", "Favorites"))],
                 ..Default::default()
             }],
             ..Default::default()

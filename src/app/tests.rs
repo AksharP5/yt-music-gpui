@@ -548,7 +548,7 @@ fn playlist_move_targets_use_occurrences_and_respect_the_loaded_boundary() {
         track.details.set_video_id = occurrence.map(str::to_owned);
         Item::from(track)
     };
-    let more = || Item::Navigation(BrowseLink::new("VLrelated", "Related"));
+    let more = || Item::from(BrowseLink::new("VLrelated", "Related"));
     let mut rows = [
         track(Some("first")),
         more(),
