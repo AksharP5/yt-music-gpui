@@ -210,6 +210,7 @@ pub struct Music {
     forward: Vec<NavigationState>,
     page_cache: VecDeque<CachedPage>,
     disk_page_cache: PageCache,
+    pressed_playlist: Option<page_cache::PlaylistPress>,
     startup_cache: Option<StartupPageCache>,
     forward_page: Option<ForwardPage>,
     /// A route waiting for its first read while the previous page stays on screen.
