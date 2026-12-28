@@ -19,6 +19,7 @@ use super::release::{
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::{DeflateDecoder, GzDecoder};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::{CString, OsString},
@@ -203,7 +204,7 @@ fn is_dotted_triple(value: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn read_safe_file(path: &Path) -> Result<Vec<u8>> {
+fn open_safe_file(path: &Path) -> Result<fs::File> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("File has no parent directory: {}", path.display()))?;
@@ -230,7 +231,18 @@ fn read_safe_file(path: &Path) -> Result<Vec<u8>> {
     if !is_reg || info.st_uid != euid || (info.st_mode & 0o022) != 0 {
         bail!("Unsafe installed file: {}", path.display());
     }
-    let mut file = fs::File::from(owned);
+    Ok(fs::File::from(owned))
+}
+
+fn installed_sha256(path: &Path) -> Result<String> {
+    let mut file = open_safe_file(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash).with_context(|| format!("Could not read {}", path.display()))?;
+    Ok(super::release::hex(&hash.finalize()))
+}
+
+fn read_safe_file(path: &Path) -> Result<Vec<u8>> {
+    let mut file = open_safe_file(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .with_context(|| format!("Could not read {}", path.display()))?;
@@ -646,7 +658,7 @@ fn changed_helpers(
                 path.display()
             );
         }
-        Ok(Some(sha256_hex(&read_safe_file(path)?)))
+        installed_sha256(path).map(Some)
     };
     let mut changed = BTreeMap::new();
 
@@ -754,36 +766,38 @@ struct FilePlan {
 type WriteFileFn<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> Result<()>;
 type VerifyBinaryFn<'a> = &'a dyn Fn(&Path, &[u8], Version) -> Result<()>;
 
+fn verify_installed_binary(path: &Path, manifest: &Manifest) -> Result<()> {
+    let entry = manifest
+        .get("yt-music-gpui")
+        .ok_or_else(|| anyhow!("Install manifest does not track yt-music-gpui"))?;
+    let hash = installed_sha256(path)
+        .context("Could not safely read the currently installed yt-music-gpui binary")?;
+    if hash != entry.sha256 && entry.previous_sha256.as_deref() != Some(hash.as_str()) {
+        bail!("The installed yt-music-gpui binary was modified outside the installer.");
+    }
+    Ok(())
+}
+
 fn apply_staged_files(
     paths: &InstallPaths,
-    unpacked: &BTreeMap<String, Vec<u8>>,
+    mut unpacked: BTreeMap<String, Vec<u8>>,
     manifest: &mut Manifest,
     original_manifest_raw: &[u8],
     write_fn: WriteFileFn<'_>,
 ) -> Result<()> {
     let bin_path = paths.target("yt-music-gpui")?;
-    let bin_entry = manifest
-        .get("yt-music-gpui")
-        .ok_or_else(|| anyhow!("Install manifest does not track yt-music-gpui"))?;
-    let installed_bin = read_safe_file(bin_path)
-        .context("Could not safely read the currently installed yt-music-gpui binary")?;
-    let installed_bin_hash = sha256_hex(&installed_bin);
-    if installed_bin_hash != bin_entry.sha256
-        && bin_entry.previous_sha256.as_deref() != Some(installed_bin_hash.as_str())
-    {
-        bail!("The installed yt-music-gpui binary was modified outside the installer.");
-    }
+    verify_installed_binary(bin_path, manifest)?;
 
     let mut plans = Vec::new();
     for &name in INSTALL_ORDER {
-        let Some(raw_content) = unpacked.get(name) else {
+        let Some(raw_content) = unpacked.remove(name) else {
             continue;
         };
         let dest = paths.target(name)?.to_path_buf();
         let content = if name == "yt-music-gpui.desktop" {
-            render_desktop_entry(raw_content, bin_path)?
+            render_desktop_entry(&raw_content, bin_path)?
         } else {
-            raw_content.clone()
+            raw_content
         };
         let is_helper = HELPERS.contains(&name);
         let mode = if is_helper || name == "yt-music-gpui" {
@@ -966,18 +980,7 @@ fn install_release_with(
 ) -> Result<()> {
     // Validate the manifest and installed binary before downloading anything.
     let (mut manifest, original_manifest_raw) = load_and_validate_manifest(paths)?;
-    let bin_path = paths.target("yt-music-gpui")?;
-    let installed_bin = read_safe_file(bin_path)
-        .context("Could not safely read the currently installed yt-music-gpui binary")?;
-    let bin_entry = manifest
-        .get("yt-music-gpui")
-        .ok_or_else(|| anyhow!("Install manifest does not track yt-music-gpui"))?;
-    let installed_bin_hash = sha256_hex(&installed_bin);
-    if installed_bin_hash != bin_entry.sha256
-        && bin_entry.previous_sha256.as_deref() != Some(installed_bin_hash.as_str())
-    {
-        bail!("The installed yt-music-gpui binary was modified outside the installer.");
-    }
+    verify_installed_binary(paths.target("yt-music-gpui")?, &manifest)?;
 
     // The staged binary runs its own version check, and /tmp is often mounted noexec.
     // Stage in the private folder, in the home folder beside the installed app.
@@ -1008,6 +1011,7 @@ fn install_release_with(
     )?;
 
     let mut unpacked = unpack_release_tar_gz(&archive_bytes)?;
+    drop(archive_bytes);
     let pins_bytes = unpacked
         .get("runtime-pins.json")
         .ok_or_else(|| anyhow!("Release archive is missing runtime-pins.json"))?;
@@ -1029,7 +1033,7 @@ fn install_release_with(
 
     apply_staged_files(
         paths,
-        &unpacked,
+        unpacked,
         &mut manifest,
         &original_manifest_raw,
         hooks.write_file,
