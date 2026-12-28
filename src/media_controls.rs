@@ -211,8 +211,21 @@ impl State {
 enum Clock {
     Waiting,
     Sampled,
-    // Position at sampled_at. A speed change advances this without changing mpv's last sample.
-    Moving(f64),
+    Moving {
+        // Position at sampled_at, including progress before a speed change.
+        position: f64,
+        reported: i64,
+    },
+}
+
+impl Clock {
+    fn advance(self, position: f64) -> Self {
+        let reported = match self {
+            Self::Moving { reported, .. } => reported,
+            _ => 0,
+        };
+        Self::Moving { position, reported }
+    }
 }
 
 struct Published {
@@ -226,7 +239,7 @@ impl Published {
     fn seconds_at(&self, now: Instant) -> f64 {
         if self.state.advancing
             && self.state.playback == PlaybackStatus::Playing
-            && let Clock::Moving(position) = self.clock
+            && let Clock::Moving { position, .. } = self.clock
         {
             position
                 + now.saturating_duration_since(self.sampled_at).as_secs_f64()
@@ -236,8 +249,14 @@ impl Published {
         }
     }
 
-    fn position_at(&self, now: Instant) -> i64 {
-        let position = microseconds(self.seconds_at(now));
+    fn position_at(&mut self, now: Instant) -> i64 {
+        let mut position = microseconds(self.seconds_at(now));
+        // After a speed change the next sample can trail the desktop's estimate.
+        // Hold the last reading until the player catches up. A seek resets the clock.
+        if let Clock::Moving { reported, .. } = &mut self.clock {
+            position = position.max(*reported);
+            *reported = position;
+        }
         self.state
             .metadata
             .as_ref()
@@ -360,7 +379,7 @@ impl MediaControls {
         {
             published.clock =
                 if published.clock != Clock::Waiting && seconds > published.state.position {
-                    Clock::Moving(seconds)
+                    published.clock.advance(seconds)
                 } else {
                     Clock::Sampled
                 };
@@ -421,8 +440,8 @@ impl MediaControls {
         {
             published.sampled_at = now;
             published.clock = Clock::Waiting;
-        } else if old.rate != state.rate && matches!(published.clock, Clock::Moving(_)) {
-            published.clock = Clock::Moving(published.seconds_at(now));
+        } else if old.rate != state.rate && matches!(published.clock, Clock::Moving { .. }) {
+            published.clock = published.clock.advance(published.seconds_at(now));
             published.sampled_at = now;
         }
         published.state = state;
@@ -444,6 +463,7 @@ impl MediaControls {
         if published.state.track_id != Some(track_id) {
             return;
         }
+        published.clock = Clock::Sampled;
         published.seeked = Some((track_id, microseconds(seconds)));
         drop(published);
         self.wake.notify();
@@ -521,9 +541,10 @@ mod tests {
             state.playback = playback;
             state.advancing = false;
             mpris.publish(state.clone());
-            let published = mpris.published.lock().unwrap();
+            let mut published = mpris.published.lock().unwrap();
+            let at = published.sampled_at;
             assert_eq!(
-                published.position_at(published.sampled_at + Duration::from_secs(20)),
+                published.position_at(at + Duration::from_secs(20)),
                 11_000_000
             );
         }
@@ -532,9 +553,10 @@ mod tests {
         mpris.publish(state);
         mpris.position_sample(7, 11.02);
         mpris.position_sample(7, 11.05);
-        let published = mpris.published.lock().unwrap();
+        let mut published = mpris.published.lock().unwrap();
+        let at = published.sampled_at;
         assert_eq!(
-            published.position_at(published.sampled_at + Duration::from_secs(60)),
+            published.position_at(at + Duration::from_secs(60)),
             60_000_000
         );
     }
@@ -554,19 +576,39 @@ mod tests {
         state.volume = 40.;
         controls.publish_at(state, sampled_at + Duration::from_millis(500));
 
-        let published = controls.published.lock().unwrap();
+        let mut published = controls.published.lock().unwrap();
         assert_eq!(
             published.position_at(sampled_at + Duration::from_millis(750)),
             12_250_000
         );
+        drop(published);
+
+        // The output still had audio buffered at the old speed.
+        controls.position_sample(7, 11.875);
+        let mut published = controls.published.lock().unwrap();
+        let at = published.sampled_at;
+        assert_eq!(published.position_at(at), 12_250_000);
+        assert_eq!(
+            published.position_at(at + Duration::from_millis(250)),
+            12_375_000
+        );
+        drop(published);
+
+        // Seeking to the same timestamp as the last sample still moves
+        // the desktop back from its estimate.
+        controls.seeked(7, 11.875);
+        let mut published = controls.published.lock().unwrap();
+        let at = published.sampled_at;
+        assert_eq!(published.position_at(at), 11_875_000);
     }
 
     #[test]
     fn position_holds_until_the_player_clock_moves_after_a_start_or_jump() {
         let (mpris, _, _) = MediaControls::unserved();
         let position = |mpris: &MediaControls, after: f64| {
-            let published = mpris.published.lock().unwrap();
-            published.position_at(published.sampled_at + Duration::from_secs_f64(after))
+            let mut published = mpris.published.lock().unwrap();
+            let at = published.sampled_at;
+            published.position_at(at + Duration::from_secs_f64(after))
         };
         let mut state = playing();
         state.position = 0.;
