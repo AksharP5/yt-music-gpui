@@ -694,8 +694,13 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
-        // As on the web, the page follows focus onto a row it had scrolled past.
-        if let Some(item) = self.detail_list.hidden_focus(window, cx) {
+        // The selection toolbar can cover a row that still has Tab stops.
+        let reveal = if self.selected_songs.is_empty() {
+            self.detail_list.hidden_focus(window, cx)
+        } else {
+            self.detail_list.focused_item(window, cx)
+        };
+        if let Some(item) = reveal {
             self.detail_list.state.scroll_to_reveal_item(item);
             cx.notify();
         }

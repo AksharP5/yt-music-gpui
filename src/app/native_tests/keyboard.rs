@@ -4254,6 +4254,28 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         });
         tabs("shift-tab", 1, ui.cx).await;
         ui.update(|view, _, _| assert!(view.detail_list.shows(1)));
+
+        ui.update(|view, window, cx| {
+            let first = view.row_at(0).track().unwrap().clone();
+            view.toggle_selected(&first, cx);
+            view.open_playlist_find(window, cx);
+        });
+        ui.frame().await;
+        ui.key("tab").await; // Cancel
+        for (key, item) in [("tab", 13), ("shift-tab", 2)] {
+            tabs(key, item, ui.cx).await;
+            ui.update(|view, _, _| {
+                let list = &view.detail_list.state;
+                let row = list.bounds_for_item(item).unwrap();
+                let viewport = list.viewport_bounds();
+                let toolbar = viewport.bottom() - gpui::px(crate::app::selection::BAR_CLEARANCE);
+                assert!(
+                    row.top() >= viewport.top() && row.bottom() <= toolbar,
+                    "{key} left the focused song at {row:?} outside {:?}..{toolbar:?}",
+                    viewport.top()
+                );
+            });
+        }
     })
 }
 
