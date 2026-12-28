@@ -1879,6 +1879,32 @@ fn escape_stops_a_volume_drag_at_the_last_applied_level() -> anyhow::Result<()> 
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn resizing_during_a_volume_drag_keeps_the_last_level() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(1400.), px(750.)));
+            view.library.queue.replace(page(4, false).tracks(), 0);
+            view.library.volume = 20.;
+            cx.notify();
+        });
+        ui.frame().await;
+        let center = ui.update(|view, _, _| view.volume_bounds.get().center());
+        ui.hover(center).await;
+        ui.press(center).await;
+        ui.update(|view, win, _| {
+            assert_eq!(view.library.effective_volume(), 50.);
+            win.resize(size(px(1200.), px(750.)));
+        });
+        ui.frame().await;
+        let release = center - point(px(0.), px(3.));
+        ui.drag_to(release).await;
+        ui.release(release);
+        ui.update(|view, _, _| assert_eq!(view.library.effective_volume(), 50.));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn dragging_volume_across_the_seek_bar_keeps_the_controls_open() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
