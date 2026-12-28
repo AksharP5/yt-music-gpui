@@ -1603,10 +1603,7 @@ impl Music {
                 if self.buffered_redraw.is_none() {
                     self.buffered_redraw = Some(cx.spawn(async move |view, cx| {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
-                        let _ = view.update(cx, |view, cx| {
-                            view.buffered_redraw = None;
-                            view.player_bar.update(cx, |_, cx| cx.notify());
-                        });
+                        let _ = view.update(cx, |view, cx| view.redraw_position(true, cx));
                     }));
                 }
                 return;
