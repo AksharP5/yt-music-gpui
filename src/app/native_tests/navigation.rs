@@ -1521,6 +1521,40 @@ fn open_history_recovers_from_an_outdated_prefetch_and_a_failed_read() -> Result
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn reopening_a_playlist_after_back_reuses_only_an_unchanged_copy() -> Result<()> {
+    check_cache(|view, _, cx| {
+        let route = Route::Browse(BrowseLink::new("VLPLagain", "Playlist"));
+        let save = |view: &Music, title| {
+            view.disk_page_cache.save_page(
+                view.cache_scope(),
+                CacheKey::browse_id("VLPLagain"),
+                &page(title, "tail"),
+                None,
+            );
+            view.disk_page_cache.flush();
+        };
+        save(view, "Original");
+        view.navigate(route.clone(), cx);
+        let original = Arc::clone(view.page.disk_source.as_ref().unwrap());
+        view.go_back(cx);
+        view.press_link(route.clone(), cx);
+        view.navigate(route.clone(), cx);
+        assert!(
+            Arc::ptr_eq(&original, view.page.disk_source.as_ref().unwrap()),
+            "Back followed by the same link should not decode every song again"
+        );
+        assert!(view.forward.is_empty());
+
+        view.go_back(cx);
+        view.press_link(route.clone(), cx);
+        save(view, "Updated");
+        view.navigate(route, cx);
+        assert_eq!(view.page.title, "Updated");
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn visited_browse_pages_and_explore_reopen_from_disk_and_refresh_in_place() -> Result<()> {
     check_cache(|view, _, cx| {
         let playlist = Route::Browse(BrowseLink::new("VLPLdisk", "Disk playlist"));
