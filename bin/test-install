@@ -29,7 +29,7 @@ class InstallerTests(unittest.TestCase):
         self.helper.write_text(HELPER)
 
     def helper_run(self, *args, timeout=None):
-        return subprocess.run(['python3', '-I', '-B', str(self.helper), *map(str, args)],
+        return subprocess.run(['python3', '-I', '-S', '-B', str(self.helper), *map(str, args)],
                               env=self.env, capture_output=True, text=True, check=False, timeout=timeout)
 
     @unittest.skipIf(sys.platform != 'linux' or os.geteuid() == 0, 'installer requires non-root Linux')
@@ -292,6 +292,26 @@ os.replace = replace
                                 env=self.env, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(marker.exists())
+
+    def test_runtime_distinguishes_a_broken_install_from_an_unsafe_directory(self):
+        zipapp = self.home / '.local/share/yt-music-gpui/yt-dlp'
+        missing = self.helper_run('runtime', zipapp)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('restore yt-dlp', missing.stderr)
+
+        zipapp.parent.mkdir(parents=True)
+        zipapp.write_bytes(b'partial download')
+        broken = self.helper_run('runtime', zipapp)
+        self.assertNotEqual(broken.returncode, 0)
+        self.assertIn('yt-dlp', broken.stderr)
+        self.assertIn('installer', broken.stderr)
+
+        self.home.chmod(0o770)
+        unsafe = self.helper_run('runtime', zipapp)
+        self.assertNotEqual(unsafe.returncode, 0)
+        self.assertIn(str(self.home), unsafe.stderr)
+        self.assertIn('write', unsafe.stderr)
+        self.assertNotIn('restore', unsafe.stderr)
 
     def test_check_deps_imports_nothing_from_an_unsafe_private_ytdlp(self):
         # Another user who can write the private copy must not get code execution.

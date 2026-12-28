@@ -124,10 +124,12 @@ def directory(path, create=False):
             os.close(fd)
             fd = child
             info = os.fstat(fd)
-            if info.st_uid not in (0, os.geteuid()) or (
-                info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)
-            ):
-                raise ValueError(f'Unsafe install directory: {current}. If it is yours, run: chmod go-w {shlex.quote(str(current))}')
+            if info.st_uid not in (0, os.geteuid()):
+                raise ValueError(f'Unsafe install directory: {current} must be owned by you or root.')
+            if info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+                if info.st_uid == 0:
+                    raise ValueError(f'Other users can write to {current}. Ask the administrator to check its permissions.')
+                raise ValueError(f'Other users can write to {current}. Run chmod go-w {shlex.quote(str(current))}')
         return fd
     except BaseException:
         os.close(fd)
@@ -240,14 +242,24 @@ try:
             output.write_bytes(z.read(entries[0]))
     elif action == 'runtime':
         zipapp = Path(args[0])
-        if zipapp == targets['yt-dlp']:
+        checking = zipapp == targets['yt-dlp']
+        if checking:
             # Import nothing from the installed copy until it passes the same
             # ownership checks as the app; then import a private copy of it.
             copy = Path(__file__).parent / 'installed-yt-dlp'
-            copy.write_bytes(read_file(zipapp))
+            try:
+                contents = read_file(zipapp)
+            except FileNotFoundError:
+                sys.exit(f'Missing {zipapp}. Run the installer to restore yt-dlp.')
+            copy.write_bytes(contents)
             zipapp = copy
         sys.path.insert(0, str(zipapp))
-        from yt_dlp.utils._jsruntime import DenoJsRuntime
+        try:
+            from yt_dlp.utils._jsruntime import DenoJsRuntime
+        except ImportError as error:
+            if checking:
+                sys.exit(f'Could not load yt-dlp ({error}). Run the installer to restore it.')
+            raise
         # Only Deno sandboxes YouTube's player code as yt-dlp runs it; Bun, Node
         # and QuickJS can reach files, processes or the network.
         runtimes = [DenoJsRuntime()]
@@ -267,7 +279,8 @@ try:
                 print(f'Using {info.name} {info.version}')
                 break
         else:
-            print('No supported JavaScript runtime found.')
+            if checking:
+                sys.exit('No supported Deno runtime found. Run the installer to add one.')
             sys.exit(1)
     elif action == 'libraries':
         for name in ['mpv.so.2', 'EGL.so.1', 'GLESv2.so.2', 'X11.so.6', 'Xext.so.6',
@@ -372,7 +385,8 @@ try:
 except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as error:
     sys.exit(str(error))
 PY
-    helper() { python3 -I -B "$work/helper.py" "$@"; }
+    # A system yt-dlp must not mask a broken private copy.
+    helper() { python3 -I -S -B "$work/helper.py" "$@"; }
     if [ "$action" = uninstall ]; then
         helper uninstall
         printf '%s\n' 'Uninstalled. Library, settings and saved account were kept.'
@@ -465,10 +479,7 @@ if not hasattr(Gio, "DesktopAppInfo"):
         [ ! -s "$work/missing" ] && command -v xdg-open >/dev/null && command -v secret-tool >/dev/null && has_gio || exit 1
     fi
     if ! helper runtime "$runtime_zip" "${deno_version:-}"; then
-        if [ "$action" = check ]; then
-            printf '%s\n' 'Re-run the installer to restore yt-dlp or add private Deno.' >&2
-            exit 1
-        fi
+        [ "$action" != check ] || exit 1
         printf 'Installing private Deno %s (%s bytes download).\n' "$deno_version" "$deno_size"
         download "https://github.com/denoland/deno/releases/download/v$deno_version/deno-x86_64-unknown-linux-gnu.zip" "$work/deno.zip"
         helper verify "$work/deno.zip" "$deno_hash" - deno
