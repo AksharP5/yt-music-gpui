@@ -903,6 +903,8 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.stop_active_drag(window);
+        self.cancel_drag();
         // Focus returns to the replaced overlay's opener, so it is this overlay's opener too.
         self.close_overlay(window, cx);
         if matches!(overlay, Overlay::Settings) {
