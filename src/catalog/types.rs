@@ -39,8 +39,11 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub artist: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     #[serde(default)]
     pub details: TrackDetails,
@@ -443,8 +446,11 @@ pub struct TrackDetails {
     /// The song and video of a queue row YouTube Music offers as both.
     #[serde(skip)]
     pub(crate) pair: Option<Arc<MediaPair>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub album_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub credits_id: Option<String>,
     /// The release year from the byline, shown after the album in the player bar.
     #[serde(skip)]
