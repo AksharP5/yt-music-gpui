@@ -28,7 +28,7 @@ impl SeekHover {
         // margin only repaint when the displayed second changes.
         let pixel = clamped_x.clamp(30., (width - 30.).max(30.)).round() as i32;
         let second = if duration.is_finite() && duration > 0. {
-            (f64::from(at) * duration).floor().max(0.) as u64
+            elapsed_seconds(f64::from(at) * duration) as u64
         } else {
             0
         };
@@ -489,7 +489,11 @@ impl Music {
                 slider.aria_value(if self.plays_live() {
                     "Live".to_owned()
                 } else {
-                    format!("{} of {}", clock(position.floor()), clock(duration))
+                    format!(
+                        "{} of {}",
+                        clock(elapsed_seconds(position)),
+                        clock(duration)
+                    )
                 })
             })
             .on_a11y_action(
@@ -873,7 +877,7 @@ impl Music {
                                     div().text_size(px(12.)).text_color(rgb(0xaaaaaa)).child(
                                         format!(
                                             "{} / {}",
-                                            clock(position.floor()),
+                                            clock(elapsed_seconds(position)),
                                             clock(transport.duration)
                                         ),
                                     )

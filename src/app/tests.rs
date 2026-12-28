@@ -686,6 +686,10 @@ fn the_seek_preview_counts_whole_seconds_under_the_pointer() {
     for (at, expected) in [(0.0874, "0:20"), (0.5874, "2:15"), (0.9824, "3:46")] {
         assert_eq!(super::seek_label(at, 230.121), expected);
     }
+
+    // Pixel 348 of 1200 is exactly 58 seconds into a 200-second song.
+    assert_eq!(super::seek_label(348. / 1200., 200.), "0:58");
+    assert_eq!(super::seek_label(347. / 1200., 200.), "0:57");
 }
 
 #[test]
