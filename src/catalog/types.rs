@@ -459,8 +459,8 @@ pub struct TrackDetails {
     pub(crate) byline_columns: Option<Box<[Vec<CreditRun>]>>,
     /// Browse metadata from all columns, including fields absent from the visible subtitle.
     /// Older queue files contain this list without the artist runs.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<BrowseLink>,
+    #[serde(skip_serializing_if = "<[BrowseLink]>::is_empty")]
+    pub links: Box<[BrowseLink]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) credits: Option<Credits>,
     /// Saved with the queue, so a restored queue keeps its badges.

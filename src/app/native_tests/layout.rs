@@ -1410,12 +1410,8 @@ fn clicking_an_artist_credit_leaves_no_tooltip_on_the_artist_page() -> anyhow::R
         let track = songs.shelves[0].items[0]
             .track_mut()
             .expect("expected a song");
-        track
-            .details
-            .credits
-            .get_or_insert_default()
-            .artist
-            .push(crate::catalog::CreditRun::Link(artist.clone()));
+        track.details.credits.get_or_insert_default().artist =
+            Box::new([crate::catalog::CreditRun::Link(artist.clone())]);
         ui.update(|view, window, cx| {
             cx.set_global(ShownHint::default());
             window.resize(size(px(1550.), px(925.)));

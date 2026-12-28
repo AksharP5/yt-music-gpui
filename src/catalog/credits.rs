@@ -47,7 +47,7 @@ pub(crate) struct Credits {
     #[serde(skip)]
     before: Vec<CreditRun>,
     #[serde(serialize_with = "Credits::save_artist")]
-    pub artist: Vec<CreditRun>,
+    pub artist: Box<[CreditRun]>,
     #[serde(skip)]
     after: Vec<CreditRun>,
 }
@@ -148,7 +148,7 @@ impl Credits {
                     .filter_map(CreditRun::link)
                     .any(|l| l.id.starts_with("MPRE"))
             {
-                result.artist = field;
+                result.artist = field.into_boxed_slice();
             } else {
                 if i > artist {
                     result.after.push(Plain(" • ".into()));
@@ -178,7 +178,7 @@ impl Credits {
             && let Some(text) = plain_artist
             && !text.is_empty()
         {
-            self.artist = vec![CreditRun::Plain(text)];
+            self.artist = Box::new([CreditRun::Plain(text)]);
         }
         self.after = after;
     }
@@ -261,7 +261,7 @@ impl Credits {
                 enriched.push(CreditRun::Plain(tail.into()));
             }
         }
-        self.artist = enriched;
+        self.artist = enriched.into_boxed_slice();
     }
 }
 
@@ -275,7 +275,7 @@ impl Track {
     pub(crate) fn artist_runs(&self) -> Vec<CreditRun> {
         if let Some(credits) = &self.details.credits {
             if credits.artist_text() == self.artist {
-                return credits.artist.clone();
+                return credits.artist.to_vec();
             }
             return vec![CreditRun::Plain(self.artist.clone())];
         }

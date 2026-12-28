@@ -1392,12 +1392,13 @@ mod tests {
             thumbnail: None,
             details: Default::default(),
         };
-        searched.details.links = artists.to_vec();
+        searched.details.links = Box::new(artists.clone());
         let mut issued = searched.clone();
         issued.album = Some("Señorita".into());
         issued.details.year = Some("2019".into());
+        let [shawn, camila] = artists;
         issued.details.links =
-            [&artists[..], &[BrowseLink::new("MPREsenorita", "Señorita")]].concat();
+            Box::new([shawn, camila, BrowseLink::new("MPREsenorita", "Señorita")]);
 
         let targets = |track: &Track, issued: Option<&Track>| {
             track_byline(track, issued)
