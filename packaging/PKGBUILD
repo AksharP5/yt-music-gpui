@@ -12,7 +12,8 @@ makedepends=('cargo' 'git' 'pkgconf' 'fontconfig')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 # makepkg's LTO flags turn cc-built C objects into GCC bitcode that rustc's link step cannot resolve.
-options=('!lto')
+# Cargo strips the release binary before makepkg can extract debug symbols.
+options=('!lto' '!debug')
 source=("git+$url.git")
 sha256sums=('SKIP')
 
