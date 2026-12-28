@@ -485,23 +485,42 @@ impl Music {
             .find(|section| self.settings_categories[*section as usize].is_focused(window))
     }
 
-    /// Scrolls About the least that shows the row of its focused control and the whole ring.
-    pub(super) fn reveal_about_control(&self, window: &Window) {
-        let Some(control) = self
-            .about_controls
-            .iter()
-            .position(|handle| handle.is_focused(window))
-        else {
-            return;
+    pub(super) fn focus_setting(&mut self, tab_index: usize, focus: &FocusHandle) {
+        // Dismiss and either Back or the section list precede the controls.
+        // Only the version at the top of About has no tab stop.
+        let row = tab_index
+            .checked_sub(2)
+            .map(|control| control + usize::from(self.settings_section == SettingsSection::About));
+        if let Some(overlay) = &mut self.overlay {
+            overlay.focused_setting = row.map(|row| (focus.downgrade(), row));
+        }
+        // When tiling leaves room for one pane, keep the one with focus.
+        if let Some(row) = row {
+            self.settings_listed = false;
+            Self::reveal_setting(&self.overlay_scroll, row);
+        } else if self.settings_categories.contains(focus) {
+            self.settings_listed = true;
+        }
+    }
+
+    fn visible_setting(&self, window: &Window) -> Option<usize> {
+        let overlay = self.overlay.as_ref()?;
+        let (handle, row) = overlay.focused_setting.as_ref()?;
+        let focus = handle.upgrade()?;
+        let focused = match &overlay.kind {
+            Overlay::SettingChoices(_, opener, _) | Overlay::ClearHistory(opener) => {
+                opener.as_ref() == Some(&focus)
+            }
+            _ => focus.is_focused(window),
         };
-        // Rows: version, Updates, the two toggles, then the links: Project website, Terms of
-        // Service and Privacy Policy. The install toggle shows only where the app can install
-        // updates itself.
-        let self_update = self.update_install_kind.supports_self_update();
-        let row = control + 1 - usize::from(control >= 3 && !self_update);
         let scroll = &self.overlay_scroll;
+        let item = scroll.bounds_for_item(*row)? + scroll.offset();
+        (focused && item.intersects(&scroll.bounds())).then_some(*row)
+    }
+
+    fn reveal_setting(scroll: &ScrollHandle, row: usize) -> bool {
         let Some(bounds) = scroll.bounds_for_item(row) else {
-            return;
+            return false;
         };
         let bounds = bounds.dilate(FOCUS_RING);
         let view = scroll.bounds();
@@ -512,12 +531,13 @@ impl Music {
         } else if bottom > view.bottom() {
             (view.bottom() - bottom).max(view.top() - top)
         } else {
-            return;
+            return false;
         };
         scroll.set_offset(point(
             offset.x,
             (offset.y + shift).clamp(-scroll.max_offset().y, px(0.)),
         ));
+        true
     }
 
     /// An About row that opens `url` in the browser, the `control`th About tab stop.
@@ -547,6 +567,7 @@ impl Music {
     ) {
         let count = SECTIONS.len();
         let next = (from as usize + if up { count - 1 } else { 1 }) % count;
+        self.settings_listed = true;
         self.settings_category_stop = Some(SECTIONS[next].0);
         window.focus(&self.settings_categories[next], cx);
         cx.notify();
@@ -594,6 +615,7 @@ impl Music {
                     overlay.kind =
                         Overlay::SettingChoices(kind, window.focused(cx), field_bounds.clone());
                 }
+                view.settings_listed = false;
                 view.menu_scroll = ScrollHandle::new();
                 if kind == SettingMenu::AudioDevice {
                     view.player_command(Player::watch_audio_devices);
@@ -806,6 +828,17 @@ impl Music {
             );
         }
         let mut content = div()
+            .when_some(self.visible_setting(window), |content, row| {
+                // Keep a visible keyboard target on screen when the pane changes size.
+                // A wheel scroll must still be able to move it out of view.
+                let scroll = self.overlay_scroll.clone();
+                let previous = scroll.bounds().size;
+                content.on_children_prepainted(move |_, window, _| {
+                    if scroll.bounds().size != previous && Self::reveal_setting(&scroll, row) {
+                        window.request_animation_frame();
+                    }
+                })
+            })
             .id("settings-content")
             .flex_1()
             .min_w_0()

@@ -196,6 +196,8 @@ pub(in crate::app) struct OpenOverlay {
     /// Where Tab goes from a More menu opened with a key: a song row's Like, as on the web.
     pub(in crate::app) menu_tab_target: Option<FocusHandle>,
     focused_scroll_item: Option<usize>,
+    /// The field below an open menu has its own scroll position and focus.
+    focused_setting: Option<(WeakFocusHandle, usize)>,
     /// Enter went to a page control while a sign-in prompt stayed open. Like a click
     /// outside, it closes the prompt once the control has acted, as on the web.
     pub(in crate::app) prompt_enter: bool,
@@ -211,6 +213,7 @@ impl OpenOverlay {
             opened_by_click: false,
             menu_tab_target: None,
             focused_scroll_item: None,
+            focused_setting: None,
             prompt_enter: false,
             _subscription: None,
         }
@@ -811,7 +814,7 @@ impl Music {
         };
         window.focus(&controls[next], cx);
         if matches!(self.overlay_kind(), Some(Overlay::Settings)) {
-            self.reveal_about_control(window);
+            self.focus_setting(next, &controls[next]);
             cx.notify();
         }
         let to_category = self.focused_settings_category(window);
