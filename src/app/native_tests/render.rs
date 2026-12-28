@@ -604,7 +604,7 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
                     let run = |link: &BrowseLink| serde_json::json!({"text":link.title,"navigationEndpoint":{"browseEndpoint":{"browseId":link.id}}});
                     let row = crate::app::playback::queue::artist_links::search(&[run(&links[0]),serde_json::json!({"text":" & "}),run(&links[1])]);
                     track.details.credits = row.details.credits;
-                    track.details.links = links.to_vec();
+                    track.details.links = Box::new(links.clone());
                     track.duration = Some(719);
                 }
                 music.error = None;
