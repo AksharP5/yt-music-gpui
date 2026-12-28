@@ -10,6 +10,11 @@ pub(in crate::app) const THUMBNAIL_SCRIM: u32 = 0x000000cc;
 /// The web rounds the shade over a picture less than the picture itself.
 pub(in crate::app) const THUMBNAIL_SCRIM_RADIUS: f32 = 2.;
 
+struct RowFrame {
+    hovered: bool,
+    bottom: Pixels,
+}
+
 impl Item {
     pub(in crate::app) fn track(&self) -> Option<&Track> {
         Row::from(self).track()
@@ -1374,7 +1379,7 @@ impl Music {
     // Group hover changes layout on pointer movement. After a scroll, use
     // this frame's row bounds so a stationary pointer gets the right buttons.
     fn row_with_hover(
-        render: impl FnOnce(bool, &mut Window, &mut App) -> AnyElement + 'static,
+        render: impl FnOnce(RowFrame, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Canvas<AnyElement> {
         canvas(
             move |bounds, window, cx| {
@@ -1384,7 +1389,14 @@ impl Music {
                     && !cx.has_active_drag()
                     && bounds.contains(&mouse)
                     && window.content_mask().bounds.contains(&mouse);
-                let mut row = render(hovered, window, cx);
+                let mut row = render(
+                    RowFrame {
+                        hovered,
+                        bottom: bounds.bottom(),
+                    },
+                    window,
+                    cx,
+                );
                 row.prepaint_as_root(
                     bounds.origin,
                     bounds.size.map(AvailableSpace::Definite),
@@ -1403,8 +1415,8 @@ impl Music {
         collapsed: Pixels,
         focused: bool,
     ) -> Canvas<AnyElement> {
-        Self::row_with_hover(move |hovered, _, _| {
-            row.child(controls.when(!focused && !hovered, |slot| slot.w(collapsed)))
+        Self::row_with_hover(move |frame, _, _| {
+            row.child(controls.when(!focused && !frame.hovered, |slot| slot.w(collapsed)))
                 .into_any_element()
         })
     }
@@ -2026,8 +2038,8 @@ impl Music {
             };
         let divided =
             matches!(&self.route, Route::Search(search) if search.filter != SearchFilter::All);
-        let render = cx.processor(move |view, hovered, window, cx| {
-            view.row_content(index, style, page, hovered, window, cx)
+        let render = cx.processor(move |view, frame, window, cx| {
+            view.row_content(index, style, page, frame, window, cx)
         });
         let row = Self::row_with_hover(render).w_full().h(px(style.height()));
         div()
@@ -2050,7 +2062,7 @@ impl Music {
         index: usize,
         style: RowStyle,
         page: PageLayout,
-        hovered: bool,
+        RowFrame { hovered, bottom }: RowFrame,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2259,11 +2271,13 @@ impl Music {
             .when(selected, |d| {
                 d.rounded(px(8.)).bg(gpui::white().opacity(0.2))
             });
-        row = if let Some(track) = track.filter(|_| selecting) {
-            let track = track.clone();
+        let toggle = move |view: &mut Self, cx: &mut Context<Self>| {
+            view.toggle_row_selection(index, bottom + px(style.gap()), cx);
+        };
+        row = if selecting {
             row.role(Role::ListItem)
                 .cursor_default()
-                .on_click(cx.listener(move |view, _, _, cx| view.toggle_selected(&track, cx)))
+                .on_click(cx.listener(move |view, _, _, cx| toggle(view, cx)))
         } else if song {
             self.song_row_click(row, index, cx)
         } else {
@@ -2464,8 +2478,6 @@ impl Music {
             // The checkbox takes the duration's place on hover and
             // while any song is selected.
             let checkbox = selectable.then(|| {
-                let song = track.clone();
-                let assisted = track.clone();
                 div()
                     .id(("select-song", index))
                     .role(Role::CheckBox)
@@ -2473,7 +2485,7 @@ impl Music {
                     .aria_toggled(selected.into())
                     .on_a11y_action(
                         AccessibleAction::Click,
-                        assistive_press(cx, move |view, _, cx| view.toggle_selected(&assisted, cx)),
+                        assistive_press(cx, move |view, _, cx| toggle(view, cx)),
                     )
                     .keyboard_control(self.theme)
                     .absolute()
@@ -2493,7 +2505,7 @@ impl Music {
                     .child(self.checkbox(selected))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
-                        view.toggle_selected(&song, cx);
+                        toggle(view, cx);
                     }))
             });
             let cell = div()

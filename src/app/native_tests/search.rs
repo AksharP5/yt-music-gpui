@@ -321,17 +321,31 @@ fn the_last_song_scrolls_clear_of_the_selection_bar() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.frame().await;
-        let checkbox = ui.update(|view, _, _| {
+        let last_box = |view: &Music| {
             let list = &view.detail_list.state;
             let row = list.bounds_for_item(list.item_count() - 1).unwrap();
             point(px(316.), row.top() + px(34.))
-        });
+        };
+        let checkbox = ui.update(|view, _, _| last_box(view));
         ui.click(checkbox, MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| {
             assert!(view.is_selected(view.row_at(2).track().unwrap()));
             assert_eq!(view.selected_songs.len(), 2);
         });
+
+        // Start a selection at the bottom, then click the same song to undo it.
+        ui.key("escape").await;
+        for selected in [true, false] {
+            let checkbox = ui.update(|view, _, _| last_box(view));
+            ui.hover(checkbox).await;
+            ui.click(checkbox, MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(view.is_selected(view.row_at(2).track().unwrap()), selected);
+                assert!(view.overlay.is_none());
+            });
+        }
     })
 }
 
