@@ -1034,30 +1034,33 @@ impl PageCache {
         };
         // Always recheck the file and its scope. A previous visit can save the JSON
         // decode only while its source is still valid and the contents match.
-        let fingerprint = if let (CacheKey::Browse(_), RawEntry::Bytes(bytes)) = (key, &raw) {
-            let fingerprint = digest(&[bytes]);
-            if let Some(prev) = history
-                .filter_map(|page| page.disk_source.as_ref())
-                .find(|prev| {
-                    prev.key == key
-                        && &prev.scope == scope
-                        && prev.fingerprint == fingerprint
-                        && valid_timestamp(prev.saved_at)
-                })
-            {
-                let hit = ReadOutcome::Hit {
-                    data: (),
-                    bytes: bytes.len() as u64,
-                    saved_at: prev.saved_at,
-                };
-                record_read_outcome(shared, generation, scope, key, &hit);
-                let mut page = prev.page.clone();
-                page.disk_source = Some(prev.clone());
-                return Some(page);
+        let raw = match raw {
+            RawEntry::Bytes(bytes) if matches!(key, CacheKey::Browse(_)) => {
+                let mut fingerprint = None;
+                if let Some(prev) =
+                    history
+                        .filter_map(|page| page.disk_source.as_ref())
+                        .find(|prev| {
+                            prev.key == key
+                                && &prev.scope == scope
+                                && valid_timestamp(prev.saved_at)
+                                && &prev.fingerprint
+                                    == fingerprint.get_or_insert_with(|| digest(&[&bytes]))
+                        })
+                {
+                    let hit = ReadOutcome::Hit {
+                        data: (),
+                        bytes,
+                        saved_at: prev.saved_at,
+                    };
+                    record_read_outcome(shared, generation, scope, key, &hit);
+                    let mut page = prev.page.clone();
+                    page.disk_source = Some(prev.clone());
+                    return Some(page);
+                }
+                RawEntry::Bytes(bytes)
             }
-            Some(fingerprint)
-        } else {
-            None
+            other => other,
         };
         let outcome = decode_entry::<CachedPageData>(
             &shared.directory,
@@ -1067,7 +1070,7 @@ impl PageCache {
             raw,
         );
         record_read_outcome(shared, generation, scope, key, &outcome);
-        outcome.into_page(scope, key, fingerprint, playlist)
+        outcome.into_page(scope, key, playlist)
     }
 
     /// A cancelled press must not touch the disk index or evict a bad entry.
@@ -1085,16 +1088,9 @@ impl PageCache {
             let raw = read_entry_bytes(&directory, &scope, key, |_| {});
             let Some(slot) = slot.upgrade() else { return };
             slot.get_or_init(|| {
-                let RawEntry::Bytes(bytes) = &raw else {
-                    return None;
-                };
-                let fingerprint = digest(&[bytes]);
-                parse_entry(&scope, raw).ok()?.into_page(
-                    &scope,
-                    key,
-                    Some(fingerprint),
-                    Some(playlist),
-                )
+                parse_entry(&scope, raw)
+                    .ok()?
+                    .into_page(&scope, key, Some(playlist))
             });
         };
         (press, read)
@@ -1383,7 +1379,7 @@ fn record_read_outcome<T>(
                 state.clear_index();
             }
             // A read counts as a use, so a page visited every day outlives one seen once.
-            state.index_insert(key, *bytes);
+            state.index_insert(key, bytes.len() as u64);
         }
         ReadOutcome::Miss => {
             state.index_remove(key);
@@ -1682,7 +1678,11 @@ fn valid_timestamp(saved_at: u64) -> bool {
 }
 
 enum ReadOutcome<T> {
-    Hit { data: T, bytes: u64, saved_at: u64 },
+    Hit {
+        data: T,
+        bytes: Vec<u8>,
+        saved_at: u64,
+    },
     Miss,
     ScopeMismatch(String),
 }
@@ -1692,12 +1692,19 @@ impl ReadOutcome<CachedPageData> {
         self,
         scope: &CacheScope,
         key: CacheKey,
-        fingerprint: Option<Vec<u8>>,
         playlist: Option<Arc<str>>,
     ) -> Option<Page> {
-        let ReadOutcome::Hit { data, saved_at, .. } = self else {
+        let ReadOutcome::Hit {
+            data,
+            bytes,
+            saved_at,
+        } = self
+        else {
             return None;
         };
+        // A retry may have read a replacement. Identify only the bytes we decoded.
+        let fingerprint = matches!(key, CacheKey::Browse(_)).then(|| digest(&[&bytes]));
+        drop(bytes);
         let mut page = data.into_page();
         // Assign positions before sharing the songs. Doing this during layout
         // would copy every track, even when the disk page is unchanged.
@@ -1801,7 +1808,7 @@ fn parse_entry<T: for<'de> Deserialize<'de>>(
     }
     Ok(ReadOutcome::Hit {
         data: envelope.payload,
-        bytes: bytes.len() as u64,
+        bytes,
         saved_at: envelope.saved_at_secs,
     })
 }
@@ -2425,23 +2432,29 @@ mod tests {
     }
 
     #[test]
-    fn a_late_decode_uses_the_home_page_that_replaced_a_broken_one() {
+    fn a_late_read_reuses_only_the_valid_replacement_playlist() {
         let dir = tempfile::tempdir().unwrap();
         let pages = dir.path().join("pages");
         let cache = PageCache::open_in(pages.clone());
         let scope = CacheScope::guest();
-        let key = CacheKey::Home;
+        let key = CacheKey::browse_id("VLPLretry");
+        let broken = b"{incomplete";
         ensure_cache_dir(&pages).unwrap();
-        write_private_file(&pages, &key.filename(), b"{incomplete").unwrap();
+        write_private_file(&pages, &key.filename(), broken).unwrap();
         let old = read_entry_bytes(&pages, &scope, key, remove_regular_file);
 
-        cache.save_page(scope.clone(), key, &sample_home_page(), None);
+        cache.save_page(scope.clone(), key, &playlist_page("Fresh"), None);
         cache.flush();
         let shared = cache.shared.as_ref().unwrap();
         let result =
             decode_entry::<CachedPageData>(&pages, Some(&shared.io_lock), &scope, key, old);
-        assert!(matches!(result, ReadOutcome::Hit { .. }));
+        let page = result.into_page(&scope, key, None).unwrap();
+        assert_eq!(page.title, "Fresh");
         assert!(cache.load_page(&scope, key).is_some());
+
+        write_private_file(&pages, &key.filename(), broken).unwrap();
+        let reopened = cache.revisit(&scope, key, [&page].into_iter(), None);
+        assert!(reopened.is_none());
     }
 
     #[test]
