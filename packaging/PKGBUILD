@@ -36,7 +36,7 @@ build() {
 
 check() {
   cd "$_pkgname"
-  cargo test --frozen --release --jobs "${CARGO_BUILD_JOBS:-2}"
+  CARGO_INCREMENTAL=0 cargo test --frozen --jobs "${CARGO_BUILD_JOBS:-2}"
 }
 
 package() {
