@@ -239,6 +239,10 @@ fn overlay_surface() -> Div {
     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+fn toast_shadow() -> BoxShadow {
+    BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5))
+}
+
 fn panel_shadow() -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(0.), gpui::black().opacity(0.15))
@@ -516,13 +520,18 @@ impl Music {
         text: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        self.show_toast_with_action(
-            text.into(),
-            BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
-            None,
-            TOAST_DURATION,
-            cx,
-        );
+        self.show_toast_with_action(text.into(), toast_shadow(), None, TOAST_DURATION, cx);
+    }
+
+    pub(in crate::app) fn show_rating_error(
+        &mut self,
+        id: String,
+        error: String,
+        cx: &mut Context<Self>,
+    ) {
+        let toast =
+            self.show_toast_with_action(error.into(), toast_shadow(), None, TOAST_DURATION, cx);
+        toast.rating_error_for = Some(id);
     }
 
     pub(in crate::app) fn show_action_toast(
@@ -533,7 +542,7 @@ impl Music {
     ) {
         self.show_toast_with_action(
             text.into(),
-            BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.26)).blur_radius(px(2.5)),
+            toast_shadow(),
             Some(action),
             TOAST_ACTION_DURATION,
             cx,
@@ -586,7 +595,7 @@ impl Music {
         action: Option<ToastAction>,
         duration: Duration,
         cx: &mut Context<Self>,
-    ) {
+    ) -> &mut Toast {
         let id = self
             .toast
             .as_ref()
@@ -609,15 +618,17 @@ impl Music {
                 }
             });
         });
-        self.toast = Some(Toast {
+        let toast = self.toast.insert(Toast {
             id,
             text,
             action,
+            rating_error_for: None,
             shadow,
             closing: false,
             _dismiss: dismiss,
         });
         self.toast_view.update(cx, |_, cx| cx.notify());
+        toast
     }
 
     pub(in crate::app) fn country_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2468,15 +2479,14 @@ pub(in crate::app) struct Toast {
     id: u64,
     pub(in crate::app) text: SharedString,
     pub(in crate::app) action: Option<ToastAction>,
+    pub(in crate::app) rating_error_for: Option<String>,
     shadow: BoxShadow,
     closing: bool,
     _dismiss: Task<()>,
 }
 
 impl Toast {
-    /// YouTube Music's light toast, rising into place and later sinking away like the
-    /// web's paper toast. It sits 12 px from the left and above the player bar, or 16 px
-    /// from the window's corner when nothing is playing.
+    /// The toast sits 12 px above the player bar, or 16 px from the corner when idle.
     pub(in crate::app) fn render(
         &self,
         player_height: f32,
@@ -2488,6 +2498,12 @@ impl Toast {
         let bottom = player_height + margin;
         let max_width = (width - 2. * margin).max(0.);
         let closing = self.closing;
+        // The error details must be hoverable even while the message fades in.
+        let slide = if self.rating_error_for.is_some() {
+            0.
+        } else {
+            100.
+        };
         let name = if closing { "toast-closing" } else { "toast" };
         let action = self.action.as_ref().map(ToastAction::label);
         let has_action = action.is_some();
@@ -2513,15 +2529,17 @@ impl Toast {
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(
+            .child(if self.rating_error_for.is_some() {
+                super::pages::error_message(&self.text, theme).flex_1()
+            } else {
                 div()
                     .id("toast-message")
                     .role(Role::Status)
                     .aria_label(self.text.clone())
                     .flex_1()
                     .min_w_0()
-                    .child(self.text.clone()),
-            )
+                    .child(self.text.clone())
+            })
             .when_some(action, |toast, action| {
                 toast.child(
                     div()
@@ -2586,7 +2604,7 @@ impl Toast {
                     let shown = if closing { 1. - delta } else { delta };
                     toast
                         .opacity(shown)
-                        .bottom(px(bottom - 100. * (1. - shown)))
+                        .bottom(px(bottom - slide * (1. - shown)))
                 },
             )
     }

@@ -1636,6 +1636,55 @@ fn opening_a_playlist_after_save_keeps_the_confirmed_tail() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn retrying_a_failed_like_at_the_same_spot_rates_the_same_song() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let (sender, commands) = async_channel::bounded(1);
+        ui.update(|view, _, cx| {
+            view.account_commands = sender;
+            view.navigate(Route::Browse(BrowseLink::new("VLplaylist", "Playlist")), cx);
+            let mut songs = page(12, false);
+            songs.shelves[0].title.clear();
+            reply(view, songs, cx);
+        });
+        ui.frame().await;
+        let like = ui.update(|view, _, _| {
+            let second = view.detail_list.state.bounds_for_item(1).unwrap();
+            point(px(992.), second.center().y)
+        });
+        for retry in [false, true] {
+            ui.hover(like).await;
+            ui.click(like, gpui::MouseButton::Left);
+            let account::Command::Apply { session, mutation } = commands.try_recv().unwrap() else {
+                panic!("Expected a rating");
+            };
+            let Mutation::RateSong { track, rating } = &*mutation else {
+                panic!("Expected a song rating");
+            };
+            assert_eq!(track.title, "Song 2", "retry = {retry}");
+            assert_eq!(*rating, Rating::Like);
+            ui.update(|view, window, cx| {
+                view.account_event(
+                    account::Event::Applied {
+                        session,
+                        mutation,
+                        result: if retry {
+                            Ok(Effect::Changed)
+                        } else {
+                            Err("Like failed".into())
+                        },
+                        session_rejected: false,
+                    },
+                    Some(window),
+                    cx,
+                );
+            });
+            ui.frame().await;
+        }
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn queued_likes_survive_confirmations_and_roll_back_on_rejection() -> Result<()> {
     check_playlist(|view, window, cx| {
@@ -1682,9 +1731,14 @@ fn queued_likes_survive_confirmations_and_roll_back_on_rejection() -> Result<()>
             cx,
         );
         assert!(!view.is_liked(&track), "The rejected Like must be undone");
-        assert_eq!(view.error.as_deref(), Some("Like failed"));
+        assert!(view.error.is_none());
+        assert_eq!(
+            view.toast.as_ref().map(|t| t.text.as_ref()),
+            Some("Like failed")
+        );
 
         view.toggle_like(&track, cx);
+        assert!(view.toast.is_none());
         let (_, like) = submitted();
         assert!(view.mutate(save(false), cx));
         view.toggle_like(&track, cx);
@@ -2096,7 +2150,7 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let session = view.account.as_ref().unwrap().session.clone();
                 view.account_event(account::Event::Applied { session, mutation:Box::new(rate),result:Err("Synthetic save failure".into()),session_rejected:false }, Some(window), cx);
                 assert!(!view.is_liked(&track));
-                assert_eq!(view.error.as_deref(),Some("Synthetic save failure"));
+                assert_eq!(view.toast.as_ref().map(|toast| toast.text.as_ref()),Some("Synthetic save failure"));
                 assert_eq!(view.rows.len(),500);
                 let other = view.page.tracks()[453].clone();
                 view.toggle_like(&other,cx);

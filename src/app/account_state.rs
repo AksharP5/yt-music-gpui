@@ -128,7 +128,7 @@ impl Music {
         if self
             .toast
             .as_ref()
-            .is_some_and(|toast| toast.action.is_some())
+            .is_some_and(|toast| toast.action.is_some() || toast.rating_error_for.is_some())
         {
             self.toast = None;
         }
@@ -633,6 +633,13 @@ impl Music {
             }
         };
         if submitted && let Some((rating, previous)) = rating {
+            if self
+                .toast
+                .as_ref()
+                .is_some_and(|toast| toast.rating_error_for.as_ref() == Some(&key))
+            {
+                self.dismiss_toast(cx);
+            }
             self.preview_rating(&key, rating, previous);
             if rating == Rating::Dislike
                 && self
@@ -1374,13 +1381,16 @@ impl Music {
                             }
                         }
                     }
-                    Err(error) => {
-                        if let Mutation::RemoveSearchHistory { token } = &mutation {
-                            self.search_history_kept(token, cx);
-                        } else {
-                            self.error = Some(error);
+                    Err(error) => match mutation {
+                        Mutation::RemoveSearchHistory { token } => {
+                            self.search_history_kept(&token, cx)
                         }
-                    }
+                        // A banner above the list moves a different song under the retry click.
+                        Mutation::RateSong { track, .. } if !session_rejected => {
+                            self.show_rating_error(track.id, error, cx);
+                        }
+                        _ => self.error = Some(error),
+                    },
                 }
                 if let Some(next) = waiting.pop_front() {
                     if !session_rejected && self.mutate(next, cx) {
