@@ -1985,8 +1985,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61235d40538557c44d3dff166b9984cd1d94824f71e6695f19bcc55b5dee7fa0"
 dependencies = [
  "accesskit",
  "accesskit_unix",

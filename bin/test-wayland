@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Open the player before Sway has a keyboard layout, then quit with Ctrl+Q."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+
+def wait_for(process, ready, description):
+    deadline = time.monotonic() + 10
+    while not ready():
+        if process.poll() is not None:
+            sys.exit(f"{process.args[0]} exited with {process.returncode} before {description}")
+        if time.monotonic() >= deadline:
+            sys.exit(f"Timed out waiting for {description}")
+        time.sleep(0.05)
+
+
+if len(sys.argv) != 2:
+    sys.exit("Usage: bin/test-wayland PATH_TO_PLAYER")
+binary = Path(sys.argv[1]).resolve(strict=True)
+with tempfile.TemporaryDirectory() as home, ExitStack() as children:
+    runtime = Path(home)
+    env = dict(
+        PATH=os.environ["PATH"], HOME=home, XDG_RUNTIME_DIR=home,
+        WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1",
+        DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/no-bus", ALL_PROXY="http://127.0.0.1:1",
+    )
+
+    def start(*args, **options):
+        process = children.enter_context(subprocess.Popen(args, env=env, **options))
+        children.callback(process.kill)
+        return process
+
+    config = runtime / "sway.conf"
+    config.write_text("xwayland disable\nswaybg_command -\n")
+    sway = start("sway", "-c", config)
+    for name, pattern in [("SWAYSOCK", "sway-ipc.*.sock"), ("WAYLAND_DISPLAY", "wayland-*")]:
+        wait_for(sway, lambda: any(p.is_socket() for p in runtime.glob(pattern)), name)
+        socket, = (p for p in runtime.glob(pattern) if p.is_socket())
+        env[name] = str(socket)
+
+    def has_keyboard():
+        inputs = subprocess.check_output(["swaymsg", "-rt", "get_inputs"], env=env, timeout=3)
+        return any(device["type"] == "keyboard" for device in json.loads(inputs))
+
+    # Keep the seat active but disconnect the keyboard that provided its last layout.
+    holder = start("wtype", "-s", "30000")
+    wait_for(holder, has_keyboard, "the first keyboard")
+    subprocess.run(["wtype", "-s", "55", "-k", "Shift_L"], env=env, check=True, timeout=3)
+
+    trace = runtime / "wayland.log"
+    with trace.open("wb") as log:
+        env["WAYLAND_DEBUG"] = "client"
+        app = start(binary, "--guest", stderr=log)
+        del env["WAYLAND_DEBUG"]
+
+    def received(event):
+        return any(b"wl_keyboard" in line and event in line for line in trace.read_bytes().splitlines())
+
+    try:
+        wait_for(app, lambda: received(b".modifiers("), "keyboard modifiers")
+        if received(b".keymap("):
+            sys.exit("Sway sent the layout at startup. This run did not exercise a late keymap.")
+        wait_for(app, lambda: b".attach(wl_buffer" in trace.read_bytes(), "the first frame")
+        subprocess.run(["wtype", "-s", "100", "-M", "ctrl", "-k", "q", "-m", "ctrl"],
+                       env=env, check=True, timeout=3)
+        if app.wait(timeout=5) != 0:
+            sys.exit(f"Player exited with {app.returncode}")
+        if not received(b".keymap(") or not received(b".key("):
+            sys.exit("Player exited before receiving a layout and the quit shortcut")
+    except (SystemExit, subprocess.TimeoutExpired):
+        sys.stderr.buffer.write(trace.read_bytes()[-2000:])
+        raise
