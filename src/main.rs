@@ -112,6 +112,30 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     (!path.is_empty()).then_some(path)
 }
 
+/// A busy lock can mean a window is opening or the previous one is still closing.
+/// Return the lock if we take over, or None if the other window handled the launch.
+#[cfg(target_os = "linux")]
+fn wait_for_instance() -> anyhow::Result<Option<std::fs::File>> {
+    use std::time::{Duration, Instant};
+
+    let bus = zbus::blocking::Connection::session()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !media_controls::raise_running(&bus)? {
+        std::thread::sleep(Duration::from_millis(50));
+        match auth::lock_instance() {
+            Ok(lock) => return Ok(Some(lock)),
+            Err(error) if auth::instance_running(&error) => {
+                anyhow::ensure!(
+                    Instant::now() < deadline,
+                    "Timed out waiting for desktop media controls"
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 fn main() {
     #[cfg(windows)]
     os::attach_parent_console();
@@ -184,12 +208,13 @@ fn main() {
     }
     let _instance = match auth::lock_instance() {
         Ok(lock) => lock,
+        #[cfg(target_os = "linux")]
+        Err(error) if auth::instance_running(&error) => match wait_for_instance() {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return,
+            Err(cause) => exit_on_startup_error(&cause.context(error)),
+        },
         Err(error) => {
-            // A second launch brings the running window forward instead.
-            #[cfg(target_os = "linux")]
-            if auth::instance_running(&error) && media_controls::raise_running().is_ok() {
-                return;
-            }
             #[cfg(windows)]
             if auth::instance_running(&error)
                 && (os::raise_window() || notification_area::show_running())

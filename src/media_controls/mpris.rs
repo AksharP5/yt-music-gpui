@@ -149,16 +149,20 @@ pub(super) fn serve(
     Ok(())
 }
 
-/// Ask the copy of the app already running to bring its window forward.
-pub fn raise_running() -> Result<()> {
-    Connection::session()?.call_method(
+/// False means no instance has registered the name yet.
+pub fn raise_running(bus: &Connection) -> Result<bool> {
+    let reply = bus.call_method(
         Some(NAME),
         PATH,
         Some("org.mpris.MediaPlayer2"),
         "Raise",
         &(),
-    )?;
-    Ok(())
+    );
+    match reply.map_err(fdo::Error::from) {
+        Ok(_) => Ok(true),
+        Err(fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[expect(
