@@ -519,9 +519,7 @@ impl Music {
             self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
         }
         self.drop_overlay(cx);
-        self.drag = None;
-        self.player_page.reorder = None;
-        self.player_page.press = None;
+        self.cancel_drag();
         self.player_page.drag_pointer = Point::default();
         self.player_page.grab = Point::default();
         self.player_page.autoscrolling = false;

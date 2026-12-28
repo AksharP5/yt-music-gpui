@@ -121,20 +121,16 @@ pub(super) fn key_repeats(event: &KeyDownEvent, cx: &App) -> bool {
 }
 
 impl Music {
-    pub(in crate::app) fn cancel_queue_drag(&mut self) -> bool {
-        if self.drag != Some(Drag::Queue) {
-            return false;
-        }
-        self.drag = None;
+    pub(super) fn cancel_drag(&mut self) -> bool {
         self.player_page.reorder = None;
         self.player_page.press = None;
-        true
+        self.drag.take().is_some()
     }
 
-    pub(super) fn cancel_slider_drag(&mut self) -> bool {
-        self.drag
-            .take_if(|drag| matches!(drag, Drag::Seek { .. } | Drag::Volume))
-            .is_some()
+    pub(super) fn cancel_queue_drag(&mut self) {
+        if self.drag == Some(Drag::Queue) {
+            self.cancel_drag();
+        }
     }
 
     pub(in crate::app) fn seek_duration(&self) -> f64 {
@@ -590,10 +586,7 @@ impl Music {
                     self.close_guide_drawer(window, cx);
                     return;
                 }
-                if cx.stop_active_drag(window)
-                    || self.cancel_queue_drag()
-                    || self.cancel_slider_drag()
-                {
+                if cx.stop_active_drag(window) || self.cancel_drag() {
                     cx.notify();
                     return;
                 }
