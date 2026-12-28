@@ -4,6 +4,7 @@ use super::keyboard::destination;
 use super::navigation::check_cache_window;
 use super::render::{capture, wait_for_presented_frame};
 use crate::app::{CatalogTarget, Music, Route};
+use crate::auth::RejectedSession;
 use crate::library::Repeat;
 use crate::search::{FilterChip, Search, SearchFilter, SearchScope};
 use gpui::{
@@ -1585,6 +1586,19 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
             requests().is_none(),
             "Clearing must not request guest history"
         );
+
+        ui.key("r").await;
+        ui.update(|music, window, cx| {
+            music.search.update(cx, |search, cx| {
+                search.fail_suggestions(None, anyhow::anyhow!("dns error"), window, cx);
+            });
+        });
+        ui.frame().await;
+        assert_eq!(field(window, ui.cx), "r");
+        assert!(
+            !dropdown(ui.cx),
+            "An offline query must not leave a blank tray"
+        );
     })
 }
 
@@ -1803,8 +1817,8 @@ fn denied_autocomplete_retries_the_focused_query_after_renewal() -> anyhow::Resu
         ui.update(|view, window, cx| {
             view.search.update(cx, |search, cx| {
                 let unrelated = super::account::session("stale-suggestion");
-                search.reject_test_suggestion(unrelated, window, cx);
-                search.reject_test_suggestion(old, window, cx);
+                search.fail_suggestions(Some(unrelated), RejectedSession, window, cx);
+                search.fail_suggestions(Some(old), RejectedSession, window, cx);
             });
         });
         ui.frame().await;
@@ -1859,7 +1873,7 @@ fn denied_autocomplete_retries_the_focused_query_after_renewal() -> anyhow::Resu
         ui.update(|view, window, cx| {
             assert!(Arc::ptr_eq(&view.account.as_ref().unwrap().session, &next));
             view.search.update(cx, |search, cx| {
-                search.reject_test_suggestion(expected, window, cx)
+                search.fail_suggestions(Some(expected), RejectedSession, window, cx)
             });
         });
         ui.frame().await;
