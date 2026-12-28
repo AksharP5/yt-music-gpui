@@ -27,6 +27,25 @@ impl Music {
             .any(|selected| selected.same_playlist_entry(track))
     }
 
+    pub(in crate::app) fn toggle_row_selection(
+        &mut self,
+        index: usize,
+        bottom: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(track) = self.row_item(index).and_then(Row::playable_track).cloned() else {
+            return;
+        };
+        if self.selected_songs.is_empty() {
+            let list = &self.detail_list.state;
+            let covered = bottom + px(BAR_CLEARANCE) - list.viewport_bounds().bottom();
+            if covered > px(0.) {
+                list.scroll_by(covered);
+            }
+        }
+        self.toggle_selected(&track, cx);
+    }
+
     pub(in crate::app) fn toggle_selected(&mut self, track: &Track, cx: &mut Context<Self>) {
         let before = self.selected_songs.len();
         self.selected_songs
