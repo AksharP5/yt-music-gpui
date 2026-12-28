@@ -654,23 +654,23 @@ impl Music {
         }
         if view.player.is_some() {
             let music = cx.weak_entity();
-            window.on_next_frame(move |window, _| {
-                // GPUI runs next-frame callbacks before drawing, so waiting one
-                // more frame loads libmpv only after the first frame presents and
-                // the GPU driver is loaded, even when offline or before Home loads.
-                window.on_next_frame(move |_, cx| {
-                    // Opening the renderer alongside a large library leaves temporary
-                    // allocations resident. Return them off the UI thread after first paint.
-                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-                    cx.background_executor()
-                        .spawn(async { crate::player::release_freed_memory() })
-                        .detach();
-                    let _ = music.update(cx, |view, _| {
-                        if let Some(player) = &view.player {
-                            player.load();
-                        }
-                    });
+            let load_player = async move |cx: &mut AsyncApp| {
+                // Return temporary allocations from opening the renderer and library.
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                cx.background_executor()
+                    .spawn(async { crate::player::release_freed_memory() })
+                    .detach();
+                let _ = music.read_with(cx, |view, _| {
+                    if let Some(player) = &view.player {
+                        player.load();
+                    }
                 });
+            };
+            // GPUI runs frame callbacks before drawing. Wayland may need the second
+            // frame to show the window, so queue libmpv after that draw to keep
+            // the renderer from waiting on the dynamic loader.
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, cx| cx.spawn(load_player).detach());
             });
         }
         view
