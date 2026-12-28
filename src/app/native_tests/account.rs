@@ -2014,11 +2014,11 @@ fn signing_out_discards_a_pending_save_to_playlist_collection() -> Result<()> {
             view.account_commands = sender;
             let song = track("00000000000");
             let load = view.apply_collection_tracks(
-                gpui::Task::ready(Ok(vec![song])),
+                gpui::Task::ready(Ok(vec![Arc::new(song)])),
                 cx,
                 |view, tracks, window, cx| {
                     if let Some(window) = window {
-                        view.playlist_picker(tracks, window, cx);
+                        view.playlist_picker_for_snapshot(Arc::new(tracks), window, cx);
                     }
                 },
             );
