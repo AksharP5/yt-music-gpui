@@ -522,7 +522,7 @@ impl Music {
             self.catalog_requests.cancel(CatalogTarget::PlaylistChoices);
         }
         self.drop_overlay(cx);
-        self.cancel_drag();
+        self.cancel_player_drag();
         self.player_page.drag_pointer = Point::default();
         self.player_page.grab = Point::default();
         self.player_page.autoscrolling = false;

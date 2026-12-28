@@ -121,7 +121,12 @@ pub(super) fn key_repeats(event: &KeyDownEvent, cx: &App) -> bool {
 }
 
 impl Music {
-    pub(super) fn cancel_drag(&mut self) -> bool {
+    pub(super) fn cancel_drag(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let playlist = cx.stop_active_drag(window);
+        self.cancel_player_drag() || playlist
+    }
+
+    pub(super) fn cancel_player_drag(&mut self) -> bool {
         self.player_page.reorder = None;
         self.player_page.press = None;
         self.drag.take().is_some()
@@ -129,7 +134,7 @@ impl Music {
 
     pub(super) fn cancel_queue_drag(&mut self) {
         if self.drag == Some(Drag::Queue) {
-            self.cancel_drag();
+            self.cancel_player_drag();
         }
     }
 
@@ -586,7 +591,7 @@ impl Music {
                     self.close_guide_drawer(window, cx);
                     return;
                 }
-                if cx.stop_active_drag(window) || self.cancel_drag() {
+                if self.cancel_drag(window, cx) {
                     cx.notify();
                     return;
                 }

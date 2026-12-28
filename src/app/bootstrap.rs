@@ -819,16 +819,16 @@ impl Music {
             );
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             let active = window.is_window_active();
-            if !active && view.cancel_drag() {
+            if !active && view.cancel_drag(window, cx) {
                 cx.notify();
             }
             view.update_account_on_activation(active, cx);
         });
-        let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
+        let visibility = cx.observe_window_visibility(window, |view, visibility, window, cx| {
             if let Some(video) = &view.video {
                 video.set_hidden(!visibility.is_visible());
             }
-            if !visibility.is_visible() && view.cancel_drag() {
+            if !visibility.is_visible() && view.cancel_drag(window, cx) {
                 cx.notify();
             }
             if visibility.is_visible() && view.player_open && view.library.video {
@@ -837,11 +837,11 @@ impl Music {
         });
         let focus_lost = cx.on_focus_lost(window, Self::restore_keyboard_focus);
         let mut viewport = window.viewport_size();
-        let rescale = cx.observe_window_bounds(window, move |view, window, _| {
-            // A resize can move a slider or a queue row under a stationary pointer.
+        let rescale = cx.observe_window_bounds(window, move |view, window, cx| {
+            // A resize can move a slider or song under a stationary pointer.
             if viewport != window.viewport_size() {
                 viewport = window.viewport_size();
-                view.cancel_drag();
+                view.cancel_drag(window, cx);
             }
             view.artwork.set_scale(window.scale_factor());
             view.window_bounds = Some(lifecycle::restorable_bounds(window, view.window_bounds));
