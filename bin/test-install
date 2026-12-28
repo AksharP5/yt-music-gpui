@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = (ROOT / 'install.sh').read_text()
@@ -301,6 +302,7 @@ os.replace = replace
 
         zipapp.parent.mkdir(parents=True)
         zipapp.write_bytes(b'partial download')
+        zipapp.chmod(0o700)
         broken = self.helper_run('runtime', zipapp)
         self.assertNotEqual(broken.returncode, 0)
         self.assertIn('yt-dlp', broken.stderr)
@@ -313,9 +315,35 @@ os.replace = replace
         self.assertIn('write', unsafe.stderr)
         self.assertNotIn('restore', unsafe.stderr)
 
+    def test_runtime_checks_the_executable_the_player_will_use(self):
+        private = self.home / '.local/share/yt-music-gpui'
+        private.mkdir(parents=True)
+        zipapp = private / 'yt-dlp'
+        with zipfile.ZipFile(zipapp, 'w') as z:
+            z.writestr('yt_dlp/__init__.py', '')
+            z.writestr('yt_dlp/utils/__init__.py', '')
+            z.writestr('yt_dlp/utils/_jsruntime.py', """
+from types import SimpleNamespace
+class DenoJsRuntime:
+    def __init__(self, path=None):
+        self.info = None if path else SimpleNamespace(name='deno', version='2.9.8', supported=True)
+""")
+        zipapp.chmod(0o600)
+        self.assertIn('not executable', self.helper_run('runtime', zipapp).stderr)
+        zipapp.chmod(0o700)
+        deno = private / 'deno'
+        deno.write_bytes(b'partial download')
+        deno.chmod(0o700)
+        result = self.helper_run('runtime', zipapp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Deno', result.stderr)
+
+        deno.chmod(0o600)
+        result = self.helper_run('runtime', zipapp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_check_deps_imports_nothing_from_an_unsafe_private_ytdlp(self):
         # Another user who can write the private copy must not get code execution.
-        import zipfile
         marker = self.root / 'ran'
         private = self.home / '.local/share/yt-music-gpui'
         private.mkdir(parents=True)
