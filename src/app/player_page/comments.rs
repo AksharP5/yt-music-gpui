@@ -3524,6 +3524,30 @@ mod tests {
     }
 
     #[cfg(unix)]
+    async fn tab_through_toolbar(
+        window: WindowHandle<Music>,
+        cx: &mut AsyncApp,
+        index: usize,
+        next: Control,
+    ) -> Result<()> {
+        for control in [
+            Control::Like(index),
+            Control::Dislike(index),
+            Control::Reply(index),
+            next,
+        ] {
+            key(window, cx, "tab").await;
+            window.update(cx, |music, window, _| {
+                assert!(
+                    music.player_page.comments.focus[&control].is_focused(window),
+                    "Expected Tab to focus {control:?}"
+                );
+            })?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
     async fn settle_artwork(window: WindowHandle<Music>, cx: &mut AsyncApp) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -3747,10 +3771,7 @@ mod tests {
                     window.update(cx, |music, _, _| assert!(music.player_page.comments.entries[0].expanded))?;
                     key(window, cx, "enter").await;
                     window.update(cx, |music, _, _| assert!(!music.player_page.comments.entries[0].expanded))?;
-                    key(window, cx, "tab").await;
-                    window.update(cx, |music, window, _| {
-                        assert!(music.player_page.comments.focus[&Control::Toggle(0)].is_focused(window));
-                    })?;
+                    tab_through_toolbar(window, cx, 0, Control::Toggle(0)).await?;
                     // Prevent the synthetic reply continuation from reaching the real service.
                     window.update(cx, |music, _, _| music.player_page.comments.pending = Some(Pending { id: u64::MAX, load: Load::Replies(0) }))?;
                     key(window, cx, "enter").await;
@@ -3797,9 +3818,8 @@ mod tests {
                         assert!(state.focus[&Control::Read(300)].is_focused(window));
                         assert!(state.rendered.contains(&301), "Focused comment must enter the rendered list");
                     })?;
-                    key(window, cx, "tab").await;
-                    window.update(cx, |music, window, _| {
-                        assert!(music.player_page.comments.focus.get(&Control::Author(301)).is_some_and(|focus| focus.is_focused(window)));
+                    tab_through_toolbar(window, cx, 300, Control::Author(301)).await?;
+                    window.update(cx, |music, _, _| {
                         assert!(music.player_page.comments.list.logical_scroll_top().item_ix >= 299);
                     })?;
                     println!("COMMENTS_NATIVE read_more=passed replies=passed sort=passed keyboard=passed virtual_500=passed");
