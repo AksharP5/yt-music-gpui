@@ -2473,14 +2473,29 @@ fn a_short_tile_keeps_the_video_beside_the_seek_bar() -> anyhow::Result<()> {
                 "{video:?} {seek:?}"
             );
         });
-        // A quarter of a 1024 × 600 display, less gaps and the offline banner.
-        ui.update(|_, win, _| win.resize(size(px(493.), px(253.))));
+        // A quarter of a 1024 × 600 display, less gaps. Even with the offline
+        // banner, the full row of controls must fit above Up next.
+        ui.update(|view, win, cx| {
+            win.resize(size(px(493.), px(253.)));
+            view.network = crate::app::window::Network::Offline(std::time::Instant::now());
+            cx.notify();
+        });
         ui.frame().await;
-        ui.click(point(px(435.), px(168.)), MouseButton::Left);
+        let repeat = ui.update(|view, _, _| {
+            let tabs = view.player_page.tabs_scroll.bounds().top();
+            let video = view.player_page.video_bounds.get().expect("visible video");
+            assert!(tabs - video.bottom() >= px(48.), "{tabs:?} {video:?}");
+            point(px(435.), tabs - px(24.))
+        });
+        ui.click(repeat, MouseButton::Left);
         ui.frame().await;
-        ui.update(|view, _, _| assert_ne!(view.library.repeat, Repeat::Off));
         // In portrait the video fits above a full-width timeline again.
-        ui.update(|_, win, _| win.resize(size(px(360.), px(452.))));
+        ui.update(|view, win, cx| {
+            assert_ne!(view.library.repeat, Repeat::Off);
+            view.network = crate::app::window::Network::Online;
+            win.resize(size(px(360.), px(452.)));
+            cx.notify();
+        });
         ui.frame().await;
         ui.update(|view, _, _| {
             let video = view.player_page.video_bounds.get().unwrap();
@@ -2507,6 +2522,7 @@ fn retry_video_fits_below_the_media_buttons_in_a_short_tile() -> anyhow::Result<
             cx.set_global(ShownHint::default());
             win.resize(size(px(493.), px(253.)));
             super::isolate_playback(view);
+            view.network = crate::app::window::Network::Offline(std::time::Instant::now());
             view.library.queue.replace(page(1, false).tracks(), 0);
             view.library.video = true;
             view.player_open = true;
