@@ -470,7 +470,7 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
 
     check_cache_window(async |mut ui| {
         ui.update(|view, window, cx| {
-            window.resize(size(px(850.), px(560.)));
+            window.resize(size(px(616.), px(480.)));
             view.open_overlay(Overlay::Settings, window, cx);
             view.settings_section = SettingsSection::Playback;
         });
@@ -478,6 +478,14 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
         for _ in 0..7 {
             ui.key("tab").await;
         }
+        ui.update(|view, _, _| {
+            let pane = &view.overlay_scroll;
+            let speed = pane.bounds_for_item(4).unwrap() + pane.offset();
+            assert!(
+                speed.is_contained_within(&pane.bounds()),
+                "Playback speed must be visible before opening its menu"
+            );
+        });
         ui.key("enter").await;
         ui.update(|view, window, _| {
             assert!(matches!(
@@ -497,6 +505,20 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
                 Some(Overlay::SettingChoices(..))
             ));
             assert_eq!(resized, view.menu_scroll.bounds());
+        });
+        ui.key("escape").await;
+        ui.key("tab").await;
+        ui.update(|_, window, _| window.resize(size(px(616.), px(480.))));
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert_eq!(window.viewport_size(), size(px(616.), px(480.)));
+            let pane = &view.overlay_scroll;
+            let timer = pane.bounds_for_item(5).unwrap() + pane.offset();
+            assert!(
+                timer.is_contained_within(&pane.bounds()),
+                "Sleep timer must stay visible after tiling"
+            );
         });
     })
 }
@@ -555,6 +577,23 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
         ui.update(|view, _, _| {
             assert!(matches!(view.overlay_kind(), Some(Overlay::Settings)));
             assert_eq!(view.settings_section, General);
+        });
+
+        // Tiling while Location is open must keep its field in the single pane.
+        for _ in 0..4 {
+            ui.key("tab").await;
+        }
+        let location = ui.update(|_, window, cx| window.focused(cx).unwrap());
+        ui.key("enter").await;
+        ui.update(|_, window, _| window.resize(size(px(360.), px(480.))));
+        ui.frame().await;
+        ui.frame().await;
+        ui.key("escape").await;
+        ui.update(|_, window, _| {
+            assert!(
+                location.is_focused(window),
+                "Escape must return to Location"
+            );
         });
     })
 }
