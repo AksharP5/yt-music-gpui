@@ -693,17 +693,15 @@ fn ytdlp_command(ytdlp: &Path) -> Command {
 }
 
 fn is_executable(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
-        std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
-            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
+        path.is_file()
+            && std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+                .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
     }
     #[cfg(windows)]
     {
-        true
+        path.is_file()
     }
 }
 
