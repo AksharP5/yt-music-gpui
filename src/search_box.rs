@@ -372,9 +372,10 @@ impl SearchBox {
     }
 
     #[cfg(all(test, unix))]
-    pub(crate) fn reject_test_suggestion(
+    pub(crate) fn fail_suggestions(
         &mut self,
-        session: Arc<Session>,
+        session: Option<Arc<Session>>,
+        error: impl Into<anyhow::Error>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -383,9 +384,9 @@ impl SearchBox {
                 request: SuggestionRequest {
                     id: self.jobs.generation(),
                     query: self.input.read(cx).value().trim().to_owned(),
-                    session: Some(session),
+                    session,
                 },
-                result: Err(auth::RejectedSession.into()),
+                result: Err(error.into()),
             },
             window,
             cx,
@@ -529,7 +530,8 @@ impl SearchBox {
                 }
                 // Missing recent searches leave the box closed, as having none does.
                 if !result.request.query.is_empty() {
-                    self.error = Some(format!("{error:#}"));
+                    let message = format!("{error:#}");
+                    self.error = (!crate::app::is_offline(&message)).then_some(message);
                 }
             }
         }
@@ -1178,10 +1180,6 @@ impl Render for SearchBox {
             let rows = (0..self.suggestions.len())
                 .map(|index| self.suggestion_row(index, large, window, cx))
                 .collect::<Vec<_>>();
-            let error = self
-                .error
-                .as_ref()
-                .filter(|error| !crate::app::is_offline(error));
             let dropdown = div()
                 .id("search-suggestions")
                 .role(Role::ListBox)
@@ -1202,7 +1200,7 @@ impl Render for SearchBox {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(rows)
-                .when_some(error.cloned(), |dropdown, error| {
+                .when_some(self.error.clone(), |dropdown, error| {
                     dropdown.child(
                         div()
                             .p(px(12.))
