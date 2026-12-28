@@ -25,6 +25,8 @@ const TABS: f32 = 48.;
 /// In a short tile the media sits beside the title, artist and seek bar.
 #[derive(Clone, Copy)]
 struct ShortPlayer {
+    header: f32,
+    tabs: f32,
     gap: f32,
     row: f32,
     play: f32,
@@ -34,16 +36,21 @@ struct ShortPlayer {
 
 impl ShortPlayer {
     fn new(height: f32, media: PageMedia) -> Self {
-        let room = height - TOP_BAR - TABS;
-        // Keep the transport clear of the tabs even in a quarter of a 1024 × 600 screen.
-        let (row, play) = if room < MIN_MEDIA + PLAY_SIZE {
+        let (row, play) = if height < TOP_BAR + MIN_MEDIA + PLAY_SIZE + TABS {
             (84., 48.)
         } else {
             (MIN_MEDIA, PLAY_SIZE)
         };
+        // The video needs room for Retry below its hover controls. When the
+        // offline banner appears, take space from the header and tabs instead.
+        let room = height - row - play;
+        let header = (room - TABS).clamp(48., TOP_BAR);
+        let tabs = (room - header).clamp(24., TABS);
         let width = if media.video { row * 16. / 9. } else { row };
         Self {
-            gap: ((room - row - play) / 3.).max(0.),
+            header,
+            tabs,
+            gap: ((room - header - tabs) / 3.).max(0.),
             row,
             play,
             thumbnail: (!media.age_check).then_some(width),
@@ -112,7 +119,8 @@ impl Music {
         let stacked_top = (height - CONTROLS_FROM_BOTTOM).max(MEDIA_TOP + room + 8.);
         let tab_room = height - stacked_top - CONTROLS_HEIGHT - 10.;
         let short = (tab_room < TABS).then(|| ShortPlayer::new(height, media));
-        let controls_top = short.map_or(stacked_top, |tile| TOP_BAR + tile.gap);
+        let header = short.map_or(TOP_BAR, |tile| tile.header);
+        let controls_top = short.map_or(stacked_top, |tile| header + tile.gap);
         let edge = short.map_or(inner.min(room), |tile| tile.row);
         let top = MEDIA_TOP + (room - edge) / 2.;
         let full = if let Some(tile) = short {
@@ -203,7 +211,7 @@ impl Music {
         page = page.child(media_box);
         if controls_shown {
             page = page
-                .child(self.mobile_top_buttons(width, shift, media.toggle, cx))
+                .child(self.mobile_top_buttons(width, header, shift, media.toggle, cx))
                 .child(
                     self.mobile_controls(width, short, window, cx)
                         .absolute()
@@ -234,7 +242,10 @@ impl Music {
         };
         let compact = header == QueueHeader::Compact;
         let sheet_open = self.player_page.sheet_open;
-        let tabs = self.player_tabs(width, Some(sheet_open), window, cx);
+        let lowered = short.map_or(tab_room.min(LOWERED_SHEET), |tile| tile.tabs);
+        let tabs = self
+            .player_tabs(width, Some(sheet_open), window, cx)
+            .when(!sheet_open, |tabs| tabs.h(px(lowered.min(TABS))));
         let body = (open > 0.).then(|| {
             div()
                 .flex_1()
@@ -246,7 +257,6 @@ impl Music {
                 .children(error)
                 .child(self.tab_body(width, width - 32., header, window, cx))
         });
-        let lowered = tab_room.clamp(TABS, LOWERED_SHEET);
         let travel = height - lowered - TOP_BAR;
         page.child(
             div()
@@ -328,11 +338,13 @@ impl Music {
     fn mobile_top_buttons(
         &mut self,
         width: f32,
+        height: f32,
         shift: f32,
         toggle: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme;
+        let inset = (height - 48.) / 2.;
         let collapse = icon_button(
             "collapse-player-page",
             icon("expand-more", 24., theme.text),
@@ -341,7 +353,7 @@ impl Music {
         )
         .absolute()
         .left(px(20. + self.window_buttons))
-        .top(px(8.))
+        .top(px(inset))
         .size(px(48.))
         .hint("Close player page", theme)
         .on_click(cx.listener(|view, _, window, cx| {
@@ -353,7 +365,7 @@ impl Music {
                 view.open_player_menu(window, cx)
             })
             .absolute()
-            .top(px(8.))
+            .top(px(inset.max(6.)))
             .left(px(width - 44.))
             .size(px(36.));
         div()
@@ -361,15 +373,14 @@ impl Music {
             .top(px(shift))
             .left_0()
             .w(px(width))
-            .h(px(TOP_BAR))
+            .h(px(height))
             .map(|row| header::window_drag_area(row, cx))
-            // The switch's 36px pill centers on the buttons, 32px down.
             .when(toggle, |row| {
                 let (left, right) = mobile_toggle_insets(self.window_buttons);
                 row.child(
                     div()
                         .absolute()
-                        .top(px(14.))
+                        .top(px(inset + 6.))
                         .left(px(left))
                         .right(px(right))
                         .flex()

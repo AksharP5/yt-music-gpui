@@ -1078,7 +1078,7 @@ impl Music {
         sheet: Option<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Div {
         let label = |tab: PlayerTab| match sheet {
             Some(_) => tab.mobile_label(),
             None => tab.label(),
@@ -1207,7 +1207,7 @@ impl Music {
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&scroll)
-            .h(px(48.))
+            .h_full()
             .flex()
             .children(PlayerTab::ALL.into_iter().zip(focus).map(|(tab, focus)| {
                 let active = tab == selected;
@@ -1225,7 +1225,7 @@ impl Music {
                     .flex_auto()
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .h(px(48.))
+                    .h_full()
                     .map(|button| match widths {
                         Some(widths) => button.w(widths[tab as usize]),
                         None => button.px(padding),
@@ -1280,7 +1280,8 @@ impl Music {
                 self.theme,
             )
             .hint(if back { "Previous" } else { "Next" }, self.theme)
-            .size(arrow)
+            .w(arrow)
+            .h_full()
             .mx(margin)
             .flex_shrink_0()
             .bg(self.theme.bg)
@@ -1293,7 +1294,7 @@ impl Music {
             }))
         });
         div()
-            .h(px(if underlined { TABS_HEIGHT } else { 48. }))
+            .h(px(TABS_HEIGHT))
             .flex_shrink_0()
             .flex()
             .when(underlined, |strip| {
@@ -1302,7 +1303,6 @@ impl Music {
             .children(if back { control.take() } else { None })
             .child(tabs)
             .children(control)
-            .into_any_element()
     }
 
     fn tab_body(
