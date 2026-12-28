@@ -2810,7 +2810,7 @@ mod tests {
             .unwrap();
 
         let (press, read) = cache.prepare_playlist(scope.clone(), key, "VLPLpressed".into());
-        futures_lite::future::block_on(read);
+        gpui::block_on(read);
         assert!(press.finish().is_none());
         assert!(path.exists(), "pressing a card must not change the cache");
         assert!(cache.load_page(&scope, key).is_none());
