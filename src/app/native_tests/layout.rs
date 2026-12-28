@@ -1104,6 +1104,28 @@ fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
                 assert_eq!(top.item_ix, 0, "narrowing while scrolled at {width} px");
                 assert_eq!(top.offset_in_item, px(0.), "narrowing at {width} px");
             });
+            ui.update(|_, window, _| window.resize(size(px(420.), px(252.))));
+            ui.frame().await;
+            let check_match = |view: &Music| {
+                let list = &view.detail_list.state;
+                let result = list.bounds_for_item(1).expect("first match");
+                let viewport = list.viewport_bounds();
+                assert!(
+                    result.top() >= viewport.top() + px(28.)
+                        && result.bottom() <= viewport.bottom(),
+                    "first match below the find field: {result:?}, viewport {viewport:?}"
+                );
+            };
+            ui.update(|view, _, cx| {
+                check_match(view);
+                view.detail_list
+                    .state
+                    .scroll_to(gpui::ListOffset::default());
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.key("tab").await;
+            ui.update(|view, _, _| check_match(view));
             key(ui.window, ui.cx, "escape").await;
         }
     })

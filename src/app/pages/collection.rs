@@ -1,7 +1,7 @@
 //! Shared album/playlist headers, metadata, and collection actions.
 
 use super::super::*;
-use super::{EPISODE_CONTROLS, PageLayout, Tier};
+use super::{EPISODE_CONTROLS, PageLayout, Tier, items::PLAYLIST_ROW_HEIGHT};
 use crate::app::dialogs::cover::{Cover, HeaderCover};
 use crate::{
     catalog::CreditRun,
@@ -12,6 +12,7 @@ use crate::{
 pub(in crate::app) struct PlaylistFind {
     input: Entity<SearchInput>,
     filter: PlaylistFindFilter,
+    last_viewport: Rc<Cell<Size<Pixels>>>,
     _subscription: Subscription,
 }
 
@@ -185,11 +186,12 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The field occupies the first virtual row, even when the header stays pinned.
+        // Render the first row so the find field can request its own scroll position.
         self.detail_list
             .state
             .scroll_to(gpui::ListOffset::default());
         if let Some(find) = &self.playlist_find {
+            find.last_viewport.take();
             window.focus(&find.input.focus_handle(cx), cx);
             return;
         }
@@ -213,6 +215,7 @@ impl Music {
                         if changed {
                             let total = view.rows.len();
                             let next_rows = view.playlist_find.as_mut().and_then(|find| {
+                                find.last_viewport.take();
                                 find.filter.update(
                                     query,
                                     &view.list_rows,
@@ -244,6 +247,7 @@ impl Music {
         self.playlist_find = Some(PlaylistFind {
             input,
             filter: PlaylistFindFilter::default(),
+            last_viewport: Rc::default(),
             _subscription: subscription,
         });
         self.rebuild_rows();
@@ -266,6 +270,7 @@ impl Music {
     /// and Cancel beside it, right above the songs.
     pub(in crate::app) fn playlist_find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let find = self.playlist_find.as_ref()?;
+        let last_viewport = find.last_viewport.clone();
         let text = rgb(0xf1f1f1);
         let clear = find.filtering().then(|| {
             let input = find.input.clone();
@@ -295,6 +300,25 @@ impl Music {
                 .flex()
                 .items_center()
                 .gap(px(2.))
+                .capture_key_down({
+                    let last_viewport = last_viewport.clone();
+                    move |event, _, _| {
+                        if event.keystroke.key == "tab" {
+                            last_viewport.take();
+                        }
+                    }
+                })
+                .on_children_prepainted(move |children, window, _| {
+                    // Repeating the request on every frame would block wheel scrolling.
+                    let size = window.content_mask().bounds.size;
+                    if last_viewport.replace(size) == size {
+                        return;
+                    }
+                    let mut field = children[0].dilate(px(1.));
+                    field.size.height =
+                        (field.size.height + px(PLAYLIST_ROW_HEIGHT)).min(size.height);
+                    window.request_autoscroll(field);
+                })
                 .child(
                     div()
                         .flex_1()

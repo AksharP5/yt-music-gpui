@@ -2634,6 +2634,8 @@ impl Music {
     }
 }
 
+pub(super) const PLAYLIST_ROW_HEIGHT: f32 = 68.;
+
 /// Row geometry per page, measured from music.youtube.com.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowStyle {
@@ -2659,7 +2661,7 @@ impl RowStyle {
     fn height(self) -> f32 {
         match self {
             Self::Search => 80.,
-            Self::Album | Self::Playlist => 68.,
+            Self::Album | Self::Playlist => PLAYLIST_ROW_HEIGHT,
             Self::ArtistTable => 48.,
             Self::ArtistStacked => 56.,
             Self::List => 64.,
