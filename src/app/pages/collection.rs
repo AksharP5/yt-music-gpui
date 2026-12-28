@@ -308,17 +308,6 @@ impl Music {
                         }
                     }
                 })
-                .on_children_prepainted(move |children, window, _| {
-                    // Repeating the request on every frame would block wheel scrolling.
-                    let size = window.content_mask().bounds.size;
-                    if last_viewport.replace(size) == size {
-                        return;
-                    }
-                    let mut field = children[0].dilate(px(1.));
-                    field.size.height =
-                        (field.size.height + px(PLAYLIST_ROW_HEIGHT)).min(size.height);
-                    window.request_autoscroll(field);
-                })
                 .child(
                     div()
                         .flex_1()
@@ -351,6 +340,23 @@ impl Music {
                         .on_click(
                             cx.listener(|view, _, window, cx| view.close_playlist_find(window, cx)),
                         ),
+                )
+                .child(
+                    // At fractional scales, the padding above and below the field can differ by a pixel.
+                    canvas(
+                        move |mut bar, window, _| {
+                            let size = window.content_mask().bounds.size;
+                            // Requesting every frame would fight wheel scrolling.
+                            if last_viewport.replace(size) != size {
+                                let row = window.pixel_snap(px(PLAYLIST_ROW_HEIGHT));
+                                bar.size.height = (bar.size.height + row).min(size.height);
+                                window.request_autoscroll(bar);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
                 ),
         )
     }
