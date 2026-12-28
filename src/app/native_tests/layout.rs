@@ -1853,7 +1853,7 @@ fn expanded_controls_leave_shuffle_and_the_song_menu_clickable() -> anyhow::Resu
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn escape_stops_a_volume_drag_at_the_last_applied_level() -> anyhow::Result<()> {
+fn escape_and_dialogs_stop_a_volume_drag_at_the_last_applied_level() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
             view.library.queue.replace(page(4, false).tracks(), 0);
@@ -1865,15 +1865,20 @@ fn escape_stops_a_volume_drag_at_the_last_applied_level() -> anyhow::Result<()> 
         ui.frame().await;
         let slider = ui.update(|view, _, _| view.volume_bounds.get());
         let end = point(slider.right(), slider.center().y);
-        ui.hover(slider.center()).await;
-        ui.press(slider.center()).await;
-        ui.key("escape").await;
-        ui.drag_to(end).await;
-        ui.release(end);
-        ui.update(|view, _, _| {
-            assert_eq!(view.library.effective_volume(), 50.);
-            assert!(view.player_open);
-        });
+        for key in ["escape", "?"] {
+            ui.hover(slider.center()).await;
+            ui.press(slider.center()).await;
+            ui.key(key).await;
+            ui.drag_to(end).await;
+            ui.release(end);
+            ui.update(|view, _, _| {
+                assert_eq!(view.library.effective_volume(), 50.);
+                assert!(view.player_open);
+                if key == "?" {
+                    assert!(matches!(view.overlay_kind(), Some(Overlay::Help)));
+                }
+            });
+        }
     })
 }
 

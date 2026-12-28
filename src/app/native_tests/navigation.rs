@@ -5139,7 +5139,6 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
     use serde_json::json;
 
     check_cache_window(async |mut ui| {
-        let window = ui.window;
         let (commands, submitted) = async_channel::bounded(2);
         ui.update(|view, _, cx| {
             view.account_commands = commands;
@@ -5166,7 +5165,12 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
             view.rebuild_rows();
             cx.notify();
         });
-        for (cancel, partial) in [(false, false), (true, false), (false, true)] {
+        for (cancel, partial) in [
+            (None, false),
+            (Some("escape"), false),
+            (Some("?"), false),
+            (None, true),
+        ] {
             if partial {
                 ui.update(|view, _, cx| {
                     view.page.continuation = Some(
@@ -5204,11 +5208,20 @@ fn dragging_a_playlist_song_moves_its_occurrence_across_loaded_shelves() -> Resu
             ui.update(|_, _, cx| {
                 assert!(cx.has_active_drag(), "The grip must start a playlist drag");
             });
-            if cancel {
-                super::render::key(window, ui.cx, "escape").await;
+            if let Some(key) = cancel {
+                ui.key(key).await;
+                if key == "?" {
+                    ui.update(|view, _, _| {
+                        assert!(matches!(view.overlay_kind(), Some(Overlay::Help)))
+                    });
+                    ui.key("?").await;
+                    ui.frame().await;
+                    ui.update(|view, _, _| assert!(view.overlay.is_none()));
+                    ui.drag_to(target).await;
+                }
             }
             ui.release(target);
-            if cancel || partial {
+            if cancel.is_some() || partial {
                 assert!(
                     submitted.is_empty(),
                     "An aborted drop must not submit a move"
