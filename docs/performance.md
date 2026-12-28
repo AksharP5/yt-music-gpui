@@ -1,6 +1,6 @@
 # Performance
 
-The [v0.2.99 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) is **23.6 MB**, down from 26.0 MB in v0.2.97.
+The [v0.2.100 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.100) is **23.6 MB**, down from 26.0 MB in v0.2.97.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Playlists](#playlists) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
@@ -38,14 +38,14 @@ At 1060 × 720, [volume and repeat sit behind a menu](https://github.com/AksharP
 
 ## Playlists
 
-| Click to next frame, median | [v0.2.98](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.98) | [v0.2.99](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) |
+| Click to next frame, median | [v0.2.99](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) | [v0.2.100](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.100) |
 | --- | ---: | ---: |
-| Initial selection | 16.40 ms | 17.29 ms |
-| [Choose another song](https://github.com/AksharP5/yt-music-gpui/pull/1371) | 14.35 ms | **7.96 ms** |
+| [First click](https://github.com/AksharP5/yt-music-gpui/pull/1385) | 14.06 ms | **9.09 ms** |
+| [Choose another song](https://github.com/AksharP5/yt-music-gpui/pull/1371) | 6.80 ms | **5.23 ms** |
 
-In v0.2.98, the rows shifted down 62 pixels each time we returned from the player. In v0.2.99, [the rows stayed in place](https://github.com/AksharP5/yt-music-gpui/pull/1372) all 48 times.
+In v0.2.100, the queue shares song details with the playlist from the first click. [Play next and Add to queue](https://github.com/AksharP5/yt-music-gpui/pull/1389) reuse the same data. In both versions, [the rows stayed in place](https://github.com/AksharP5/yt-music-gpui/pull/1372) on all 48 returns from the player.
 
-We opened a cached playlist of 8,000 synthetic songs in offline guest mode on Sway (1200 × 750). We launched each Linux release 32 times, alternating which ran first. On eight of those launches per release, we also switched songs six times. We measured the time from mouse release until the app submitted its next frame to Wayland. This excludes audio startup. We checked each selection and the saved queue order.
+We opened a cached playlist of 8,000 synthetic songs in offline guest mode on Sway (1200 × 750). We launched each Linux release 32 times, alternating which ran first. On eight launches per release we also switched songs six times. We timed each click from mouse release to the next frame submitted to Wayland, excluding audio startup. We checked the selected song and saved queue order after each run.
 
 ## Liked Music
 
