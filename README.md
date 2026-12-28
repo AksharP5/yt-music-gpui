@@ -112,7 +112,7 @@ For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows.
 | - | Decrease volume |
 | m | Toggle mute |
 | q | Toggle queue/expanded player |
-| ESC | Close a dialog or panel, or clear selection |
+| ESC | Cancel a drag, close a dialog or panel, or clear selection |
 | f | Toggle full screen |
 | CTRL/CMD + SHIFT + m | Toggle mini player |
 | + | Like current song |

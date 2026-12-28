@@ -39,7 +39,10 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Decrease volume", "-"),
             ("Toggle mute", "m"),
             ("Toggle queue/expanded player", "q"),
-            ("Close a dialog or panel, or clear selection", "ESC"),
+            (
+                "Cancel a drag, close a dialog or panel, or clear selection",
+                "ESC",
+            ),
             ("Toggle full screen", "f"),
             ("Toggle mini player", "CTRL/CMD + SHIFT + m"),
             ("Like current song", "+"),
@@ -126,6 +129,12 @@ impl Music {
         self.player_page.reorder = None;
         self.player_page.press = None;
         true
+    }
+
+    pub(super) fn cancel_seek_drag(&mut self) -> bool {
+        self.drag
+            .take_if(|drag| matches!(drag, Drag::Seek { .. }))
+            .is_some()
     }
 
     pub(in crate::app) fn start_seek_drag(
@@ -570,7 +579,10 @@ impl Music {
                     self.close_guide_drawer(window, cx);
                     return;
                 }
-                if cx.stop_active_drag(window) || self.cancel_queue_drag() {
+                if cx.stop_active_drag(window)
+                    || self.cancel_queue_drag()
+                    || self.cancel_seek_drag()
+                {
                     cx.notify();
                     return;
                 }

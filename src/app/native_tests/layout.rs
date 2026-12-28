@@ -1579,7 +1579,7 @@ fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn dragging_the_seek_thumb_seeks_to_its_released_position() -> anyhow::Result<()> {
+fn escape_cancels_a_seek_and_the_next_drag_seeks_on_release() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let (player, commands) = crate::player::record_mpv_commands();
         ui.update(|view, win, cx| {
@@ -1593,6 +1593,7 @@ fn dragging_the_seek_thumb_seeks_to_its_released_position() -> anyhow::Result<()
             };
             view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
             view.position = 25.;
+            view.player_open = true;
             win.focus(&view.focus, cx);
             cx.notify();
         });
@@ -1607,6 +1608,17 @@ fn dragging_the_seek_thumb_seeks_to_its_released_position() -> anyhow::Result<()
             };
             (at(0.25), at(0.75))
         });
+        ui.hover(start).await;
+        ui.press(start).await;
+        ui.drag_to(target).await;
+        ui.key("escape").await;
+        ui.release(target);
+        ui.update(|view, _, _| {
+            assert_eq!(view.playback_position(), 25.);
+            assert!(view.player_open, "Escape should cancel the drag first");
+        });
+        assert!(commands().is_empty(), "a canceled drag must not seek");
+
         ui.hover(start).await;
         ui.press(start).await;
         ui.drag_to(target).await;
