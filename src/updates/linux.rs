@@ -673,12 +673,19 @@ fn changed_helpers(
                 && deno_version(paths.target("deno")?)
                     .is_ok_and(|version| version == pins.deno_version)
         }
-        // A newer yt-dlp can refuse a Deno that the last one accepted.
         None => find_safe_tool_on_path("deno", hooks.path_env.as_deref()).is_some_and(|deno| {
-            same_ytdlp
-                || deno_version(&deno).is_ok_and(|version| {
-                    Version::parse_semver(&version) >= Version::parse_semver(&pins.deno_version)
-                })
+            // DenoJsRuntime.MIN_SUPPORTED_VERSION in the reviewed yt-dlp. A new
+            // extractor can raise it, so use the release's pin when replacing yt-dlp.
+            let minimum = if same_ytdlp {
+                "2.3.0"
+            } else {
+                &pins.deno_version
+            };
+            deno_version(&deno)
+                .ok()
+                .and_then(|version| Version::parse_semver(&version))
+                .zip(Version::parse_semver(minimum))
+                .is_some_and(|(installed, required)| installed >= required)
         }),
     };
 
@@ -1560,7 +1567,9 @@ mod tests {
         fs::create_dir(&system).unwrap();
         atomic_write_safe(&system.join("deno"), &old_deno, 0o755).unwrap();
         fs::remove_file(paths.target("deno").unwrap()).unwrap();
-        install(Some(system.into()), &mut atomic_write_safe).unwrap();
+        let with_system_deno =
+            || install(Some(system.clone().into()), &mut atomic_write_safe).unwrap();
+        with_system_deno();
 
         assert_eq!(fs::read(&bin).unwrap(), new_bin);
         let (manifest, _) = load_and_validate_manifest(&paths).unwrap();
@@ -1582,6 +1591,16 @@ mod tests {
         assert_eq!(mode(), 0o600);
         install(None, &mut atomic_write_safe).unwrap();
         assert_eq!(mode(), 0o755);
+
+        // With the same yt-dlp, a compatible system Deno can be older than the pin.
+        let deno = paths.target("deno").unwrap();
+        fs::remove_file(deno).unwrap();
+        with_system_deno();
+        assert!(!deno.exists());
+        atomic_write_safe(&system.join("deno"), b"#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        with_system_deno();
+        assert_eq!(fs::read(deno).unwrap(), new_deno);
+
         assert_eq!(fs::read(running_ytdlp).unwrap(), old_ytdlp);
         assert_eq!(
             fs::read(hold_ytdlp(paths.target("yt-dlp").unwrap())).unwrap(),
