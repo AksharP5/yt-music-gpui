@@ -79,6 +79,8 @@ actions!(
 /// A multi-line field grows to this many rows, then scrolls.
 const MAX_ROWS: usize = 5;
 
+const SEARCH_HINT: &str = "Search songs, albums, artists, podcasts";
+
 pub struct SearchInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -201,7 +203,7 @@ impl SearchInput {
             // A text field is an ordinary Tab stop, as on the web.
             focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
-            placeholder: "Search songs, albums, artists, podcasts".into(),
+            placeholder: SEARCH_HINT.into(),
             placeholder_color: theme.muted,
             selected_range: 0..0,
             selection_reversed: false,
@@ -1411,14 +1413,15 @@ impl Element for TextElement {
         let style = window.text_style();
         let (display_text, text_color) = input.display_text(style.color);
 
-        let run = TextRun {
-            len: display_text.len(),
+        let text_run = |len| TextRun {
+            len,
             font: style.font(),
             color: text_color,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
+        let run = text_run(display_text.len());
         let runs = if let Some(marked_range) = input.marked_range.as_ref() {
             vec![
                 TextRun {
@@ -1460,12 +1463,16 @@ impl Element for TextElement {
                 .unwrap_or_default();
             Rows::new(lines, window.line_height())
         } else {
-            Rows::single(
-                window
-                    .text_system()
-                    .shape_line(display_text, font_size, &runs, None),
-                bounds.size.height,
-            )
+            let text = window.text_system();
+            let mut line = text.shape_line(display_text, font_size, &runs, None);
+            if line.width > bounds.size.width
+                && input.content.is_empty()
+                && line.text == SEARCH_HINT
+            {
+                let hint = "Search";
+                line = text.shape_line(hint.into(), font_size, &[text_run(hint.len())], None);
+            }
+            Rows::single(line, bounds.size.height)
         };
         let caret_row = rows.row_of(cursor);
         let caret_top = rows.line_height * caret_row as f32;

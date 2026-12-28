@@ -654,6 +654,26 @@ fn a_disliked_song_row_fills_its_dislike_button() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires a private native desktop and D-Bus"]
+fn the_guide_is_reachable_from_search_results_without_a_sidebar() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let guide = ui.update(|view, window, cx| {
+            window.resize(size(px(360.), px(520.)));
+            view.navigate_with_page(
+                Route::Search(Search::new("piano", SearchScope::Catalog)),
+                Some(crate::catalog::Page::default()),
+                cx,
+            );
+            point(px(view.window_buttons + 36.), px(32.))
+        });
+        ui.frame().await;
+        ui.click(guide, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.guide_drawer, "Search covered the guide button"));
+    })
+}
+
+#[test]
 #[ignore = "requires an isolated X11 window"]
 fn empty_search_message_starts_below_the_header() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
