@@ -635,7 +635,7 @@ impl Music {
                             times.child("Live")
                         } else {
                             times
-                                .child(clock(position.floor()))
+                                .child(clock(elapsed_seconds(position)))
                                 .child(clock(transport.duration))
                         }
                     }),

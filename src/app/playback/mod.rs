@@ -1519,7 +1519,7 @@ impl Music {
                     && self.library.queue.index.is_none_or(|index| index == 0)
                     && (self.position > transport::PREVIOUS_RESTART_SECONDS)
                         != (seconds > transport::PREVIOUS_RESTART_SECONDS);
-                changed = self.position.floor() != seconds.floor();
+                changed = elapsed_seconds(self.position) != elapsed_seconds(seconds);
                 self.position = seconds;
                 if self.playback.is_advancing() {
                     self.outage = None;

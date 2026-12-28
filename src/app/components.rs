@@ -1936,7 +1936,7 @@ pub(in crate::app) fn slider(
 /// The time the seek bar previews at a fraction of its width. Like the web,
 /// it counts whole elapsed seconds.
 pub(in crate::app) fn seek_label(at: f32, duration: f64) -> String {
-    clock((f64::from(at) * duration).floor())
+    clock(elapsed_seconds(f64::from(at) * duration))
 }
 
 /// The time under the pointer, shown above the seek bar.
@@ -2043,9 +2043,16 @@ pub(in crate::app) fn seek_bar(
             )
         })
 }
+
+/// libmpv can land one sample before a whole second. Count elapsed time
+/// to millisecond precision so a seek to 0:43 still reads 0:43.
+pub(in crate::app) fn elapsed_seconds(position: f64) -> f64 {
+    (position + 0.0005).floor()
+}
+
 /// Formats a time the way music.youtube.com does. A partial second rounds up,
 /// as the web does for a video's measured length (230.1 s reads 3:51), so
-/// pass elapsed times through `floor` first.
+/// pass elapsed times through `elapsed_seconds` first.
 pub(in crate::app) fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.).ceil() as u64;
     if seconds >= 3600 {

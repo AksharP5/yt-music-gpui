@@ -135,7 +135,7 @@ impl Music {
             .current()
             .is_some_and(|current| current.id == track.id);
         let seconds = if playing {
-            self.playback_position().max(0.) as u64
+            elapsed_seconds(self.playback_position()) as u64
         } else {
             0
         };
