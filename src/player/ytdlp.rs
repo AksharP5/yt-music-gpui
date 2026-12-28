@@ -155,7 +155,7 @@ fn deno_arguments(command: &mut Command, path: Option<&OsStr>) {
     // be escaped by player code, so YouTube's player JavaScript never runs there.
     let mut deno = private_tool("deno");
     if cfg!(windows) {
-        deno = deno.or_else(|| deno_on_path(path));
+        deno = deno.or_else(|| tool_on_path("deno", path));
     }
     match deno {
         Some(deno) => {
@@ -692,16 +692,31 @@ fn ytdlp_command(ytdlp: &Path) -> Command {
     command
 }
 
-fn deno_on_path(path: Option<&OsStr>) -> Option<PathBuf> {
-    let name = format!("deno{}", std::env::consts::EXE_SUFFIX);
+fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
+    }
+    #[cfg(windows)]
+    {
+        true
+    }
+}
+
+fn tool_on_path(tool: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let name = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(path?)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(&name))
-        .find(|path| path.is_file())
+        .find(|path| is_executable(path))
 }
 
 pub(crate) fn find_deno() -> Option<PathBuf> {
-    private_tool("deno").or_else(|| deno_on_path(std::env::var_os("PATH").as_deref()))
+    private_tool("deno").or_else(|| tool_on_path("deno", std::env::var_os("PATH").as_deref()))
 }
 
 /// Lets a native test stand in for yt-dlp. The installer's private copy comes
@@ -717,18 +732,11 @@ pub(crate) fn find_ytdlp() -> Result<PathBuf> {
     private_tool("yt-dlp")
         // Windows can't run the zipapp without the bundled Python.
         .filter(|path| cfg!(unix) || bundled_python(path).is_some())
-        .into_iter()
-        .chain(
-            std::env::var_os("PATH")
-                .into_iter()
-                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-                .map(|path| path.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX)))
-                .chain(
-                    std::env::var_os("HOME")
-                        .map(|home| PathBuf::from(home).join(".local/bin/yt-dlp")),
-                ),
-        )
-        .find(|path| path.is_file())
+        .or_else(|| tool_on_path("yt-dlp", std::env::var_os("PATH").as_deref()))
+        .or_else(|| {
+            let path = PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/yt-dlp");
+            is_executable(&path).then_some(path)
+        })
         .context("Could not find yt-dlp. Install it, then restart the app.")
 }
 
@@ -752,6 +760,18 @@ pub(super) mod tests {
         for name in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE"] {
             assert!(removed.contains(&OsStr::new(name)));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_lookup_skips_a_non_executable_copy_of_yt_dlp() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap();
+        fs::write(first.path().join("yt-dlp"), b"unfinished download").unwrap();
+        let executable = second.path().join("yt-dlp");
+        write_executable(&executable, "#!/bin/sh\n");
+        assert_eq!(tool_on_path("yt-dlp", Some(&path)), Some(executable));
     }
 
     #[cfg(unix)]
