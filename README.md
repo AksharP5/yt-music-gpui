@@ -10,9 +10,9 @@ A native YouTube Music client for Linux, macOS and Windows. Built with Rust, GPU
 
 | First frame | Resume playback | Next song |
 | :---: | :---: | :---: |
-| **243 ms** | **138 ms** | **14 ms** |
+| **250 ms** | **138 ms** | **14 ms** |
 
-Linux guest mode medians. [Full benchmarks](docs/performance.md)
+Medians from two Linux builds in guest mode. [Versions and test setup](docs/performance.md#startup-and-playback)
 
 ## Install
 

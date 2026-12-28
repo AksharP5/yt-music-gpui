@@ -1,22 +1,30 @@
 # Performance
 
-The [v0.2.101 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.101) is **23.6 MB**, down from 26.0 MB in v0.2.97.
+The [v0.2.102 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.102) is **23.6 MB**, down from 26.0 MB in v0.2.97.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Playlists](#playlists) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
 ## Startup and playback
 
+| Songs liked and queued in v0.2.102 | First frame | First Home card visible |
+| --- | ---: | ---: |
+| 100 | **250 ms** | 336 ms |
+| 10,000 | **250 ms** | 334 ms |
+
+We launched the published Linux build offline in guest mode with a cached Home page. We timed the first full window frame sent to Wayland and checked the screen for the first cached playlist title. Each row shows medians from 12 launches after one warm-up on Sway at 1200 × 750.
+
+### Playback
+
 | Linux guest mode | Median |
 | --- | ---: |
-| First frame | **243 ms** |
-| Cached Home | **243 ms** |
-| Live Home (fresh profile) | **500 ms** |
 | Resume saved queue | **138 ms** |
 | Next song | **14 ms** |
 
-These timings come from [commit `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. The [original measurements](https://github.com/AksharP5/yt-music-gpui/pull/1113) used a release build with `--cfg ytm_perf` after one warm-up launch. The first frame and both Home timings measure elapsed time from launch over eight runs each. Home can appear before artwork finishes loading.
+The [streaming tests](https://github.com/AksharP5/yt-music-gpui/pull/1113) used [build `d722bb3`](https://github.com/AksharP5/yt-music-gpui/commit/d722bb39ed1e25e2af6a3e4cff658bd836497335) on Arch Linux with an Intel Core i5-14400F, NVIDIA RTX 5060 and headless Sway. We ran the release build with `--cfg ytm_perf` and muted audio. Each figure is the median of seven MPRIS requests after one warm-up.
 
-The resume and Next tests each ran seven times via MPRIS with muted output. The resume test sent Play about five seconds after Home appeared and ended when mpv's clock advanced from the saved position. The clock reports in roughly 50 ms steps. Next ran after 15 seconds of playback and ended when mpv reported the new song playing.
+Resume measured from Play until mpv’s clock advanced past the saved position. We sent Play about five seconds after Home appeared. The clock reports in roughly 50 ms steps. We sent Next after 15 seconds of playback and timed how long mpv took to report the new song playing.
+
+When you resume the latest song in guest mode, [History skips the save](https://github.com/AksharP5/yt-music-gpui/pull/1415) if the song and its details are unchanged. With 10,000 songs liked and queued, the app wrote **8.36 MB** on resume, down from 16.73 MB. These are medians from four resumes per optimized Linux build using silent local audio. Both builds saved the new position on quit.
 
 ## Playback controls
 
@@ -36,6 +44,8 @@ After a volume change, the [library writer](https://github.com/AksharP5/yt-music
 
 At 1060 × 720, [volume and repeat sit behind a menu](https://github.com/AksharP5/yt-music-gpui/pull/1331). With the menu closed, 40 volume changes and 13 repeat changes over MPRIS drew 43 frames in v0.2.95 and **zero** in v0.2.96. Median CPU time on the main thread fell from 44.1 ms to **1.5 ms** per run. We alternated six runs per build using the same paused queue and verified the settings when we opened the menu.
 
+Once the app detects an outage, [only the offline banner checks for a connection](https://github.com/AksharP5/yt-music-gpui/pull/1403). A local proxy counted 5 attempts in 15 seconds, down from 10 with a song paused or waiting to play. A stopped player made 5 attempts in both builds.
+
 ## Playlists
 
 ### Opening a cached playlist
@@ -53,6 +63,18 @@ We alternated the Linux builds offline in guest mode on Sway (1200 × 750, focus
 
 After 36 visits across three 8,000-song playlists, memory use fell from 395.5 MiB to 281.7 MiB (median proportional set size over four runs per release).
 
+### Reopening a playlist after Back
+
+After Back, [v0.2.102 reuses the previous copy](https://github.com/AksharP5/yt-music-gpui/pull/1406) when you click the same card and the saved playlist is unchanged.
+
+| 8,000 songs, mouse release to first visible title | v0.2.101 | v0.2.102 |
+| --- | ---: | ---: |
+| 55 ms press | 11.4&nbsp;ms | **7.5&nbsp;ms** |
+| 14 ms press | 22.5&nbsp;ms | **20.7&nbsp;ms** |
+| Immediate release | 30.3&nbsp;ms | **7.6&nbsp;ms** |
+
+We alternated the published Linux builds offline in guest mode on Sway at 1200 × 750. Each cell is the median of 24 returns to a synthetic playlist. Smaller lists changed little. With a 55 ms press and 100 songs, the median rose from 4.0 to 4.7 ms over 10 returns per build.
+
 ### Choosing a song
 
 | Click to next frame, median | [v0.2.99](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.99) | [v0.2.100](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.100) |
@@ -63,6 +85,10 @@ After 36 visits across three 8,000-song playlists, memory use fell from 395.5 Mi
 In v0.2.100, the queue shares song details with the playlist from the first click. [Play next and Add to queue](https://github.com/AksharP5/yt-music-gpui/pull/1389) reuse the same data. In both versions, [the rows stayed in place](https://github.com/AksharP5/yt-music-gpui/pull/1372) on all 48 returns from the player.
 
 We opened a cached playlist of 8,000 synthetic songs in offline guest mode on Sway (1200 × 750). We launched each Linux release 32 times, alternating which ran first. On eight launches per release we also switched songs six times. We timed each click from mouse release to the next frame submitted to Wayland, excluding audio startup. We checked the selected song and saved queue order after each run.
+
+### Saving a rating
+
+For a playlist with 5,000 songs, [moving song copies to the cache writer](https://github.com/AksharP5/yt-music-gpui/pull/1401) cut the median time the UI thread spent applying a confirmed rating from 3.57 to 0.61 ms. We measured 132 changes per Linux build with a simulated account. This excludes the network request.
 
 ## Liked Music
 
@@ -126,6 +152,8 @@ The [reply test](https://github.com/AksharP5/yt-music-gpui/pull/1251) starts wit
 Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 timed iterations after warm-up on Linux. We used Cargo's test profile and passed `-Copt-level=2` only to the app crate. Dependencies kept their test settings. The timings exclude drawing, time spent choosing a playlist and network requests.
 
 ## Volume and seeking
+
+[Dragging straight up or down on the seek bar](https://github.com/AksharP5/yt-music-gpui/pull/1412) keeps the preview at the same time. In a 400 × 800 window, the app drew **zero extra frames** during that movement, down from 99. CPU time on the UI thread fell from 91 to **7.2 ms**. We sent 80 moves at 60 per second on Sway with 10,000 tracks queued. These medians cover four runs per optimized Linux build and exclude drags that change the preview time.
 
 When you adjust the volume or seek before pressing Play, the player responds immediately. It [saves the final value](https://github.com/AksharP5/yt-music-gpui/pull/1270) after 200 ms without another adjustment. If you quit mid-drag, the app saves your last volume setting before it closes.
 
