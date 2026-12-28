@@ -304,6 +304,7 @@ impl CachedPageData {
 
     fn into_page(self) -> Page {
         Page {
+            disk_source: None,
             title: self.0,
             header: self.1.map(CachedPageHeader::into_header),
             background: self.2,
@@ -995,6 +996,16 @@ impl PageCache {
     }
 
     pub(crate) fn load_page(&self, scope: &CacheScope, key: CacheKey) -> Option<Page> {
+        self.revisit(scope, key, std::iter::empty(), None)
+    }
+
+    pub(crate) fn revisit<'a>(
+        &self,
+        scope: &CacheScope,
+        key: CacheKey,
+        history: impl Iterator<Item = &'a Page>,
+        playlist: Option<Arc<str>>,
+    ) -> Option<Page> {
         let shared = self.shared.as_ref()?;
         if let Some(cached) = self.pending_page(shared, scope, key) {
             return cached;
@@ -1011,13 +1022,60 @@ impl PageCache {
                 .unwrap_or_else(PoisonError::into_inner);
             read_entry_bytes(&shared.directory, scope, key)
         };
+        // Always recheck the file and its scope. A previous visit can save the JSON
+        // decode only while its source is still valid and the contents match.
+        let fingerprint = if let (CacheKey::Browse(_), RawEntry::Bytes(bytes)) = (key, &raw) {
+            let fingerprint = digest(&[bytes]);
+            if let Some(prev) = history
+                .filter_map(|page| page.disk_source.as_ref())
+                .find(|prev| {
+                    prev.key == key
+                        && &prev.scope == scope
+                        && prev.fingerprint == fingerprint
+                        && valid_timestamp(prev.saved_at)
+                })
+            {
+                let hit = ReadOutcome::Hit {
+                    data: (),
+                    bytes: bytes.len() as u64,
+                    saved_at: prev.saved_at,
+                };
+                record_read_outcome(shared, generation, scope, key, &hit);
+                let mut page = prev.page.clone();
+                page.disk_source = Some(prev.clone());
+                return Some(page);
+            }
+            Some(fingerprint)
+        } else {
+            None
+        };
         let outcome =
             decode_entry::<CachedPageData>(&shared.directory, &shared.io_lock, scope, key, raw);
         record_read_outcome(shared, generation, scope, key, &outcome);
-        match outcome {
-            ReadOutcome::Hit(data, _) => Some(data.into_page()),
-            ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
+        let ReadOutcome::Hit { data, saved_at, .. } = outcome else {
+            return None;
+        };
+        let mut page = data.into_page();
+        // Assign positions before sharing the songs. Doing this during layout
+        // would copy every track, even when the disk page is unchanged.
+        if let Some(id) = playlist
+            && let [shelf] = page.shelves.as_mut_slice()
+            && shelf.layout == ShelfLayout::Songs
+        {
+            for (row, item) in shelf.items.iter_mut().enumerate() {
+                item.set_playlist_row(&id, row);
+            }
         }
+        page.disk_source = fingerprint.map(|fingerprint| {
+            Arc::new(BrowseSource {
+                key,
+                scope: scope.clone(),
+                fingerprint,
+                saved_at,
+                page: page.clone(),
+            })
+        });
+        Some(page)
     }
 
     pub(crate) fn load_sidebar(&self, scope: &CacheScope) -> Option<CachedSidebar> {
@@ -1046,7 +1104,7 @@ impl PageCache {
         );
         record_read_outcome(shared, generation, scope, CacheKey::Sidebar, &outcome);
         match outcome {
-            ReadOutcome::Hit(data, _) => Some(data.into_sidebar()),
+            ReadOutcome::Hit { data, .. } => Some(data.into_sidebar()),
             ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
         }
     }
@@ -1228,14 +1286,14 @@ impl Drop for PageCache {
 
 fn load_startup_page_in(directory: &Path, scope: &CacheScope, key: CacheKey) -> Option<Page> {
     match read_entry::<CachedPageData>(directory, scope, key) {
-        ReadOutcome::Hit(data, _) => Some(data.into_page()),
+        ReadOutcome::Hit { data, .. } => Some(data.into_page()),
         ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
 
 fn load_startup_sidebar_in(directory: &Path, scope: &CacheScope) -> Option<CachedSidebar> {
     match read_entry::<CachedSidebarData>(directory, scope, CacheKey::Sidebar) {
-        ReadOutcome::Hit(data, _) => Some(data.into_sidebar()),
+        ReadOutcome::Hit { data, .. } => Some(data.into_sidebar()),
         ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
@@ -1292,7 +1350,7 @@ fn record_read_outcome<T>(
         return;
     }
     match outcome {
-        ReadOutcome::Hit(_, bytes) => {
+        ReadOutcome::Hit { bytes, .. } => {
             if state.index_scope.as_deref() != Some(scope.as_str()) {
                 state.index_scope = Some(scope.as_str().to_owned());
                 state.clear_index();
@@ -1579,9 +1637,24 @@ impl PreparedWrite {
     }
 }
 
+/// The original disk response, before the UI replays edits and ratings.
+#[derive(Debug)]
+pub(crate) struct BrowseSource {
+    key: CacheKey,
+    scope: CacheScope,
+    fingerprint: Vec<u8>,
+    saved_at: u64,
+    page: Page,
+}
+
+fn valid_timestamp(saved_at: u64) -> bool {
+    let now = now_unix_secs();
+    saved_at <= now.saturating_add(MAX_FUTURE_SKEW_SECS)
+        && now.saturating_sub(saved_at) <= MAX_AGE.as_secs()
+}
+
 enum ReadOutcome<T> {
-    /// The payload and the entry's size on disk.
-    Hit(T, u64),
+    Hit { data: T, bytes: u64, saved_at: u64 },
     Miss,
     ScopeMismatch(String),
 }
@@ -1635,14 +1708,15 @@ fn decode_entry<T: for<'de> Deserialize<'de>>(
     if envelope.scope != expected_scope.as_str() {
         return ReadOutcome::ScopeMismatch(envelope.scope);
     }
-    let now = now_unix_secs();
-    if envelope.saved_at_secs > now.saturating_add(MAX_FUTURE_SKEW_SECS)
-        || now.saturating_sub(envelope.saved_at_secs) > MAX_AGE.as_secs()
-    {
+    if !valid_timestamp(envelope.saved_at_secs) {
         remove();
         return ReadOutcome::Miss;
     }
-    ReadOutcome::Hit(envelope.payload, bytes.len() as u64)
+    ReadOutcome::Hit {
+        data: envelope.payload,
+        bytes: bytes.len() as u64,
+        saved_at: envelope.saved_at_secs,
+    }
 }
 
 fn read_entry<T: for<'de> Deserialize<'de>>(
@@ -2646,6 +2720,38 @@ mod tests {
             chart_country: country.map(Into::into),
             ..BrowseLink::new(id, "Ignored title")
         }
+    }
+
+    #[test]
+    fn reopening_a_playlist_uses_the_current_file_even_with_an_edit_in_back_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PageCache::open_in(dir.path().join("pages"));
+        let owner = CacheScope::for_identity("owner");
+        let key = CacheKey::browse_id("VLPLvisit");
+        cache.save_page(owner.clone(), key, &playlist_page("First"), None);
+        cache.flush();
+
+        let mut previous = cache.load_page(&owner, key).unwrap();
+        previous.shelves[0].items.clear();
+        let reopen = |scope: &CacheScope| {
+            cache.revisit(
+                scope,
+                key,
+                [&previous].into_iter(),
+                Some("VLPLvisit".into()),
+            )
+        };
+        let restored = reopen(&owner).unwrap();
+        assert_eq!(restored.shelves[0].items[0].title(), "Aerodynamic");
+        assert!(reopen(&CacheScope::guest()).is_none());
+
+        cache.save_page(owner.clone(), key, &playlist_page("Later"), None);
+        cache.flush();
+        assert_eq!(reopen(&owner).unwrap().title, "Later");
+
+        cache.invalidate(key);
+        cache.flush();
+        assert!(reopen(&owner).is_none());
     }
 
     #[test]

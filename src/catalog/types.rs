@@ -917,6 +917,18 @@ impl<'a> Row<'a> {
 }
 
 impl Item {
+    pub(crate) fn set_playlist_row(&mut self, id: &Arc<str>, row: usize) {
+        if let Self::Track(track) = self
+            && !track
+                .details
+                .playlist_row
+                .as_ref()
+                .is_some_and(|(playlist, index)| playlist == id && *index == row)
+        {
+            Arc::make_mut(track).details.playlist_row = Some((id.clone(), row));
+        }
+    }
+
     pub fn playable_track(&self) -> Option<&Arc<Track>> {
         Row::from(self).playable_track()
     }
@@ -1279,6 +1291,8 @@ pub struct DescriptionSection {
 
 #[derive(Clone, Debug, Default)]
 pub struct Page {
+    /// A disk snapshot lives only as long as a view or history entry uses it.
+    pub(crate) disk_source: Option<Arc<crate::page_cache::BrowseSource>>,
     pub title: String,
     pub header: Option<PageHeader>,
     pub background: Option<String>,
