@@ -2,7 +2,7 @@ use super::*;
 use crate::catalog::{
     browse::parse_browse_page,
     client::{
-        CLIENT_VERSION, MAX_RESPONSE_BYTES, PLAYER_ENDPOINT, SUGGESTIONS_ENDPOINT,
+        CLIENT_VERSION, MAX_RESPONSE_BYTES, PLAYER_ENDPOINT, SUGGESTIONS_ENDPOINT, answers,
         collect_collection_tracks, local_timezone, remember_guest_visitor,
     },
 };
@@ -431,24 +431,49 @@ fn hiding_an_artist_acts_for_the_page_reader_and_needs_youtubes_confirmation() {
     }
 }
 
-#[test]
-fn busy_servers_and_broken_replies_may_be_asked_again() {
+fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
     use std::{io::Write as _, net::TcpListener};
 
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        assert!(stream.read(&mut request).unwrap() > 0);
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+    (format!("http://{address}"), server)
+}
+
+#[test]
+fn a_sign_in_page_or_server_error_does_not_end_an_outage() {
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    for (reply, online) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nLogin", false),
+        (
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+            false,
+        ),
+        ("HTTP/1.1 204 No Content\r\n\r\n", true),
+    ] {
+        let (origin, server) = serve_once(reply);
+        assert_eq!(answers(&client, &origin), online, "{reply}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn busy_servers_and_broken_replies_may_be_asked_again() {
     let failure = |reply: &'static str| {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 1024];
-            assert!(stream.read(&mut request).unwrap() > 0);
-            stream.write_all(reply.as_bytes()).unwrap();
-        });
+        let (origin, server) = serve_once(reply);
         let error = reqwest::blocking::Client::builder()
             .no_proxy()
             .build()
             .unwrap()
-            .get(format!("http://{address}"))
+            .get(origin)
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(anyhow::Error::from)

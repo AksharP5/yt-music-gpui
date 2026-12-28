@@ -97,15 +97,18 @@ pub(crate) fn shared_client() -> Result<&'static Client> {
     CLIENT.as_ref().map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-/// YouTube Music's empty 204 page, which checks the connection without loading anything.
-fn answers(client: &Client) -> bool {
-    client.get(format!("{ORIGIN}/generate_204")).send().is_ok()
+/// A Wi-Fi sign-in page or a server error can answer while music is still unreachable.
+pub(super) fn answers(client: &Client, origin: &str) -> bool {
+    client
+        .get(format!("{origin}/generate_204"))
+        .send()
+        .is_ok_and(|reply| reply.status() == reqwest::StatusCode::NO_CONTENT)
 }
 
 /// Opens the shared connection again if it closed, so the next read doesn't wait for it.
 pub(crate) fn warm_up() {
     if let Ok(client) = CLIENT.as_ref() {
-        answers(client);
+        answers(client, ORIGIN);
     }
 }
 
@@ -114,9 +117,10 @@ pub(crate) fn warm_up() {
 pub(crate) fn reachable() -> bool {
     Client::builder()
         .pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(4))
         .build()
-        .is_ok_and(|client| answers(&client))
+        .is_ok_and(|client| answers(&client, ORIGIN))
 }
 
 #[derive(Clone)]
