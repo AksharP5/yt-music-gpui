@@ -77,6 +77,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import shutil
 import stat
 import sys
 import tarfile
@@ -208,7 +209,8 @@ try:
                 raise ValueError('Unsafe release archive: expected regular files only, without paths or links')
             stage.mkdir()
             for entry in entries:
-                (stage / entry.name).write_bytes(tar.extractfile(entry).read())
+                with tar.extractfile(entry) as source, (stage / entry.name).open('xb') as output:
+                    shutil.copyfileobj(source, output)
         pins = json.loads((stage / 'runtime-pins.json').read_text())
         if set(pins) != {'ytdlp_version', 'ytdlp_sha256', 'deno_version', 'deno_sha256', 'deno_size'}:
             raise ValueError('Invalid runtime pins')
@@ -247,7 +249,8 @@ try:
                     or stat.S_ISLNK(entries[0].external_attr >> 16)
                     or entries[0].file_size > 200_000_000):
                 raise ValueError('Unsafe Deno archive')
-            output.write_bytes(z.read(entries[0]))
+            with z.open(entries[0]) as source, output.open('xb') as dest:
+                shutil.copyfileobj(source, dest)
     elif action == 'runtime':
         zipapp = Path(args[0])
         checking = zipapp == targets['yt-dlp']
