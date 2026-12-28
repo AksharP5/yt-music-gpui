@@ -1,19 +1,34 @@
 # Performance
 
-The [v0.2.102 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.102) is **23.6 MB**, down from 26.0 MB in v0.2.97.
+The [v0.2.103 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.103) is **23.6 MB**.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Playlists](#playlists) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
 ## Startup and playback
 
-| Songs liked and queued in v0.2.102 | First frame | First Home card visible |
-| --- | ---: | ---: |
-| 100 | **250 ms** | 336 ms |
-| 10,000 | **250 ms** | 334 ms |
+| Desktop | Songs liked and queued | First frame | First cached playlist title visible |
+| --- | ---: | ---: | ---: |
+| Sway | 100 | 250 ms → 253 ms | 341 ms → 304 ms |
+| Sway | 10,000 | 254 ms → 253 ms | 343 ms → 305 ms |
+| Hyprland | 10,000 | 246 ms → 243 ms | 283 ms → 280 ms |
 
-We launched the published Linux build offline in guest mode with a cached Home page. We timed the first full window frame sent to Wayland and checked the screen for the first cached playlist title. Each row shows medians from 12 launches after one warm-up on Sway at 1200 × 750.
+Times show [v0.2.102](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.102) → v0.2.103. We alternated the published Linux builds offline in guest mode, using a 1200 × 750 window on Sway and a 1200 × 696 window on nested Hyprland. Each median covers 12 launches per build and configuration after one warm-up.
+
+The first frame sent to Wayland can arrive before any playlists appear. We checked the first playlist title against a reference image to tell when it appeared. The README reports this time on Sway with 100 songs. In v0.2.103, [libmpv starts after the second draw](https://github.com/AksharP5/yt-music-gpui/pull/1425) unless you press Play sooner.
 
 ### Playback
+
+On Arch Linux, v0.2.103 reported the first progress update a median of **52 ms** after the player received a play request (15 starts) and **50 ms** after switching tracks (600 changes). The test plays two silent files in turn with audio output disabled. It excludes network time.
+
+Follow the [performance test setup](../CONTRIBUTING.md#performance-checks) and run the test three times.
+
+```sh
+bin/test --profile bench -- --ignored --exact player::tests::measure_local_guest_playback --nocapture
+```
+
+Pool the three sets of samples before taking the median of each field. `first_position_ms` measures the first play per player. `warm_switch_ms` measures the next 40 plays.
+
+### Earlier streaming tests
 
 | Linux guest mode | Median |
 | --- | ---: |
@@ -24,7 +39,11 @@ The [streaming tests](https://github.com/AksharP5/yt-music-gpui/pull/1113) used 
 
 Resume measured from Play until mpv’s clock advanced past the saved position. We sent Play about five seconds after Home appeared. The clock reports in roughly 50 ms steps. We sent Next after 15 seconds of playback and timed how long mpv took to report the new song playing.
 
-When you resume the latest song in guest mode, [History skips the save](https://github.com/AksharP5/yt-music-gpui/pull/1415) if the song and its details are unchanged. With 10,000 songs liked and queued, the app wrote **8.36 MB** on resume, down from 16.73 MB. These are medians from four resumes per optimized Linux build using silent local audio. Both builds saved the new position on quit.
+### Saving the library
+
+Resuming the last song in guest mode [skips a duplicate History update](https://github.com/AksharP5/yt-music-gpui/pull/1415) when its details are unchanged. With 10,000 songs liked and queued, this cut library writes from two to one (16.73 MB → 8.36 MB). Both builds saved progress on quit. These are medians from four resumes per optimized Linux build using silent local audio.
+
+A separate [change to the library format](https://github.com/AksharP5/yt-music-gpui/pull/1420) omits empty fields. With the same library size, saving a playback speed change wrote 7.66 MB in v0.2.103, down from 8.36 MB in v0.2.102. Both versions could reopen each other’s files.
 
 ## Playback controls
 
