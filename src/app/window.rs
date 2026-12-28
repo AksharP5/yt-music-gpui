@@ -633,6 +633,9 @@ impl Music {
         } else {
             height - player_bar_height(width, false) - HEADER_HEIGHT
         };
+        // The page underneath can stay cached for the whole slide. Keep its scroll
+        // targets when the player is on its way out.
+        let underneath = std::mem::take(&mut self.scroll_areas);
         // The web starts the page a full window height down, behind the player bar.
         let page = div()
             .absolute()
@@ -641,6 +644,9 @@ impl Music {
             .size_full()
             .flex()
             .child(self.player_page(width, sidebar, body, window, cx));
+        if !slide.opening {
+            self.scroll_areas = underneath;
+        }
         div().size_full().relative().child(page).into_any_element()
     }
 

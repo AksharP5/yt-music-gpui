@@ -3425,6 +3425,31 @@ fn scroll_keys_move_the_page_and_up_next_like_a_browser() -> anyhow::Result<()> 
         });
         press("home", ui.cx).await;
         assert_eq!(queue.offset().y, px(0.));
+
+        press("q", ui.cx).await;
+        ui.update(|view, _, cx| {
+            assert!(!view.player_open);
+            assert_eq!(offset(view), px(0.));
+            view.player_slide = Some(crate::app::Slide::new(false, 1.));
+            cx.notify();
+        });
+        // Tests skip animations. Draw the page, then just the sliding player over it.
+        ui.cx
+            .update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(gpui::Keystroke::parse("end").unwrap(), cx);
+            })
+            .unwrap();
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                offset(view) > page_step,
+                "End should scroll the playlist while the player closes"
+            );
+            assert_eq!(queue.offset().y, px(0.));
+        });
     })
 }
 
