@@ -357,8 +357,8 @@ impl Music {
         true
     }
 
-    pub(in crate::app) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.is_window_active() {
+    pub(super) fn update_account_on_activation(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !active {
             if let Some(AccountOperation::Connecting(_, BrowserConnection::Opening { left_app })) =
                 &mut self.account_operation
             {

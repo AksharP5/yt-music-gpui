@@ -817,12 +817,18 @@ impl Music {
                     SearchBoxEvent::Collapse => view.close_narrow_search(cx),
                 },
             );
-        let activation = cx.observe_window_activation(window, Self::window_activated);
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            let active = window.is_window_active();
+            if !active && view.cancel_drag() {
+                cx.notify();
+            }
+            view.update_account_on_activation(active, cx);
+        });
         let visibility = cx.observe_window_visibility(window, |view, visibility, _, cx| {
             if let Some(video) = &view.video {
                 video.set_hidden(!visibility.is_visible());
             }
-            if !visibility.is_visible() && view.cancel_slider_drag() {
+            if !visibility.is_visible() && view.cancel_drag() {
                 cx.notify();
             }
             if visibility.is_visible() && view.player_open && view.library.video {
