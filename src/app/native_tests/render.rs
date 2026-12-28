@@ -4559,6 +4559,50 @@ fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> 
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic playback events only"]
+fn paused_mobile_player_shows_newly_buffered_audio() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (400., 800.), |music, _, _| {
+            let song = prepare_panel_song(music);
+            music.catalog_requests = crate::app::CatalogRequests::new();
+            music.measured_duration = Some((song.id.clone(), 200.));
+            music.now_playing = Some(watch_without_panels(song));
+            music.position = 40.;
+        });
+        wait_for_quiescence(ui.window, ui.cx).await;
+        let first = ui.logical_frame("paused-buffer-start");
+        let center = ui.update(|music, _, cx| {
+            assert!(music.mobile_page_shows_progress());
+            music.player_event(
+                PlayerEvent::Buffered {
+                    track_id: 1,
+                    seconds: 140.,
+                },
+                cx,
+            );
+            music.seek_bounds.get().center()
+        });
+        let x = f32::from(center.x).round() as u32;
+        let y = f32::from(center.y).round() as u32;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_secs(1))
+                .await;
+            let frame = ui.logical_frame("paused-buffer-end");
+            if frame.get_pixel(x, y)[0] > first.get_pixel(x, y)[0] {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "The buffer should reach the midpoint without a position event"
+            );
+        }
+    })
+}
+
 fn prepare_panel_song(music: &mut Music) -> crate::catalog::Track {
     super::isolate_playback(music);
     music.account = None;
