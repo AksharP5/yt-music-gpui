@@ -356,6 +356,7 @@ enum PlayerCommand {
     SetHighResPosition(bool),
     Stats(bool),
     Seek(SeekRequest),
+    Speed(PlaybackSpeed),
     Json(Value),
     Credentials {
         next: Option<PlaybackCredentials>,
@@ -685,7 +686,7 @@ impl Player {
         self.send(PlayerCommand::Stats(open))
     }
     pub fn set_speed(&self, speed: PlaybackSpeed) -> Result<()> {
-        self.command(json!(["set_property", "speed", f64::from(speed)]))
+        self.send(PlayerCommand::Speed(speed))
     }
     pub fn set_equalizer(&self, equalizer: Equalizer) -> Result<()> {
         self.command(json!(["af", "set", equalizer.filter()]))
@@ -1105,6 +1106,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn record_mpv_commands() -> (Player, impl Fn() -> Vec<Value>) {
         record_requests(|command| match command {
+            PlayerCommand::Speed(speed) => Some(mpv::speed_command(speed)),
             PlayerCommand::Json(command) => Some(command),
             _ => None,
         })

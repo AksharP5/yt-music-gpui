@@ -422,6 +422,10 @@ impl Drop for MpvCore {
     }
 }
 
+pub(super) fn speed_command(speed: PlaybackSpeed) -> Value {
+    json!(["set_property", "speed", speed])
+}
+
 pub(super) fn observe_audio_devices() -> Value {
     json!(["observe_property", 9, "audio-device-list"])
 }
@@ -716,6 +720,7 @@ pub(super) struct PlaybackState {
     pub(super) start: f64,
     pub(super) upcoming_start: f64,
     pub(super) position: Option<f64>,
+    pub(super) hold_position_after_speed_change: bool,
     pub(super) duration: Option<f64>,
     pub(super) seekable: bool,
     pub(super) paused: bool,
@@ -785,6 +790,16 @@ impl PlaybackState {
         if self.current != desired {
             self.loaded = false;
         }
+    }
+
+    pub(super) fn set_speed(
+        &mut self,
+        speed: PlaybackSpeed,
+        connection: &mut MpvConnection,
+    ) -> Result<()> {
+        self.hold_position_after_speed_change =
+            self.loaded_track().is_some() && self.position.is_some();
+        connection.command(speed_command(speed), None)
     }
 
     pub(super) fn set_paused(
@@ -947,6 +962,7 @@ impl PlaybackState {
     }
 
     fn reset_telemetry(&mut self) {
+        self.hold_position_after_speed_change = false;
         self.last_position = None;
         self.last_buffered = None;
         self.buffered = None;
@@ -1479,6 +1495,15 @@ impl PlaybackState {
                 } else {
                     seconds
                 };
+                // mpv recalculates the duration of buffered audio at the new
+                // speed. Ignore the resulting clock shift until playback moves
+                // forward or a seek supplies a fresh position.
+                if self.hold_position_after_speed_change {
+                    if self.paused || self.position.is_some_and(|at| seconds < at) {
+                        return;
+                    }
+                    self.hold_position_after_speed_change = false;
+                }
                 let prev_position = self.position.replace(seconds);
                 let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
                 let jumped = prev_position
@@ -2460,6 +2485,38 @@ pub(super) mod tests {
             playback.received.try_recv(),
             Ok(PlayerEvent::Paused { paused: false, .. })
         ));
+    }
+
+    #[test]
+    fn changing_speed_does_not_rewind_playback_or_move_a_paused_song() {
+        let mut playback = Playback::with_loaded_track(true);
+        let (client, _mpv) = IpcStream::pair().unwrap();
+        let mut connection = MpvConnection::new(client);
+        let mut change = |playback: &mut Playback, rate, reported| {
+            playback
+                .state
+                .set_speed(PlaybackSpeed::try_from(rate).unwrap(), &mut connection)
+                .unwrap();
+            playback.time_pos(1, reported);
+        };
+
+        playback.time_pos(1, 60.06);
+        change(&mut playback, 2., 59.82);
+        playback.time_pos(1, 60.10);
+        playback.message(json!({"event":"property-change","name":"pause","data":true}));
+        change(&mut playback, 0.5, 60.32);
+        change(&mut playback, 2., 59.67);
+        playback.message(json!({"event":"property-change","name":"pause","data":false}));
+        playback.time_pos(1, 59.86);
+        playback.time_pos(1, 60.15);
+
+        let positions: Vec<_> = std::iter::from_fn(|| playback.received.try_recv().ok())
+            .filter_map(|event| match event {
+                PlayerEvent::Position { seconds, .. } => Some(seconds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(positions, [60.06, 60.10, 60.15]);
     }
 
     #[test]

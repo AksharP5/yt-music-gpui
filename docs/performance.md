@@ -172,7 +172,7 @@ With 10,000 likes, the 40 volume changes wrote **1.90 MB** of library data, down
 
 ## Playback speed and repeat
 
-Speed and repeat changes take effect immediately. Like volume, they save after 200 ms without another adjustment. Quitting sooner saves the last choice before the app closes. [Desktop controls keep the current playback position](https://github.com/AksharP5/yt-music-gpui/pull/1281) when the speed changes.
+Changing speed keeps a paused song in place. During playback, [desktop controls track the new speed between updates](https://github.com/AksharP5/yt-music-gpui/pull/1281). Speed and repeat changes apply immediately. The app saves them after 200 ms without another adjustment or when you quit, whichever comes first.
 
 | Changing speed from 1× to 2× in 40 steps on Liked Music | v0.2.93 | v0.2.94 |
 | --- | ---: | ---: |

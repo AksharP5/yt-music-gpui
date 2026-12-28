@@ -344,6 +344,9 @@ pub(super) fn run(
                     });
                 }
                 Ok(PlayerCommand::Seek(request)) => actor.state.queue_seek(request, events),
+                Ok(PlayerCommand::Speed(speed)) => {
+                    actor.state.set_speed(speed, &mut actor.connection)?;
+                }
                 Ok(PlayerCommand::Json(command)) => actor.connection.command(command, None)?,
                 Ok(PlayerCommand::Credentials { next, reply }) => {
                     actor.replace_credentials(next, reply)?
