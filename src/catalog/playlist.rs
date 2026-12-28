@@ -47,7 +47,10 @@ pub(super) fn parse_playlist_suggestions(
                 return None;
             };
             let addable = suggestion_addable(row, playlist_id, &track.id);
-            Some(PlaylistSuggestion { track, addable })
+            Some(PlaylistSuggestion {
+                track: std::sync::Arc::unwrap_or_clone(track),
+                addable,
+            })
         })
         .collect();
     let reload = entries(&shelf["continuations"]).find_map(|entry| {

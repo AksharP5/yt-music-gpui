@@ -274,7 +274,7 @@ pub(super) fn parsed_track(row: &Value) -> Track {
     let Some(Item::Track(track)) = parse_item(row) else {
         panic!("expected a track")
     };
-    track
+    Arc::unwrap_or_clone(track)
 }
 
 pub(super) fn navigation(title: &str, params: &str) -> Value {

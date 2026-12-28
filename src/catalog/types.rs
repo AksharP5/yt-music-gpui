@@ -836,9 +836,15 @@ pub enum PageItem<T, C, L> {
     Navigation(L),
 }
 
-pub type Item = PageItem<Track, Collection, BrowseLink>;
+pub type Item = PageItem<Arc<Track>, Collection, BrowseLink>;
 /// A visible row can borrow a song directly from the guest library.
-pub(crate) type Row<'a> = PageItem<&'a Track, &'a Collection, &'a BrowseLink>;
+pub(crate) type Row<'a> = PageItem<&'a Arc<Track>, &'a Collection, &'a BrowseLink>;
+
+impl From<Track> for Item {
+    fn from(track: Track) -> Self {
+        Self::Track(Arc::new(track))
+    }
+}
 
 impl<'a> From<&'a Item> for Row<'a> {
     fn from(item: &'a Item) -> Self {
@@ -861,8 +867,11 @@ impl<'a> Row<'a> {
         rows.next()?.playable_track().map(|_| preceding)
     }
 
-    pub fn playable_track(self) -> Option<&'a Track> {
-        self.track().filter(|track| !track.details.unavailable)
+    pub fn playable_track(self) -> Option<&'a Arc<Track>> {
+        match self {
+            Self::Track(track) if !track.details.unavailable => Some(track),
+            _ => None,
+        }
     }
     pub fn id(self) -> &'a str {
         match self {
@@ -896,9 +905,17 @@ impl<'a> Row<'a> {
 }
 
 impl Item {
-    pub fn playable_track(&self) -> Option<&Track> {
+    pub fn playable_track(&self) -> Option<&Arc<Track>> {
         Row::from(self).playable_track()
     }
+
+    pub(crate) fn track_mut(&mut self) -> Option<&mut Track> {
+        match self {
+            Self::Track(track) => Some(Arc::make_mut(track)),
+            _ => None,
+        }
+    }
+
     pub fn id(&self) -> &str {
         Row::from(self).id()
     }
@@ -1392,7 +1409,7 @@ impl Page {
     }
 
     /// The songs a queue built from this page plays, without greyed-out ones.
-    pub fn playable_tracks(&self) -> impl Iterator<Item = &Track> {
+    pub fn playable_tracks(&self) -> impl Iterator<Item = &Arc<Track>> {
         self.shelves
             .iter()
             .flat_map(|s| &s.items)
@@ -1400,7 +1417,9 @@ impl Page {
     }
 
     pub fn tracks(&self) -> Vec<Track> {
-        self.playable_tracks().cloned().collect()
+        self.playable_tracks()
+            .map(|track| track.as_ref().clone())
+            .collect()
     }
 }
 

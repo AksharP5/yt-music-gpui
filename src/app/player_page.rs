@@ -2270,7 +2270,9 @@ impl Music {
 
     fn open_related_menu(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         match item.clone() {
-            Item::Track(track) => self.open_track_menu(track, None, window, cx),
+            Item::Track(track) => {
+                self.open_track_menu(Arc::unwrap_or_clone(track), None, window, cx)
+            }
             Item::Collection(collection) => self.open_collection_menu(collection, window, cx),
             Item::Navigation(_) => {}
         }
@@ -2386,7 +2388,7 @@ impl Music {
         if let Some(route) = Route::of_item(item) {
             self.navigate(route, cx);
         } else if let Item::Track(track) = item {
-            self.play_track(track.clone(), cx);
+            self.play_track(track.as_ref().clone(), cx);
         }
     }
 }

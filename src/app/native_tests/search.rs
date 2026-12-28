@@ -487,9 +487,9 @@ fn resuming_a_playlist_marks_only_the_saved_copy_as_playing() -> anyhow::Result<
             let (player, requests) = crate::player::record_play_requests();
             view.player = Some(player);
             let mut page = repeated_songs(false);
-            let crate::catalog::Item::Track(first) = &mut page.shelves[0].items[0] else {
-                panic!("Expected a song")
-            };
+            let first = page.shelves[0].items[0]
+                .track_mut()
+                .expect("Expected a song");
             first.details.unavailable = true;
             view.library.queue.replace(page.tracks(), 0);
             view.library.queue.playing_from = Some(page.title.clone());
@@ -1440,7 +1440,7 @@ fn song_suggestion_actions_never_open_sign_in_for_a_guest() -> anyhow::Result<()
             window.focus(&music.search.focus_handle(cx), cx);
             music.search.update(cx, |search, cx| {
                 search.set_query("song".into(), cx);
-                search.show_items(vec![Item::Track(track)], cx);
+                search.show_items(vec![Item::from(track)], cx);
             });
         });
         ui.frame().await;
@@ -2000,7 +2000,7 @@ fn an_albums_picture_plays_it_and_its_title_opens_it() -> anyhow::Result<()> {
 #[ignore = "requires an isolated desktop; synthetic shelves only"]
 fn search_cards_and_following_rows_stay_in_their_own_shelves() -> anyhow::Result<()> {
     use crate::app::{ListRow, Search};
-    use crate::catalog::{Item, ShelfLayout};
+    use crate::catalog::ShelfLayout;
     use crate::search::SearchScope;
 
     check_cache_window(async |mut ui| {
@@ -2020,9 +2020,7 @@ fn search_cards_and_following_rows_stay_in_their_own_shelves() -> anyhow::Result
                     section.items.truncate(shape % 6);
                     // Keep IDs repeated across shelves, but distinguish each occurrence.
                     for item in &mut section.items {
-                        let Item::Track(track) = item else {
-                            panic!("Expected song")
-                        };
+                        let track = item.track_mut().expect("Expected song");
                         track.title = format!("{shelf}/{}", track.title);
                     }
                     let mut titles = section.items.iter().map(|item| item.title().to_owned());
@@ -2209,7 +2207,7 @@ fn an_explicit_suggestion_shows_its_explicit_badge() -> anyhow::Result<()> {
             window.focus(&music.search.focus_handle(cx), cx);
             music.search.update(cx, |search, cx| {
                 search.set_query("song".into(), cx);
-                search.show_items(vec![Item::Track(track.clone())], cx);
+                search.show_items(vec![Item::from(track.clone())], cx);
             });
         });
         ui.frame().await;
@@ -2217,7 +2215,7 @@ fn an_explicit_suggestion_shows_its_explicit_badge() -> anyhow::Result<()> {
         track.details.explicit = true;
         ui.update(|music, _, cx| {
             music.search.update(cx, |search, cx| {
-                search.show_items(vec![Item::Track(track)], cx);
+                search.show_items(vec![Item::from(track)], cx);
             });
         });
         ui.frame().await;
@@ -2250,7 +2248,7 @@ fn a_song_suggestions_byline_link_opens_its_page() -> anyhow::Result<()> {
             window.focus(&music.search.focus_handle(cx), cx);
             music.search.update(cx, |search, cx| {
                 search.set_query("song".into(), cx);
-                search.show_items(vec![Item::Track(track)], cx);
+                search.show_items(vec![Item::from(track)], cx);
             });
         });
         ui.frame().await;
@@ -2319,7 +2317,7 @@ fn playing_a_song_suggestion_keeps_the_search_query() -> anyhow::Result<()> {
             window.focus(&music.search.focus_handle(cx), cx);
             music.search.update(cx, |search, cx| {
                 search.set_query("kendrick lamar".into(), cx);
-                search.show_items(vec![Item::Track(track)], cx);
+                search.show_items(vec![Item::from(track)], cx);
             });
         });
         ui.frame().await;

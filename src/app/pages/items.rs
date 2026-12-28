@@ -1288,7 +1288,7 @@ impl Music {
     /// A song's Like and Dislike buttons, as every song row shows them.
     fn rating_buttons(
         &self,
-        track: Rc<Track>,
+        track: Arc<Track>,
         id: u64,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, Stateful<Div>) {
@@ -1421,7 +1421,7 @@ impl Music {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
-        let (like, dislike) = self.rating_buttons(Rc::new(track.clone()), id as u64, cx);
+        let (like, dislike) = self.rating_buttons(Arc::new(track.clone()), id as u64, cx);
         div()
             .id(("quick-controls", id))
             .flex_shrink_0()
@@ -2435,7 +2435,6 @@ impl Music {
             row = row.child(slot.when(!keyboard_controls && !hovered, |slot| slot.w(px(0.))));
             return row.into_any_element();
         };
-        let track = Rc::new(track);
         let artist_table = style.artist();
         let controls_mode = if selecting {
             TrackControls::None

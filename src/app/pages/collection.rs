@@ -1058,7 +1058,11 @@ impl Music {
                     .cursor_pointer()
                     .child("Chapters")
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx);
+                        view.open_overlay(
+                            Overlay::Chapters(Box::new(track.as_ref().clone())),
+                            window,
+                            cx,
+                        );
                     })),
             );
         }
@@ -1632,7 +1636,7 @@ mod tests {
     use std::cell::Cell;
 
     fn track(id: &str, title: &str, artist: &str, album: Option<&str>) -> Item {
-        Item::Track(Track {
+        Item::from(Track {
             id: id.into(),
             title: title.into(),
             artist: artist.into(),

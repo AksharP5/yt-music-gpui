@@ -964,7 +964,7 @@ impl Music {
             }
             return;
         }
-        self.play_track(track.clone(), cx);
+        self.play_track(track.as_ref().clone(), cx);
     }
 
     /// Play one track as a new queue, keeping its issued playlist when it has one.
@@ -2416,7 +2416,7 @@ mod queue_prefetch {
     use crate::{
         app::sync::tests::page,
         auth::Session,
-        catalog::{Continuation, Item, Rating},
+        catalog::{Continuation, Rating},
         library::{Queue, Repeat},
         queue_source::{PageRequest, Worker},
     };
@@ -2445,9 +2445,7 @@ mod queue_prefetch {
         );
         let mut ratings = HashMap::new();
         for (index, item) in first.shelves[0].items.iter_mut().enumerate().skip(1) {
-            let Item::Track(track) = item else {
-                panic!("Expected a song")
-            };
+            let track = item.track_mut().expect("Expected a song");
             if index % 2 == 0 {
                 ratings.insert(track.id.clone(), Rating::Dislike);
             } else {

@@ -2021,16 +2021,14 @@ async fn start_test_desktop_controls(
 #[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn removing_the_last_loaded_song_updates_desktop_metadata_while_loading_more() -> Result<()> {
-    use crate::catalog::Item;
-
     super::navigation::check_cache_window(async |mut ui| {
         let window = ui.window;
         let connection = start_test_desktop_controls(window, ui.cx).await;
         let (source, events) = crate::queue_source::Worker::with_page_loader(|| {
             let mut tail = continuation_page(2..3, None);
-            let Item::Track(track) = &mut tail.shelves[0].items[0] else {
-                panic!("Expected one song in the continuation");
-            };
+            let track = tail.shelves[0].items[0]
+                .track_mut()
+                .expect("Expected one song in the continuation");
             track.duration = Some(64);
             Ok(tail)
         });

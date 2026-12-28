@@ -136,7 +136,7 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
         details.rank = ChartRank::from_row(row);
         details.unavailable =
             row["musicItemRendererDisplayPolicy"] == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT";
-        return Some(Item::Track(Track {
+        return Some(Item::from(Track {
             id: id.to_owned(),
             title,
             artist,
@@ -512,7 +512,7 @@ fn parse_shelf(wrapper: &Value, kind: &str, shelf: &Value) -> Option<Shelf> {
                 if let Item::Track(track) = item
                     && (track.artist == "YouTube Music" || track.artist.ends_with(" plays"))
                 {
-                    track.artist.clone_from(&card_title);
+                    Arc::make_mut(track).artist.clone_from(&card_title);
                 }
             }
             // The card names its related songs in a message above the rows.

@@ -310,9 +310,7 @@ impl PlaylistModel {
 fn playlist_snapshot(rows: &[usize], total: usize, continued: bool) -> Page {
     let mut page = playlist(rows.len(), continued, &format!("{total} tracks"));
     for (&occurrence, item) in rows.iter().zip(&mut page.shelves[0].items) {
-        let crate::catalog::Item::Track(track) = item else {
-            panic!("expected a track")
-        };
+        let track = item.track_mut().expect("expected a track");
         track.id = recording(occurrence);
         track.title = format!("Song {}", occurrence + 1);
         track.details.set_video_id = Some(format!("occurrence-{occurrence}"));
@@ -871,7 +869,7 @@ fn playlist_reload_retains_a_move_until_its_order_is_visible() -> Result<()> {
         let mut fresh = playlist(3, false, "4 tracks");
         fresh.shelves[0].items.rotate_left(1);
         fresh.shelves[0].items.push(crate::catalog::Item::Track(
-            view.page.tracks().last().unwrap().clone(),
+            view.page.playable_tracks().last().unwrap().clone(),
         ));
         deliver(view, latest, Ok(fresh), cx);
         deliver(view, guide_read, Ok(guide("beta", "3 tracks")), cx);
@@ -1279,7 +1277,7 @@ fn playlist_metadata_cannot_make_an_older_page_cacheable() -> Result<()> {
             assert!(metadata.query.target() == CatalogTarget::PlaylistMetadata);
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
             let mut fresh = playlist(1, false, "1 track");
-            let crate::catalog::Item::Track(added) = &mut fresh.shelves[0].items[0] else { panic!() };
+            let added = fresh.shelves[0].items[0].track_mut().unwrap();
             added.details.set_video_id = Some("added-occurrence".into());
             deliver(view, metadata, Ok(fresh), cx);
             reply(view, playlist(0, false, "0 tracks"), cx);
@@ -1326,9 +1324,7 @@ fn playlist_reload_cannot_settle_an_edit_acknowledged_after_it_started() -> Resu
                     let fixture = |count| {
                         let mut page = playlist(count, false, &format!("{count} tracks"));
                         for (item, occurrence) in page.shelves[0].items.iter_mut().zip([a, b]) {
-                            let Item::Track(track) = item else {
-                                panic!("Expected a playlist track")
-                            };
+                            let track = item.track_mut().expect("Expected a playlist track");
                             track.details.set_video_id = Some(format!("occurrence-{occurrence}"));
                             if shared_recording {
                                 track.id = "00000000000".into();
@@ -1799,7 +1795,7 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
             assert!(view.catalog_requests.is_loading(CatalogTarget::Page), "Opening the destination requests its first page");
             let mut fresh = playlist(1, false, "1 track");
-            let crate::catalog::Item::Track(added) = &mut fresh.shelves[0].items[0] else { panic!() };
+            let added = fresh.shelves[0].items[0].track_mut().unwrap();
             added.id = video_id.into();
             added.details.set_video_id = Some("added-occurrence".into());
             let mut stale = fresh.clone();

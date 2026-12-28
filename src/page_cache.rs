@@ -555,7 +555,7 @@ impl CachedItem {
 
     fn into_item(self) -> Item {
         match self {
-            Self::Track(track) => Item::Track(track.into_track()),
+            Self::Track(track) => Item::Track(Arc::new(track.into_track())),
             Self::Collection(collection) => Item::Collection(collection.into_collection()),
             Self::Navigation(link) => Item::Navigation(link),
         }
@@ -1982,7 +1982,7 @@ mod tests {
                     circle: true,
                 }),
                 items: vec![
-                    Item::Track(sample_track("00000000001", "One More Time")),
+                    Item::from(sample_track("00000000001", "One More Time")),
                     Item::Collection(sample_collection("VLPLmix", "Night Drive")),
                     Item::Navigation(BrowseLink::new("FEmusic_moods_and_genres", "Chill")),
                 ],
@@ -2052,7 +2052,7 @@ mod tests {
             shelves: vec![Shelf {
                 title: String::new(),
                 layout: ShelfLayout::Songs,
-                items: vec![Item::Track(sample_track("00000000002", "Aerodynamic"))],
+                items: vec![Item::from(sample_track("00000000002", "Aerodynamic"))],
                 ..Default::default()
             }],
             ..Default::default()
@@ -2865,7 +2865,7 @@ mod tests {
         let key = CacheKey::browse_id("VLPLlatency");
         let mut page = playlist_page("Latency");
         page.shelves[0].items = (0..100)
-            .map(|index| Item::Track(sample_track(&format!("{index:011}"), "A song title")))
+            .map(|index| Item::from(sample_track(&format!("{index:011}"), "A song title")))
             .collect();
         let cache = PageCache::open_in(pages_dir.clone());
         let start = std::time::Instant::now();

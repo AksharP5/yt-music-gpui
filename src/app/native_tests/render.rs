@@ -576,7 +576,7 @@ fn playlist_links_activate_in_order_without_playing_the_row() -> Result<()> {
 
 async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
     use crate::app::{CatalogRequests, Route};
-    use crate::catalog::{BrowseLink, Item};
+    use crate::catalog::BrowseLink;
     let links = [
         BrowseLink::new("UCfirst", "First artist"),
         BrowseLink::new("UCsecond", "Second artist"),
@@ -598,7 +598,7 @@ async fn inline_links_follow_row_order(ui: &mut NativeWindow<'_>) {
                 music.page = crate::app::sync::tests::page(2, false);
                 music.page.header = crate::catalog::parse_page(&serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Keyboard playlist"}}},"contents":[]}), "Keyboard playlist").unwrap().header;
                 for item in &mut music.page.shelves[0].items {
-                    let Item::Track(track) = item else { panic!() };
+                    let track = item.track_mut().unwrap();
                     track.artist = "First artist & Second artist".into();
                     track.album = Some("Album".into());
                     let run = |link: &BrowseLink| serde_json::json!({"text":link.title,"navigationEndpoint":{"browseEndpoint":{"browseId":link.id}}});
@@ -1709,7 +1709,7 @@ fn home_song_bylines_keep_a_linked_column_whole() -> Result<()> {
             ]));
             let mut page = crate::app::sync::tests::page(0, false);
             page.shelves[0].title = "Song mixes".into();
-            page.shelves[0].items = vec![Item::Track(track)];
+            page.shelves[0].items = vec![Item::from(track)];
             resize_for_render(ui, (1280., 800.), |music, _, _| {
                 set_responsive_page(music, Route::Home, page, false);
             });
@@ -2176,7 +2176,7 @@ async fn search_song_rows(ui: &mut NativeWindow<'_>) {
     });
     let mut page = crate::app::sync::tests::page(3, false);
     for item in &mut page.shelves[0].items {
-        if let crate::catalog::Item::Track(track) = item {
+        if let Some(track) = item.track_mut() {
             track.duration = Some(266);
             track.details.byline = Some("Synthetic artist • Album • 4:26".into());
         }
@@ -2209,16 +2209,14 @@ async fn search_song_rows(ui: &mut NativeWindow<'_>) {
             );
         }
         ui.update(|music, _, cx| {
-            let crate::catalog::Item::Track(track) = music
+            let track = music
                 .page
                 .shelves
                 .iter_mut()
                 .flat_map(|shelf| &mut shelf.items)
                 .next()
-                .unwrap()
-            else {
-                panic!("Expected a song search result");
-            };
+                .and_then(crate::catalog::Item::track_mut)
+                .expect("Expected a song search result");
             // Only the byline should display duration in search results.
             track.duration = Some(600);
             cx.notify();
@@ -4311,14 +4309,13 @@ fn a_related_carousel_can_scroll_away_from_the_focused_song() -> Result<()> {
 #[ignore = "requires an isolated native X11 window; synthetic songs only"]
 fn an_unavailable_song_in_a_song_shelf_shows_no_play_button_on_hover() -> Result<()> {
     use crate::app::sync::tests::page;
-    use crate::catalog::Item;
 
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, window, cx| {
             window.resize(size(px(1280.), px(800.)));
             view.route = Route::Home;
             view.page = page(4, false);
-            if let Item::Track(track) = &mut view.page.shelves[0].items[0] {
+            if let Some(track) = view.page.shelves[0].items[0].track_mut() {
                 track.details.unavailable = true;
             }
             view.player_open = false;
@@ -6713,7 +6710,7 @@ fn toast_and_selection_bar_lift_above_offline_banner() -> Result<()> {
 fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Result<()> {
     use crate::{
         app::pages::shelves::LAST_GRID_ROWS_RENDERED,
-        catalog::{BrowseLink, Item, Page, Shelf, ShelfLayout, Track},
+        catalog::{BrowseLink, Item, Page, Shelf, ShelfLayout},
         song_text::{Lyrics, LyricsText, TimedLine},
     };
     use std::sync::atomic::Ordering;
@@ -6824,7 +6821,7 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
         let carousel_items: Vec<Item> = (0..24)
             .map(|i| {
                 Item::Track(
-                    serde_json::from_value::<Track>(serde_json::json!({
+                    serde_json::from_value(serde_json::json!({
                         "id": format!("car{i:08}"),
                         "title": format!("Carousel Song {i}"),
                         "artist": format!("Artist {i}"),

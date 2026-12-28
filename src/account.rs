@@ -1120,7 +1120,7 @@ impl Catalog {
         if section == Section::Liked {
             for shelf in &mut page.shelves {
                 for item in &mut shelf.items {
-                    if let crate::catalog::Item::Track(track) = item {
+                    if let Some(track) = item.track_mut() {
                         track.details.rating = Some(Rating::Like);
                     }
                 }
@@ -1724,7 +1724,7 @@ mod tests {
                         }))
                         .unwrap();
                         track.details.set_video_id = Some((*id).into());
-                        crate::catalog::Item::Track(track)
+                        crate::catalog::Item::from(track)
                     })
                     .collect(),
             }],

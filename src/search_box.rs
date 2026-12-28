@@ -976,7 +976,7 @@ impl SearchBox {
                                 .aria_toggled((rating == Rating::Like).into())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
-                                    cx.emit(SearchBoxEvent::Like(Box::new(track.clone())));
+                                    cx.emit(SearchBoxEvent::Like(Box::new(track.as_ref().clone())));
                                     cx.notify();
                                 })),
                         )
@@ -985,7 +985,9 @@ impl SearchBox {
                                 .aria_toggled((rating == Rating::Dislike).into())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
-                                    cx.emit(SearchBoxEvent::Dislike(Box::new(disliked.clone())));
+                                    cx.emit(SearchBoxEvent::Dislike(Box::new(
+                                        disliked.as_ref().clone(),
+                                    )));
                                     cx.notify();
                                 })),
                         ),
