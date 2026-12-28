@@ -6564,6 +6564,16 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
                     "sub-pixel seek hover within one pixel must not redraw player bar"
                 );
 
+                let target = seek_bounds.center();
+                ui.press(point(start_x, seek_y)).await;
+                ui.drag_to(target).await;
+                let held = ui.update(counts);
+                let below = target + point(px(0.), px(3.));
+                ui.drag_to(below).await;
+                assert_eq!(ui.update(counts), held, "vertical motion redrew the same seek preview");
+                ui.key("escape").await;
+                ui.release(below);
+
                 // 4. Keyboard scrolling after leaving top redraws only MusicContent, not chrome/bar.
                 ui.update(|music, window, cx| window.focus(&music.focus, cx));
                 ui.hover(point(px(800.), px(400.))).await;

@@ -503,7 +503,7 @@ impl Music {
     }
 
     fn seek_key(&mut self, key: SliderKey, cx: &mut Context<Self>) {
-        let duration = self.transport().duration;
+        let duration = self.seek_duration();
         match key {
             SliderKey::Step(seconds) => self.seek_by(seconds, cx),
             SliderKey::Start => self.seek_current(0., cx),
@@ -789,14 +789,11 @@ impl Music {
                 }))
                 .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                     let bounds = view.seek_bounds.get();
-                    let duration = view.library.queue.current().map_or(0., |track| {
-                        playback::transport::track_duration(track, view.measured_duration.as_ref())
-                    });
                     let next = SeekHover::at(
                         f32::from(event.position.x),
                         f32::from(bounds.left()),
                         f32::from(bounds.size.width),
-                        duration,
+                        view.seek_duration(),
                     );
                     view.player_bar.update(cx, |bar, cx| {
                         if bar.seek_hover.map(SeekHover::bucket) != next.map(SeekHover::bucket) {

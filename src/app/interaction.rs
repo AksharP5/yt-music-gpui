@@ -137,12 +137,18 @@ impl Music {
             .is_some()
     }
 
+    pub(in crate::app) fn seek_duration(&self) -> f64 {
+        self.library.queue.current().map_or(0., |track| {
+            playback::transport::track_duration(track, self.measured_duration.as_ref())
+        })
+    }
+
     pub(in crate::app) fn start_seek_drag(
         &mut self,
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.transport().duration <= 0. {
+        if self.seek_duration() <= 0. {
             return;
         }
         self.drag = Some(Drag::Seek {
@@ -174,7 +180,7 @@ impl Music {
             Some(Drag::Seek {
                 track_id,
                 generation,
-                ..
+                seconds,
             }) => {
                 if self.seek_drag_position().is_none() {
                     self.drag = None;
@@ -182,14 +188,19 @@ impl Music {
                 }
                 let bounds = self.seek_bounds.get();
                 let fraction = ((position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+                let target = f64::from(fraction) * self.seek_duration();
+                if target == seconds {
+                    return;
+                }
                 self.drag = Some(Drag::Seek {
                     track_id,
                     generation,
-                    seconds: f64::from(fraction) * self.transport().duration,
+                    seconds: target,
                 });
-                self.player_bar.update(cx, |_, cx| cx.notify());
                 if self.mobile_page_shows_progress() {
-                    cx.notify();
+                    self.content_view.update(cx, |_, cx| cx.notify());
+                } else {
+                    self.player_bar.update(cx, |_, cx| cx.notify());
                 }
             }
             Some(Drag::Volume) => {
@@ -228,7 +239,7 @@ impl Music {
 
     pub(in crate::app) fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
         // Like a drag, a step needs the song's length, or every step would land on 0:00.
-        let duration = self.transport().duration;
+        let duration = self.seek_duration();
         if duration <= 0. {
             return;
         }
