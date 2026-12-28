@@ -517,6 +517,7 @@ impl Music {
             forward: Vec::new(),
             page_cache: VecDeque::new(),
             disk_page_cache: PageCache::open_default(),
+            pressed_playlist: None,
             startup_cache,
             forward_page: Some(ForwardPage::new(0, 0, 0)),
             pending_navigation: None,

@@ -25,7 +25,7 @@ use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -891,6 +891,16 @@ struct SharedCache {
     io_lock: Mutex<()>,
 }
 
+pub(crate) struct PlaylistPress(Arc<OnceLock<Option<Page>>>);
+
+impl PlaylistPress {
+    /// Finish a decode already in progress, or let the click take over. The
+    /// worker does all filesystem I/O before claiming the decode.
+    pub(crate) fn finish(&self) -> Option<&Page> {
+        self.0.get_or_init(|| None).as_ref()
+    }
+}
+
 /// Handle to the background-persisted disk page cache.
 pub(crate) struct PageCache {
     shared: Option<Arc<SharedCache>>,
@@ -985,7 +995,7 @@ impl PageCache {
                 .io_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            match read_scope_marker(&shared.directory) {
+            match read_scope_marker(&shared.directory, remove_regular_file) {
                 Some(marker) => marker != scope.as_str(),
                 None => dir_has_any_entries(&shared.directory),
             }
@@ -1020,7 +1030,7 @@ impl PageCache {
                 .io_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            read_entry_bytes(&shared.directory, scope, key)
+            read_entry_bytes(&shared.directory, scope, key, remove_regular_file)
         };
         // Always recheck the file and its scope. A previous visit can save the JSON
         // decode only while its source is still valid and the contents match.
@@ -1052,30 +1062,37 @@ impl PageCache {
         let outcome =
             decode_entry::<CachedPageData>(&shared.directory, &shared.io_lock, scope, key, raw);
         record_read_outcome(shared, generation, scope, key, &outcome);
-        let ReadOutcome::Hit { data, saved_at, .. } = outcome else {
-            return None;
+        outcome.into_page(scope, key, fingerprint, playlist)
+    }
+
+    /// A cancelled press must not touch the disk index or evict a bad entry.
+    pub(crate) fn prepare_playlist(
+        &self,
+        scope: CacheScope,
+        key: CacheKey,
+        playlist: Arc<str>,
+    ) -> (PlaylistPress, impl Future<Output = ()> + use<>) {
+        let directory = self.shared.as_ref().map(|cache| cache.directory.clone());
+        let press = PlaylistPress(Arc::default());
+        let slot = Arc::downgrade(&press.0);
+        let read = async move {
+            let Some(directory) = directory else { return };
+            let raw = read_entry_bytes(&directory, &scope, key, |_| {});
+            let Some(slot) = slot.upgrade() else { return };
+            slot.get_or_init(|| {
+                let RawEntry::Bytes(bytes) = &raw else {
+                    return None;
+                };
+                let fingerprint = digest(&[bytes]);
+                parse_entry(&scope, raw, || {}).into_page(
+                    &scope,
+                    key,
+                    Some(fingerprint),
+                    Some(playlist),
+                )
+            });
         };
-        let mut page = data.into_page();
-        // Assign positions before sharing the songs. Doing this during layout
-        // would copy every track, even when the disk page is unchanged.
-        if let Some(id) = playlist
-            && let [shelf] = page.shelves.as_mut_slice()
-            && shelf.layout == ShelfLayout::Songs
-        {
-            for (row, item) in shelf.items.iter_mut().enumerate() {
-                item.set_playlist_row(&id, row);
-            }
-        }
-        page.disk_source = fingerprint.map(|fingerprint| {
-            Arc::new(BrowseSource {
-                key,
-                scope: scope.clone(),
-                fingerprint,
-                saved_at,
-                page: page.clone(),
-            })
-        });
-        Some(page)
+        (press, read)
     }
 
     pub(crate) fn load_sidebar(&self, scope: &CacheScope) -> Option<CachedSidebar> {
@@ -1093,7 +1110,12 @@ impl PageCache {
                 .io_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            read_entry_bytes(&shared.directory, scope, CacheKey::Sidebar)
+            read_entry_bytes(
+                &shared.directory,
+                scope,
+                CacheKey::Sidebar,
+                remove_regular_file,
+            )
         };
         let outcome = decode_entry::<CachedSidebarData>(
             &shared.directory,
@@ -1375,7 +1397,7 @@ fn scan_directory(directory: &Path) -> (Option<String>, Vec<(CacheKey, u64)>) {
     if !validate_existing_dir(directory) {
         return (None, Vec::new());
     }
-    let scope = read_scope_marker(directory);
+    let scope = read_scope_marker(directory, remove_regular_file);
     let mut entries = Vec::new();
     if let Ok(read_dir) = fs::read_dir(directory) {
         for entry in read_dir.flatten() {
@@ -1523,7 +1545,8 @@ fn run_writer(shared: &SharedCache) {
                 match prepared {
                     PreparedWrite::Write { scope, bytes } => {
                         if ensure_cache_dir(&shared.directory).is_ok() {
-                            let existing = read_scope_marker(&shared.directory);
+                            let existing =
+                                read_scope_marker(&shared.directory, remove_regular_file);
                             let scope_conflict = existing
                                 .as_deref()
                                 .is_some_and(|marker| marker != scope.as_str());
@@ -1659,23 +1682,63 @@ enum ReadOutcome<T> {
     ScopeMismatch(String),
 }
 
+impl ReadOutcome<CachedPageData> {
+    fn into_page(
+        self,
+        scope: &CacheScope,
+        key: CacheKey,
+        fingerprint: Option<Vec<u8>>,
+        playlist: Option<Arc<str>>,
+    ) -> Option<Page> {
+        let ReadOutcome::Hit { data, saved_at, .. } = self else {
+            return None;
+        };
+        let mut page = data.into_page();
+        // Assign positions before sharing the songs. Doing this during layout
+        // would copy every track, even when the disk page is unchanged.
+        if let Some(id) = playlist
+            && let [shelf] = page.shelves.as_mut_slice()
+            && shelf.layout == ShelfLayout::Songs
+        {
+            for (row, item) in shelf.items.iter_mut().enumerate() {
+                item.set_playlist_row(&id, row);
+            }
+        }
+        page.disk_source = fingerprint.map(|fingerprint| {
+            Arc::new(BrowseSource {
+                key,
+                scope: scope.clone(),
+                fingerprint,
+                saved_at,
+                page: page.clone(),
+            })
+        });
+        Some(page)
+    }
+}
+
 enum RawEntry {
     Bytes(Vec<u8>),
     Miss,
     ScopeMismatch(String),
 }
 
-fn read_entry_bytes(directory: &Path, expected_scope: &CacheScope, key: CacheKey) -> RawEntry {
+fn read_entry_bytes(
+    directory: &Path,
+    expected_scope: &CacheScope,
+    key: CacheKey,
+    reject: fn(&Path),
+) -> RawEntry {
     if !validate_existing_dir(directory) {
         return RawEntry::Miss;
     }
-    if let Some(marker) = read_scope_marker(directory)
+    if let Some(marker) = read_scope_marker(directory, reject)
         && marker != expected_scope.as_str()
     {
         return RawEntry::ScopeMismatch(marker);
     }
     let path = directory.join(&*key.filename());
-    match read_private_file(&path, MAX_ENTRY_BYTES) {
+    match read_private_file(&path, MAX_ENTRY_BYTES, reject) {
         Some(bytes) => RawEntry::Bytes(bytes),
         None => RawEntry::Miss,
     }
@@ -1688,14 +1751,21 @@ fn decode_entry<T: for<'de> Deserialize<'de>>(
     key: CacheKey,
     raw: RawEntry,
 ) -> ReadOutcome<T> {
+    parse_entry(expected_scope, raw, || {
+        let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        remove_regular_file(&directory.join(&*key.filename()));
+    })
+}
+
+fn parse_entry<T: for<'de> Deserialize<'de>>(
+    expected_scope: &CacheScope,
+    raw: RawEntry,
+    remove: impl FnOnce(),
+) -> ReadOutcome<T> {
     let bytes = match raw {
         RawEntry::Bytes(bytes) => bytes,
         RawEntry::Miss => return ReadOutcome::Miss,
         RawEntry::ScopeMismatch(marker) => return ReadOutcome::ScopeMismatch(marker),
-    };
-    let remove = || {
-        let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        remove_regular_file(&directory.join(&*key.filename()));
     };
     let Ok(envelope) = serde_json::from_slice::<CacheEnvelope<T>>(&bytes) else {
         remove();
@@ -1724,17 +1794,17 @@ fn read_entry<T: for<'de> Deserialize<'de>>(
     expected_scope: &CacheScope,
     key: CacheKey,
 ) -> ReadOutcome<T> {
-    let raw = read_entry_bytes(directory, expected_scope, key);
+    let raw = read_entry_bytes(directory, expected_scope, key, remove_regular_file);
     let dummy_lock = Mutex::new(());
     decode_entry(directory, &dummy_lock, expected_scope, key, raw)
 }
 
-fn read_scope_marker(directory: &Path) -> Option<String> {
+fn read_scope_marker(directory: &Path, reject: fn(&Path)) -> Option<String> {
     if !validate_existing_dir(directory) {
         return None;
     }
     let path = directory.join(SCOPE_MARKER);
-    let bytes = read_private_file(&path, 256)?;
+    let bytes = read_private_file(&path, 256, reject)?;
     let scope = String::from_utf8(bytes).ok()?;
     let trimmed = scope.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -1849,7 +1919,7 @@ fn write_private_file(directory: &Path, filename: &str, bytes: &[u8]) -> std::io
     Ok(())
 }
 
-fn read_private_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+fn read_private_file(path: &Path, max_bytes: usize, reject: fn(&Path)) -> Option<Vec<u8>> {
     #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
@@ -1873,19 +1943,19 @@ fn read_private_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
     #[cfg(unix)]
     {
         if metadata.uid() != unsafe { libc::geteuid() } || (metadata.mode() & 0o077) != 0 {
-            remove_regular_file(path);
+            reject(path);
             return None;
         }
     }
     if metadata.len() as usize > max_bytes {
-        remove_regular_file(path);
+        reject(path);
         return None;
     }
     let mut bytes = Vec::with_capacity((metadata.len() as usize).min(max_bytes));
     let limit = (max_bytes as u64).saturating_add(1);
     file.take(limit).read_to_end(&mut bytes).ok()?;
     if bytes.len() > max_bytes {
-        remove_regular_file(path);
+        reject(path);
         return None;
     }
     Some(bytes)
@@ -2720,6 +2790,31 @@ mod tests {
             chart_country: country.map(Into::into),
             ..BrowseLink::new(id, "Ignored title")
         }
+    }
+
+    #[test]
+    fn pressing_a_playlist_does_not_evict_the_file_before_the_click() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pages");
+        let cache = PageCache::open_in(dir.clone());
+        let scope = CacheScope::guest();
+        let key = CacheKey::browse_id("VLPLpressed");
+        cache.save_page(scope.clone(), key, &playlist_page("Before"), None);
+        cache.flush();
+        let path = dir.join(&*key.filename());
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_ENTRY_BYTES as u64 + 1)
+            .unwrap();
+
+        let (press, read) = cache.prepare_playlist(scope.clone(), key, "VLPLpressed".into());
+        futures_lite::future::block_on(read);
+        assert!(press.finish().is_none());
+        assert!(path.exists(), "pressing a card must not change the cache");
+        assert!(cache.load_page(&scope, key).is_none());
+        assert!(!path.exists());
     }
 
     #[test]

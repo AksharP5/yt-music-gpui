@@ -325,6 +325,12 @@ struct RestoringCatalog {
     requests: [Option<RestoringRequest>; CatalogTarget::ALL.len()],
 }
 
+enum PageRead {
+    Skip,
+    Disk(CacheKey),
+    Live,
+}
+
 /// A page read on its way while the page on screen stays up.
 pub(in crate::app) enum PendingNavigation {
     /// The left button is still down on a link to `route`. Its read started on the
@@ -1148,6 +1154,7 @@ impl Music {
     pub(in crate::app) fn open_account_home(&mut self, cx: &mut Context<Self>) {
         self.opening_link = None;
         self.pending_navigation = None;
+        self.pressed_playlist = None;
         self.leave_page(&Route::Home);
         self.back.clear();
         let session = self
@@ -1192,7 +1199,8 @@ impl Music {
         // Like the web, the page on screen stays up, and keeps working, until the
         // next one arrives. Only then does the route change.
         if page.is_none()
-            && let Some(query) = self.awaited_read(&route)
+            && matches!(self.page_read(&route), PageRead::Live)
+            && let Some(query) = route.first_query(self.account.is_some())
         {
             self.close_player_page();
             self.error = None;
@@ -1221,6 +1229,7 @@ impl Music {
             }
             return;
         }
+        let pressed = self.pressed_playlist.take();
         self.leave_page(&route);
         let cached = self
             .page_cache
@@ -1264,10 +1273,15 @@ impl Music {
             && let Some(disk_page) = self.disk_page_cache.revisit(
                 &self.cache_scope(),
                 key,
-                self.back
+                pressed
                     .iter()
-                    .rev()
-                    .filter_map(|visit| visit.page.as_deref()),
+                    .filter_map(page_cache::PlaylistPress::finish)
+                    .chain(
+                        self.back
+                            .iter()
+                            .rev()
+                            .filter_map(|visit| visit.page.as_deref()),
+                    ),
                 route.playlist_rows_id(),
             )
         {
@@ -1319,27 +1333,26 @@ impl Music {
         }
     }
 
-    /// The read the page on screen stays up for while `route` loads, or `None` when
-    /// `route` opens at once.
-    fn awaited_read(&self, route: &Route) -> Option<Query> {
-        let cached = !self.route.same_page(route)
-            && self.page_cache.iter().any(|entry| {
-                entry.account_revision == self.account_revision
-                    && entry.route.same_page(route)
-                    && self.page_is_usable(
-                        entry.account_generation,
-                        entry.history_generation,
-                        route,
-                    )
-            });
-        let disk_cached = !self.route.same_page(route)
-            && self
-                .route_cache_key(route)
-                .is_some_and(|key| self.disk_page_cache.has_entry(&self.cache_scope(), key));
-        if cached || disk_cached || self.page_blank() || self.catalog_requests.restoring.is_some() {
-            return None;
+    fn page_read(&self, route: &Route) -> PageRead {
+        if self.page_blank() || self.catalog_requests.restoring.is_some() {
+            return PageRead::Skip;
         }
-        route.first_query(self.account.is_some())
+        if self.route.same_page(route) {
+            return PageRead::Live;
+        }
+        if self.page_cache.iter().any(|entry| {
+            entry.account_revision == self.account_revision
+                && entry.route.same_page(route)
+                && self.page_is_usable(entry.account_generation, entry.history_generation, route)
+        }) {
+            return PageRead::Skip;
+        }
+        if let Some(key) = self.route_cache_key(route)
+            && self.disk_page_cache.has_entry(&self.cache_scope(), key)
+        {
+            return PageRead::Disk(key);
+        }
+        PageRead::Live
     }
 
     /// Starts the read for a link as the left button goes down on it, so the page
@@ -1354,7 +1367,29 @@ impl Music {
             return;
         }
         let route = self.destination(route);
-        let Some(query) = self.awaited_read(&route) else {
+        match self.page_read(&route) {
+            PageRead::Skip => return,
+            PageRead::Disk(key) => {
+                if let Some(id) = route.playlist_rows_id()
+                    && !self.back.iter().any(|visit| {
+                        visit.route.same_page(&route)
+                            && visit
+                                .page
+                                .as_ref()
+                                .is_some_and(|page| page.disk_source.is_some())
+                    })
+                {
+                    let (press, read) =
+                        self.disk_page_cache
+                            .prepare_playlist(self.cache_scope(), key, id);
+                    self.pressed_playlist = Some(press);
+                    cx.background_executor().spawn(read).detach();
+                }
+                return;
+            }
+            PageRead::Live => {}
+        }
+        let Some(query) = route.first_query(self.account.is_some()) else {
             return;
         };
         let (error, page_error) = (self.error.clone(), self.sync.page_error.clone());
@@ -1376,6 +1411,7 @@ impl Music {
 
     /// Drops the read a pressed link started, once the button came up without a click on it.
     pub(in crate::app) fn drop_press(&mut self) {
+        self.pressed_playlist = None;
         if matches!(
             self.pending_navigation,
             Some(PendingNavigation::Pressed { .. })
