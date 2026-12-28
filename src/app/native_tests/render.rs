@@ -6701,6 +6701,27 @@ fn toast_and_selection_bar_lift_above_offline_banner() -> Result<()> {
             offline_toast.bottom() <= px(700. - 72. - Network::HEIGHT),
             "toast must stay above lifted player bar and offline banner: {offline_toast:?}"
         );
+
+        // In a narrow window the message covers part of Clear selection.
+        resize_for_render(&mut ui, (360., 480.), |_, _, _| {});
+        ui.frame().await;
+        let [bar, toast] = ui.update(|_, _, cx| cx.global::<OverlayBounds>().0);
+        let bar = bar.unwrap();
+        let clear = point(bar.left() + px(32.), bar.bottom() - px(22.));
+        assert!(toast.unwrap().contains(&clear));
+        ui.click(clear, gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.selected_songs.len(),
+                2,
+                "a click went through the toast"
+            );
+        });
+
+        ui.key("shift-tab").await;
+        ui.update(|music, _, _| assert!(music.toast.is_none(), "toast can cover keyboard focus"));
+        ui.click(clear, gpui::MouseButton::Left);
+        ui.update(|music, _, _| assert!(music.selected_songs.is_empty()));
     })
 }
 
