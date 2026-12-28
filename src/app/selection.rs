@@ -27,6 +27,14 @@ impl Music {
             .any(|selected| selected.same_playlist_entry(track))
     }
 
+    pub(in crate::app) fn reveal_above_selection_bar(&self, bottom: Pixels) {
+        let list = &self.detail_list.state;
+        let covered = bottom + px(BAR_CLEARANCE) - list.viewport_bounds().bottom();
+        if covered > px(0.) {
+            list.scroll_by(covered);
+        }
+    }
+
     pub(in crate::app) fn toggle_row_selection(
         &mut self,
         index: usize,
@@ -37,11 +45,7 @@ impl Music {
             return;
         };
         if self.selected_songs.is_empty() {
-            let list = &self.detail_list.state;
-            let covered = bottom + px(BAR_CLEARANCE) - list.viewport_bounds().bottom();
-            if covered > px(0.) {
-                list.scroll_by(covered);
-            }
+            self.reveal_above_selection_bar(bottom);
         }
         self.toggle_selected(&track, cx);
     }

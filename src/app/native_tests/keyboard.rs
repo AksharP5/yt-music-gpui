@@ -4254,6 +4254,53 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
         });
         tabs("shift-tab", 1, ui.cx).await;
         ui.update(|view, _, _| assert!(view.detail_list.shows(1)));
+
+        ui.update(|view, window, cx| {
+            let first = view.row_at(0).track().unwrap().clone();
+            view.toggle_selected(&first, cx);
+            view.open_playlist_find(window, cx);
+        });
+        ui.frame().await;
+        ui.key("tab").await; // Cancel
+        for (key, item) in [("tab", 13), ("shift-tab", 2)] {
+            tabs(key, item, ui.cx).await;
+            ui.update(|view, _, _| {
+                let list = &view.detail_list.state;
+                let row = list.bounds_for_item(item).unwrap();
+                let viewport = list.viewport_bounds();
+                let toolbar = viewport.bottom() - gpui::px(crate::app::selection::BAR_CLEARANCE);
+                assert!(
+                    row.top() >= viewport.top() && row.bottom() <= toolbar,
+                    "{key} left the focused song at {row:?} outside {:?}..{toolbar:?}",
+                    viewport.top()
+                );
+            });
+        }
+
+        // Scrolling away must not leave another copy of the focused song beside the toolbar.
+        ui.update(|view, _, cx| {
+            view.detail_list.state.scroll_to_end();
+            cx.notify();
+        });
+        ui.frame().await;
+        let gap = ui.update(|view, _, _| {
+            let list = &view.detail_list.state;
+            let last = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(
+                last.right() - gpui::px(64.),
+                list.viewport_bounds().bottom() - gpui::px(68.),
+            )
+        });
+        ui.hover(gap).await;
+        ui.click(gap, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.selected_songs.len(),
+                1,
+                "a click past the last song changed the selection"
+            );
+        });
     })
 }
 

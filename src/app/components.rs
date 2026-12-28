@@ -694,9 +694,23 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
-        // As on the web, the page follows focus onto a row it had scrolled past.
-        if let Some(item) = self.detail_list.hidden_focus(window, cx) {
-            self.detail_list.state.scroll_to_reveal_item(item);
+        // The selection toolbar can cover a row that still has Tab stops.
+        let selecting = !self.selected_songs.is_empty();
+        let reveal = if selecting {
+            self.detail_list.focused_item(window, cx)
+        } else {
+            self.detail_list.hidden_focus(window, cx)
+        };
+        if let Some(item) = reveal {
+            let list = &self.detail_list.state;
+            list.scroll_to_reveal_item(item);
+            // The last row already includes the toolbar's height.
+            if selecting
+                && item + 1 < list.item_count()
+                && let Some(row) = list.bounds_for_item(item)
+            {
+                self.reveal_above_selection_bar(row.bottom());
+            }
             cx.notify();
         }
         // GPUI reports the field's blur only in an active window, and not when

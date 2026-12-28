@@ -1063,6 +1063,8 @@ impl Music {
             .apply(&self.detail_list.state, window);
         self.detail_list.sync_attached_focus(window, cx);
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
+        // GPUI appends a focused offscreen row after the visible rows. List padding
+        // would expose it as a duplicate, so reserve the toolbar space on the last row.
         let count = self.detail_list.state.item_count();
         list(
             self.detail_list.state.clone(),
