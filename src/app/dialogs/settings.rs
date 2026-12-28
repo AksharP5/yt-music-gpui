@@ -763,6 +763,8 @@ impl Music {
         let phone = window.viewport_size().width < px(616.);
         let listed = phone && self.settings_listed;
         let mut categories = div()
+            .flex()
+            .flex_col()
             .when(phone, |list| list.flex_1())
             .when(!phone, |list| list.w(px(234.)));
         for (section, label) in SECTIONS {

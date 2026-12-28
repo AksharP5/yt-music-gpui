@@ -3040,6 +3040,19 @@ fn tabbing_to_the_selected_settings_category_shows_focus() -> anyhow::Result<()>
             (top..top + 3).any(|y| before.get_pixel(x, y) != focused.get_pixel(x, y)),
             "Tab must visibly distinguish focus from the selected category"
         );
+
+        // A tiling compositor can give Settings less than the minimum window height.
+        ui.update(|_, window, _| window.resize(size(px(616.), px(256.))));
+        ui.frame().await;
+        let list = ui.update(|_, _, cx| cx.global::<SettingsLayout>().panes[0]);
+        ui.click(
+            point(list.center().x, list.bottom() - px(16.)),
+            MouseButton::Left,
+        );
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.settings_section, crate::app::SettingsSection::About)
+        });
     })
 }
 
