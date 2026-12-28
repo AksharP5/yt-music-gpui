@@ -136,6 +136,22 @@ fn second_launch_waits_for_the_first_to_publish_its_window_controls() -> Result<
 
 #[test]
 #[ignore = "requires a private session bus"]
+fn second_launch_stops_waiting_when_the_running_app_does_not_answer() -> Result<()> {
+    super::isolate()?;
+    let _lock = crate::auth::lock_instance()?;
+    let stalled = zbus::blocking::Connection::session()?;
+    stalled.request_name(NAME)?;
+
+    let (send, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(crate::wait_for_instance());
+    });
+    assert!(result.recv_timeout(Duration::from_secs(5))?.is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a private session bus"]
 fn reopening_while_quitting_waits_for_the_previous_instance_lock() -> Result<()> {
     super::isolate()?;
     let first = crate::auth::lock_instance()?;
