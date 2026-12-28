@@ -1250,7 +1250,7 @@ impl Music {
         collection: &Collection,
         source: CollectionTrackSource,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<Track>, Option<&mut Window>, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<Arc<Track>>, Option<&mut Window>, &mut Context<Self>) + 'static,
     ) {
         let link = BrowseLink::new(collection.id.clone(), collection.title.clone());
         let displayed = (source == CollectionTrackSource::ReusePage
@@ -1279,9 +1279,9 @@ impl Music {
 
     pub(in crate::app) fn apply_collection_tracks(
         &self,
-        load: Task<anyhow::Result<Vec<Track>>>,
+        load: Task<anyhow::Result<Vec<Arc<Track>>>>,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<Track>, Option<&mut Window>, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<Arc<Track>>, Option<&mut Window>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let account_revision = self.account_revision;
         cx.spawn(async move |view, cx| {
@@ -1409,8 +1409,8 @@ pub(in crate::app) enum CollectionTrackSource {
 fn collection_track_task(
     displayed: Option<(&Route, &Page, bool)>,
     target: &BrowseLink,
-    fetch: impl FnOnce() -> Task<anyhow::Result<Vec<Track>>>,
-) -> Task<anyhow::Result<Vec<Track>>> {
+    fetch: impl FnOnce() -> Task<anyhow::Result<Vec<Arc<Track>>>>,
+) -> Task<anyhow::Result<Vec<Arc<Track>>>> {
     if let Some((route, page, signed_in)) = displayed
         && route.collection_browse_id(signed_in) == Some(target.id.as_str())
         && match route {
@@ -1426,7 +1426,7 @@ fn collection_track_task(
         && (page.playlist_sort.is_empty()
             || page.playlist_sort.iter().any(|choice| choice.selected && choice.label == "Default ordering"))
     {
-        Task::ready(Ok(page.tracks()))
+        Task::ready(Ok(page.playable_tracks().cloned().collect()))
     } else {
         fetch()
     }
@@ -1461,7 +1461,6 @@ mod collection_track_requests {
         album_page.playlist_sort.clear();
         let route = Route::Browse(playlist.clone());
         let album_route = Route::Browse(album.clone());
-        let full = complete.tracks();
         let mut partial = complete.clone();
         partial.continuation =
             Some(Continuation::from_response("tail", &serde_json::json!({}), None).unwrap());
@@ -1487,14 +1486,19 @@ mod collection_track_requests {
             let before = requests;
             let task = collection_track_task(shown, target, || {
                 requests += 1;
-                gpui::Task::ready(Ok(full.clone()))
+                gpui::Task::ready(Ok(Vec::new()))
             });
             assert_eq!(requests - before, expected_requests);
             let Poll::Ready(Ok(tracks)) = pin!(task).poll(&mut Context::from_waker(Waker::noop()))
             else {
                 panic!("Expected collection tracks");
             };
-            assert_eq!(tracks, full);
+            if expected_requests == 0 {
+                let titles: Vec<_> = tracks.iter().map(|track| track.title.as_str()).collect();
+                assert_eq!(titles, ["Song 1", "Song 2", "Song 1"]);
+            } else {
+                assert!(tracks.is_empty());
+            }
         }
     }
 }

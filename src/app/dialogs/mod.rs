@@ -1954,7 +1954,11 @@ impl Music {
                                 cx,
                                 |view, tracks, window, cx| {
                                     if let Some(window) = window {
-                                        view.playlist_picker(tracks, window, cx);
+                                        view.playlist_picker_for_snapshot(
+                                            Arc::new(tracks),
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 },
                             )

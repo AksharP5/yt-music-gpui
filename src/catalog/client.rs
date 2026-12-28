@@ -239,7 +239,7 @@ impl Catalog {
         &self,
         link: &BrowseLink,
         signed_in: impl Fn() -> bool,
-    ) -> Result<Vec<Track>> {
+    ) -> Result<Vec<Arc<Track>>> {
         collect_collection_tracks(self.browse(link)?, signed_in, |next| self.more(next))
     }
 
@@ -491,8 +491,8 @@ pub(super) fn collect_collection_tracks(
     page: Page,
     signed_in: impl Fn() -> bool,
     mut more: impl FnMut(&Continuation) -> Result<Page>,
-) -> Result<Vec<Track>> {
-    let mut tracks = page.tracks();
+) -> Result<Vec<Arc<Track>>> {
+    let mut tracks: Vec<_> = page.playable_tracks().cloned().collect();
     let mut continuation = page.continuation;
     let mut seen = HashSet::new();
     while let Some(next) = continuation {
@@ -502,7 +502,7 @@ pub(super) fn collect_collection_tracks(
             "YouTube Music repeated a collection page. Open the collection again to retry."
         );
         let page = more(&next)?;
-        tracks.extend(page.tracks());
+        tracks.extend(page.playable_tracks().cloned());
         continuation = page.continuation;
     }
     Ok(tracks)

@@ -4396,7 +4396,7 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
             let loaded = view.apply_collection_tracks(load, cx, |view, tracks, _, cx| {
                 view.add_to_queue(crate::library::QueuePlace::Next, tracks, cx);
             });
-            (loaded, vec![duplicate, extra.clone()])
+            (loaded, vec![Arc::new(duplicate), Arc::new(extra.clone())])
         });
         ui.frame().await;
         let position = ui.update(|view, _, _| {
