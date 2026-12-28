@@ -774,6 +774,7 @@ fn duplicate_toast_offers_add_anyway_without_opening_a_blocking_dialog() -> Resu
             assert!(focus.is_focused(window));
         });
         ui.frame().await;
+        ui.key("tab").await; // Add anyway stays available as focus moves.
         ui.update(|view, _, cx| {
             assert!(view.run_toast_action(cx));
             assert!(view.toast.is_none());

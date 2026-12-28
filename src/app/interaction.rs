@@ -434,6 +434,14 @@ impl Music {
             return;
         }
         if tab {
+            // A confirmation can cover the next tab stop. Keep Undo and similar actions reachable.
+            if self
+                .toast
+                .as_ref()
+                .is_some_and(|toast| toast.action.is_none())
+            {
+                self.dismiss_toast(cx);
+            }
             if self.fullscreen_controls.is_some() && !self.player_bar_shown {
                 // The bar's Tab stops return with the frame this key requested.
                 let reverse = modifiers.shift;

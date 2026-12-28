@@ -2496,6 +2496,7 @@ impl Toast {
         let surface: Hsla = rgb(0xf1f1f1).into();
         div()
             .absolute()
+            .block_mouse_except_scroll()
             .left(px(margin))
             .min_w(px(288.0_f32.min(max_width)))
             .max_w(px(max_width))
