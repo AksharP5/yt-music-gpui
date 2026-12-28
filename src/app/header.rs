@@ -126,11 +126,14 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         let avatar = self.account.is_some().then(|| self.account_avatar(26.));
-        // Below 936px the web folds the search field into a button, and opens it
-        // (and keeps it open on search results) over the left of the header.
+        // On search results the field stays open. Without a sidebar the guide
+        // button is the only way to get back to Home with a mouse.
         let search = matches!(self.route, Route::Search(_));
         let narrow = width < 936.;
-        let search_overlay = narrow && (search || self.search_open);
+        let expanded = narrow && (search || self.search_open);
+        let mobile_search = expanded && width < MINI_GUIDE_FROM;
+        let keep_guide = mobile_search && search;
+        let field_left = 17.;
         let solid = self.header_solid();
         let transparent = !solid && self.immersive_header();
         // Any focus, a press included, clears the web's pill inside a 2px #f1f1f1 border
@@ -196,6 +199,8 @@ impl Music {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .when(keep_guide, |brand| brand.w_auto().pr_0())
+                    .when(expanded && !keep_guide, |brand| brand.hidden())
                     .child(
                         icon_button(
                             "guide-toggle",
@@ -221,6 +226,7 @@ impl Music {
                     .child(
                         self.brand_home("brand-home", cx)
                             .track_focus(&self.header_logo_focus)
+                            .when(keep_guide, |logo| logo.hidden())
                             .when(transparent && compact, |logo| {
                                 logo.relative().child(header_focus_ring(
                                     &self.header_logo_focus,
@@ -237,60 +243,62 @@ impl Music {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl(px(if narrow || centered {
+                    .pl(px(if keep_guide {
+                        12.
+                    } else if expanded {
+                        field_left + buttons
+                    } else if narrow || centered {
                         0.
                     } else {
                         (search_field_left(width, compact, search, buttons) - brand_width).max(0.)
                     }))
-                    .pr(self.account_inset(width))
+                    .pr(if mobile_search {
+                        px(crate::search_box::WINDOW_MARGIN - field_left)
+                    } else {
+                        self.account_inset(width)
+                    })
                     .flex()
                     .items_center()
-                    // The web's search area runs right up to the account controls.
-                    .when(!narrow, |header| {
+                    .when(!narrow || expanded, |header| {
                         header.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .when(centered, |search| search.justify_center())
+                                .when(expanded && !mobile_search, |field| field.pr(px(12.)))
                                 .child(self.search.clone()),
                         )
                     })
-                    .when(narrow, |header| {
-                        header
-                            // The web's search button meets the account controls, and the
-                            // logo once space runs out.
-                            .child(div().flex_1())
-                            .when(!search_overlay, |header| {
-                                header.child(
+                    .when(narrow && !expanded, |header| {
+                        header.child(div().flex_1()).child(
+                            div()
+                                .id("search-open")
+                                .role(Role::Button)
+                                .icon_keyboard_control()
+                                .rounded_full()
+                                .w(px(52.))
+                                .min_w(px(40.))
+                                .h(px(40.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .aria_label("Initiate search")
+                                .child(
                                     div()
-                                        .id("search-open")
-                                        .role(Role::Button)
-                                        .icon_keyboard_control()
+                                        .size(px(32.))
                                         .rounded_full()
-                                        .w(px(52.))
-                                        .min_w(px(40.))
-                                        .h(px(40.))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .cursor_pointer()
-                                        .aria_label("Initiate search")
-                                        .child(
-                                            div()
-                                                .size(px(32.))
-                                                .rounded_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(icon("search", 18., self.theme.text))
-                                                .child(PressFeedback::default()),
-                                        )
-                                        .on_click(cx.listener(|view, _, window, cx| {
-                                            view.open_search(window, cx)
-                                        })),
+                                        .child(icon("search", 18., self.theme.text))
+                                        .child(PressFeedback::default()),
                                 )
-                            })
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.open_search(window, cx)),
+                                ),
+                        )
                     })
                     .child(
                         div()
@@ -298,6 +306,7 @@ impl Music {
                             .flex_shrink_0()
                             .items_center()
                             .gap(px(24.))
+                            .when(mobile_search, |controls| controls.hidden())
                             // Signed in, the web keeps History here rather than in the library.
                             .when(avatar.is_some() && !search, |header| {
                                 header.child(
@@ -435,23 +444,6 @@ impl Music {
                             }),
                     ),
             )
-            .when(search_overlay, |header| {
-                let field_left = 17.;
-                header.child(
-                    div()
-                        .absolute()
-                        .left(px(field_left + buttons))
-                        .top(px((HEADER_HEIGHT - 42.) / 2.))
-                        .when(buttons > 0., |field| {
-                            field
-                                .right(px(crate::search_box::WINDOW_MARGIN - field_left))
-                                .flex()
-                        })
-                        // The field covers the guide button and logo.
-                        .occlude()
-                        .child(self.search.clone()),
-                )
-            })
             .into_any_element()
     }
 
