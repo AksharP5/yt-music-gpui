@@ -68,6 +68,7 @@ PYGLIBC
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 1' HUP INT TERM
     cat > "$work/helper.py" <<'PY'
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
@@ -135,7 +136,8 @@ def directory(path, create=False):
         os.close(fd)
         raise
 
-def read_file(path):
+@contextmanager
+def open_installed(path):
     parent = directory(path.parent)
     try:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -143,9 +145,13 @@ def read_file(path):
             info = os.fstat(file.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
                 raise ValueError(f'Unsafe installed file: {path}')
-            return file.read()
+            yield file
     finally:
         os.close(parent)
+
+def installed_hash(path):
+    with open_installed(path) as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
 
 def atomic_write(path, content, mode):
     fd = directory(path.parent, create=True)
@@ -169,7 +175,8 @@ def atomic_write(path, content, mode):
 
 def load_manifest():
     try:
-        saved = json.loads(read_file(manifest))
+        with open_installed(manifest) as file:
+            saved = json.load(file)
     except FileNotFoundError:
         return {}
     if not isinstance(saved, dict) or not saved.keys() <= targets.keys() or any(
@@ -225,7 +232,8 @@ try:
     elif action == 'reuse-ytdlp':
         checksum, output = args
         try:
-            installed = read_file(targets['yt-dlp'])
+            with open_installed(targets['yt-dlp']) as file:
+                installed = file.read()
         except (OSError, ValueError):
             sys.exit(1)
         if digest(installed) != checksum:
@@ -248,7 +256,8 @@ try:
             # ownership checks as the app; then import a private copy of it.
             copy = Path(__file__).parent / 'installed-yt-dlp'
             try:
-                contents = read_file(zipapp)
+                with open_installed(zipapp) as file:
+                    contents = file.read()
             except FileNotFoundError:
                 sys.exit(f'Missing {zipapp}. Run the installer to restore yt-dlp.')
             copy.write_bytes(contents)
@@ -264,8 +273,8 @@ try:
         # and QuickJS can reach files, processes or the network.
         runtimes = [DenoJsRuntime()]
         try:
-            read_file(private / 'deno')
-            installed = DenoJsRuntime(str(private / 'deno'))
+            with open_installed(private / 'deno'):
+                installed = DenoJsRuntime(str(private / 'deno'))
             wanted = args[1] if len(args) > 1 else ''
             if wanted and (not installed.info or installed.info.version != wanted):
                 print("The private Deno runtime needs this release's pinned update.")
@@ -325,7 +334,7 @@ try:
                 if 'previous_sha256' in previous:
                     # A retry can start after either side of the replacement.
                     try:
-                        installed = digest(read_file(dest))
+                        installed = installed_hash(dest)
                     except (OSError, ValueError):
                         installed = None
                     checksum = installed if installed in (checksum, previous['previous_sha256']) else None
@@ -347,7 +356,7 @@ try:
                 fd = directory(dest.parent)
                 try:
                     try:
-                        installed = digest(read_file(dest))
+                        installed = installed_hash(dest)
                     except FileNotFoundError:
                         raise
                     except (OSError, ValueError):
