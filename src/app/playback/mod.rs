@@ -1498,10 +1498,11 @@ impl Music {
                             None
                         }
                     } else {
-                        self.library.record_play(&track);
-                        self.save();
-                        if self.route == Route::Recent {
-                            self.reload_current_page(cx);
+                        if self.library.record_play(&track) {
+                            self.save();
+                            if self.route == Route::Recent {
+                                self.reload_current_page(cx);
+                            }
                         }
                         None
                     };

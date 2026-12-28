@@ -308,11 +308,15 @@ impl Library {
         }
     }
 
-    pub fn record_play(&mut self, track: &Track) {
+    pub fn record_play(&mut self, track: &Track) -> bool {
+        if self.recent.first().map(Arc::as_ref) == Some(track) {
+            return false;
+        }
         let recent = Arc::make_mut(&mut self.recent);
         recent.retain(|t| t.id != track.id);
         recent.insert(0, Arc::new(track.clone()));
         recent.truncate(100);
+        true
     }
 }
 
@@ -1622,6 +1626,23 @@ mod tests {
         assert!(!restored.liked.tracks[1].details.explicit);
         restored.queue.track_mut(0).title = "Updated".into();
         assert_eq!(restored.liked.tracks[2].title, "c");
+    }
+
+    #[test]
+    fn replaying_the_latest_song_only_changes_history_if_its_details_changed() {
+        let mut library = Library::new();
+        let mut song = track("a");
+        assert!(library.record_play(&song));
+        assert!(!library.record_play(&song));
+
+        song.title = "Updated title".into();
+        assert!(library.record_play(&song));
+        assert_eq!(library.recent.len(), 1);
+        assert_eq!(library.recent[0].title, "Updated title");
+
+        library.record_play(&track("b"));
+        assert!(library.record_play(&song));
+        assert!(library.recent.iter().map(|t| &t.id).eq(["a", "b"]));
     }
 
     #[test]
