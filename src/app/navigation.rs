@@ -19,6 +19,15 @@ pub(in crate::app) enum Route {
     Library(Section),
 }
 impl Route {
+    fn playlist_rows_id(&self) -> Option<Arc<str>> {
+        match self {
+            Self::Browse(link) if link.id.starts_with("VL") || link.id.starts_with("MPRE") => {
+                Some(Arc::from(link.id.as_str()))
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::app) fn same_page(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Home, Self::Browse(link)) | (Self::Browse(link), Self::Home) => {
@@ -1252,7 +1261,15 @@ impl Music {
             && !reopening
             && let Some(key) = self.route_cache_key(&route)
             && let Some(query) = route.first_query(self.account.is_some())
-            && let Some(disk_page) = self.disk_page_cache.load_page(&self.cache_scope(), key)
+            && let Some(disk_page) = self.disk_page_cache.revisit(
+                &self.cache_scope(),
+                key,
+                self.back
+                    .iter()
+                    .rev()
+                    .filter_map(|visit| visit.page.as_deref()),
+                route.playlist_rows_id(),
+            )
         {
             self.show_route(route, cx);
             self.catalog_requests.cancel(CatalogTarget::Page);
@@ -1690,12 +1707,7 @@ impl Music {
         let search_all =
             matches!(&self.route, Route::Search(search) if search.filter == SearchFilter::All);
         let history = self.history_groups();
-        let playlist = match &self.route {
-            Route::Browse(link) if link.id.starts_with("VL") || link.id.starts_with("MPRE") => {
-                Some(Arc::<str>::from(link.id.as_str()))
-            }
-            _ => None,
-        };
+        let playlist = self.route.playlist_rows_id();
         for (index, shelf) in self.page.shelves.iter_mut().enumerate().skip(first_shelf) {
             let first = self.rows.len();
             self.rows.push(shelf);
@@ -1734,11 +1746,8 @@ impl Music {
             for (item_index, item) in shelf.items.iter_mut().enumerate() {
                 if !carousel && !(featured && item_index <= 3) {
                     let row = first + item_index;
-                    if let (Some(id), Item::Track(track)) = (&playlist, item) {
-                        let position = (id.clone(), row);
-                        if track.details.playlist_row.as_ref() != Some(&position) {
-                            Arc::make_mut(track).details.playlist_row = Some(position);
-                        }
+                    if let Some(id) = &playlist {
+                        item.set_playlist_row(id, row);
                     }
                     self.list_rows.push(ListRow::Item(row));
                 }
