@@ -204,7 +204,7 @@ fn is_dotted_triple(value: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn open_safe_file(path: &Path) -> Result<fs::File> {
+fn open_safe_file(path: &Path) -> Result<(fs::File, u32)> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("File has no parent directory: {}", path.display()))?;
@@ -231,22 +231,22 @@ fn open_safe_file(path: &Path) -> Result<fs::File> {
     if !is_reg || info.st_uid != euid || (info.st_mode & 0o022) != 0 {
         bail!("Unsafe installed file: {}", path.display());
     }
-    Ok(fs::File::from(owned))
+    Ok((fs::File::from(owned), info.st_mode & 0o777))
 }
 
-fn installed_sha256(path: &Path) -> Result<String> {
-    let mut file = open_safe_file(path)?;
+fn installed_sha256(path: &Path) -> Result<(String, u32)> {
+    let (mut file, mode) = open_safe_file(path)?;
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash).with_context(|| format!("Could not read {}", path.display()))?;
-    Ok(super::release::hex(&hash.finalize()))
+    Ok((super::release::hex(&hash.finalize()), mode))
 }
 
-fn read_safe_file(path: &Path) -> Result<Vec<u8>> {
-    let mut file = open_safe_file(path)?;
+fn read_safe_file(path: &Path) -> Result<(Vec<u8>, u32)> {
+    let (mut file, mode) = open_safe_file(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .with_context(|| format!("Could not read {}", path.display()))?;
-    Ok(bytes)
+    Ok((bytes, mode))
 }
 
 fn file_exists_in_safe_dir(path: &Path) -> Result<bool> {
@@ -362,7 +362,7 @@ fn atomic_write_safe(path: &Path, content: &[u8], mode: u32) -> Result<()> {
 }
 
 fn load_and_validate_manifest(paths: &InstallPaths) -> Result<(Manifest, Vec<u8>)> {
-    let raw = read_safe_file(&paths.manifest)
+    let (raw, _) = read_safe_file(&paths.manifest)
         .context("Missing or unsafe install-manifest.json for this installation")?;
     let manifest: Manifest =
         serde_json::from_slice(&raw).context("Invalid install-manifest.json format")?;
@@ -647,7 +647,7 @@ fn changed_helpers(
     stage: &Path,
     hooks: &InstallHooks<'_>,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
-    let installed_hash = |name| -> Result<Option<String>> {
+    let installed_helper = |name| -> Result<Option<(String, u32)>> {
         let path = paths.target(name)?;
         if !file_exists_in_safe_dir(path)? {
             return Ok(None);
@@ -662,9 +662,10 @@ fn changed_helpers(
     };
     let mut changed = BTreeMap::new();
 
-    let same_ytdlp = installed_hash("yt-dlp")?.as_ref() == Some(&pins.ytdlp_sha256);
-    let same_deno = match installed_hash("deno")? {
-        Some(hash) => {
+    let same_ytdlp = installed_helper("yt-dlp")?
+        .is_some_and(|(hash, mode)| mode & 0o100 != 0 && hash == pins.ytdlp_sha256);
+    let same_deno = match installed_helper("deno")? {
+        Some((hash, _)) => {
             let untouched = manifest.get("deno").is_some_and(|entry| {
                 entry.sha256 == hash || entry.previous_sha256.as_ref() == Some(&hash)
             });
@@ -770,7 +771,7 @@ fn verify_installed_binary(path: &Path, manifest: &Manifest) -> Result<()> {
     let entry = manifest
         .get("yt-music-gpui")
         .ok_or_else(|| anyhow!("Install manifest does not track yt-music-gpui"))?;
-    let hash = installed_sha256(path)
+    let (hash, _) = installed_sha256(path)
         .context("Could not safely read the currently installed yt-music-gpui binary")?;
     if hash != entry.sha256 && entry.previous_sha256.as_deref() != Some(hash.as_str()) {
         bail!("The installed yt-music-gpui binary was modified outside the installer.");
@@ -818,7 +819,7 @@ fn apply_staged_files(
 
         let (rollback_original, previous_hash_for_phase) = match (exists, previous_entry) {
             (true, Some(entry)) => {
-                let current_bytes = read_safe_file(&dest)?;
+                let (current_bytes, current_mode) = read_safe_file(&dest)?;
                 let current_hash = sha256_hex(&current_bytes);
                 let matches_manifest = current_hash == entry.sha256
                     || entry.previous_sha256.as_deref() == Some(current_hash.as_str());
@@ -837,7 +838,7 @@ fn apply_staged_files(
                 } else {
                     None
                 };
-                (Some((current_bytes, mode)), prev_for_phase)
+                (Some((current_bytes, current_mode)), prev_for_phase)
             }
             (false, Some(entry)) => {
                 let prev_for_phase = (entry.sha256 != new_sha256).then(|| entry.sha256.clone());
@@ -1573,6 +1574,14 @@ mod tests {
             assert_eq!(manifest[name].sha256, sha256_hex(content));
             assert_eq!(manifest[name].previous_sha256, None);
         }
+        // The next update has identical pins, but the player cannot run this copy.
+        let ytdlp = paths.target("yt-dlp").unwrap();
+        fs::set_permissions(ytdlp, fs::Permissions::from_mode(0o600)).unwrap();
+        let mode = || fs::metadata(ytdlp).unwrap().permissions().mode() & 0o777;
+        assert!(install(None, &mut full_disk).is_err());
+        assert_eq!(mode(), 0o600);
+        install(None, &mut atomic_write_safe).unwrap();
+        assert_eq!(mode(), 0o755);
         assert_eq!(fs::read(running_ytdlp).unwrap(), old_ytdlp);
         assert_eq!(
             fs::read(hold_ytdlp(paths.target("yt-dlp").unwrap())).unwrap(),
