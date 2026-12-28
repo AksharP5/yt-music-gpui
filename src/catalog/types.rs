@@ -836,13 +836,25 @@ pub enum PageItem<T, C, L> {
     Navigation(L),
 }
 
-pub type Item = PageItem<Arc<Track>, Collection, BrowseLink>;
+pub type Item = PageItem<Arc<Track>, Arc<Collection>, Arc<BrowseLink>>;
 /// A visible row can borrow a song directly from the guest library.
-pub(crate) type Row<'a> = PageItem<&'a Arc<Track>, &'a Collection, &'a BrowseLink>;
+pub(crate) type Row<'a> = PageItem<&'a Arc<Track>, &'a Arc<Collection>, &'a Arc<BrowseLink>>;
 
 impl From<Track> for Item {
     fn from(track: Track) -> Self {
         Self::Track(Arc::new(track))
+    }
+}
+
+impl From<Collection> for Item {
+    fn from(collection: Collection) -> Self {
+        Self::Collection(Arc::new(collection))
+    }
+}
+
+impl From<BrowseLink> for Item {
+    fn from(link: BrowseLink) -> Self {
+        Self::Navigation(Arc::new(link))
     }
 }
 

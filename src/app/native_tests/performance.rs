@@ -138,7 +138,7 @@ fn carousel_render_work_and_height_stay_bounded_while_scrolling() -> anyhow::Res
                 let Item::Collection(last) = view.page.shelves[0].items.last_mut().unwrap() else {
                     panic!("Fixture must end with an album")
                 };
-                last.title = "Short title".into();
+                std::sync::Arc::make_mut(last).title = "Short title".into();
                 view.rebuild_rows();
                 cx.notify();
             });

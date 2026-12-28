@@ -995,7 +995,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
                     .iter()
                     .enumerate()
                     .map(|(index, url)| {
-                        Item::Collection(Collection {
+                        Item::from(Collection {
                             id: format!("MPREnative-{index}"),
                             title: format!("Album {}", index + 1),
                             subtitle: "2026".into(),
@@ -1160,7 +1160,8 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             let Item::Collection(album) = &mut shelf.items[0] else {
                 panic!()
             };
-            album.title = "Random Access Memories (Drumless Edition)".into();
+            std::sync::Arc::make_mut(album).title =
+                "Random Access Memories (Drumless Edition)".into();
         }
         music.rebuild_rows();
         music.detail_list.state.remeasure();
@@ -1262,7 +1263,7 @@ async fn artist_revisit_shows_hero(ui: &mut NativeWindow<'_>) {
         assert!(matches!(job.query, Query::Home));
         let mut home = crate::app::sync::tests::page(0, false);
         home.shelves[0].layout = ShelfLayout::Cards;
-        home.shelves[0].items.push(Item::Navigation(artist.clone()));
+        home.shelves[0].items.push(Item::from(artist.clone()));
         music.catalog_result(CatalogResult::fixture(job, Ok(home)), cx);
     });
     ui.frame().await;
@@ -2105,11 +2106,9 @@ async fn home_chips_and_narrow_error(ui: &mut NativeWindow<'_>) {
             "Moods",
         ));
         music.page = crate::app::sync::tests::page(0, false);
-        music.page.shelves[0]
-            .items
-            .push(crate::catalog::Item::Navigation(
-                crate::catalog::BrowseLink::new("FEmusic_home", "Home"),
-            ));
+        music.page.shelves[0].items.push(crate::catalog::Item::from(
+            crate::catalog::BrowseLink::new("FEmusic_home", "Home"),
+        ));
         music.rebuild_rows();
         cx.notify();
         println!("DEBUG_HOME_CHIPS rendered=true narrow_error_dismissed=true");
@@ -2314,7 +2313,7 @@ async fn responsive_explore(ui: &mut NativeWindow<'_>) {
                 ("FEmusic_podcasts", "Podcasts"),
             ]
             .into_iter()
-            .map(|(id, title)| Item::Navigation(BrowseLink::new(id, title)))
+            .map(|(id, title)| Item::from(BrowseLink::new(id, title)))
             .collect(),
             layout: ShelfLayout::Cards,
             more: None,
@@ -2387,7 +2386,7 @@ fn weekly_podcast_chart_rows_keep_their_larger_artwork_and_spacing() -> Result<(
         shelf.title = "Weekly top podcast shows".into();
         shelf.items = (1..=2)
             .map(|position| {
-                Item::Collection(Collection {
+                Item::from(Collection {
                     id: format!("MPSPshow{position}"),
                     title: format!("Show {position}"),
                     subtitle: "Host".into(),
@@ -5038,7 +5037,7 @@ fn a_keyboard_focused_search_row_shows_its_play_glyph_and_more_button() -> Resul
             music.page = crate::app::sync::tests::page(1, false);
             music.page.shelves[0].items.insert(
                 0,
-                crate::catalog::Item::Collection(Collection {
+                crate::catalog::Item::from(Collection {
                     details: CollectionDetails {
                         play: PlaylistTarget::from_navigation(&json!({
                             "watchPlaylistEndpoint": {"playlistId": "OLAKsynthetic"}
@@ -6812,7 +6811,7 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
         // 2. Virtualized 200-item grid_shelf + targeted content_view repaint on carousel scroll.
         let mood_items: Vec<Item> = (0..200)
             .map(|i| {
-                Item::Navigation(BrowseLink::new(
+                Item::from(BrowseLink::new(
                     format!("FEmusic_mood_{i}"),
                     format!("Mood {i}"),
                 ))

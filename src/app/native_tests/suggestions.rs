@@ -405,7 +405,7 @@ fn related_playlist_cards_open_the_rendered_collection() -> Result<()> {
                     more: None,
                     items: (0..if keyboard { 1 } else { 6 })
                         .map(|index| {
-                            Item::Collection(Collection {
+                            Item::from(Collection {
                                 id: if index == 0 {
                                     "VLPLrelated".into()
                                 } else {

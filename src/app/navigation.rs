@@ -175,7 +175,7 @@ impl Route {
     /// The page a card or row for `item` opens, unless it plays instead.
     pub(in crate::app) fn of_item<'a>(item: impl Into<Row<'a>>) -> Option<Self> {
         match item.into() {
-            Row::Navigation(link) => Some(Self::Browse(link.clone())),
+            Row::Navigation(link) => Some(Self::Browse(link.as_ref().clone())),
             Row::Collection(collection) => Some(Self::Browse(BrowseLink::new(
                 collection.id.clone(),
                 collection.title.clone(),
@@ -3581,7 +3581,7 @@ mod tests {
             title: title.into(),
             layout: ShelfLayout::Songs,
             items: (0..count)
-                .map(|i| Item::Navigation(BrowseLink::new(format!("FEmusic_{i}"), format!("T{i}"))))
+                .map(|i| Item::from(BrowseLink::new(format!("FEmusic_{i}"), format!("T{i}"))))
                 .collect(),
             ..Default::default()
         };

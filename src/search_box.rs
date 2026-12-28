@@ -18,10 +18,10 @@ pub enum SearchBoxEvent {
     Press(Suggestion),
     Submit(String),
     /// A suggested artist, album or song chosen straight from the dropdown.
-    Open(Box<Item>),
+    Open(Item),
     Like(Box<Track>),
     Dislike(Box<Track>),
-    Menu(Box<Item>),
+    Menu(Item),
     SessionRejected(Arc<Session>),
     /// A recent search removed from the dropdown, to remove from the account with its token.
     RemoveHistory(String),
@@ -279,13 +279,7 @@ impl SearchBox {
 
     #[cfg(all(test, unix))]
     pub(crate) fn show_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
-        self.show_test_suggestions(
-            items
-                .into_iter()
-                .map(|item| Suggestion::Item(Box::new(item)))
-                .collect(),
-            cx,
-        );
+        self.show_test_suggestions(items.into_iter().map(Suggestion::Item).collect(), cx);
     }
 
     #[cfg(all(test, unix))]
@@ -555,7 +549,7 @@ impl SearchBox {
         match self.suggestions.get(index).cloned() {
             Some(Suggestion::Query { query, .. }) => self.submit(query, cx),
             Some(Suggestion::Item(item)) => {
-                if matches!(item.as_ref(), Item::Track(_)) {
+                if matches!(item, Item::Track(_)) {
                     self.close(cx);
                 } else {
                     self.set_query(String::new(), cx);
@@ -727,12 +721,12 @@ impl SearchBox {
             }
             Suggestion::Item(item) => {
                 let title = item.title().to_owned();
-                let explicit = match item.as_ref() {
+                let explicit = match item {
                     Item::Track(track) => track.details.explicit,
                     Item::Collection(collection) => collection.details.explicit,
                     Item::Navigation(_) => false,
                 };
-                let columns = match item.as_ref() {
+                let columns = match item {
                     Item::Track(track) => track.details.byline_columns.clone().or_else(|| {
                         let credits = track.details.credits.as_ref()?;
                         Some(Box::new([credits.visible().cloned().collect()]) as Box<[_]>)
@@ -744,7 +738,7 @@ impl SearchBox {
                     }
                     _ => None,
                 };
-                let subtitle = match item.as_ref() {
+                let subtitle = match item {
                     Item::Track(track) => track
                         .details
                         .byline
@@ -752,12 +746,12 @@ impl SearchBox {
                         .unwrap_or_else(|| track.artist.clone()),
                     _ => item.subtitle().to_owned(),
                 };
-                let round = matches!(item.as_ref(), Item::Collection(collection) if collection.id.starts_with("UC"));
-                let playable = !round && !matches!(item.as_ref(), Item::Navigation(_));
+                let round =
+                    matches!(item, Item::Collection(collection) if collection.id.starts_with("UC"));
+                let playable = !round && !matches!(item, Item::Navigation(_));
                 let edge = 32.;
                 // A video's 16:9 still sits inside the square, as on the web.
-                let wide =
-                    matches!(item.as_ref(), Item::Track(track) if track.details.wide_thumbnail);
+                let wide = matches!(item, Item::Track(track) if track.details.wide_thumbnail);
                 let height = if wide { edge * 9. / 16. } else { edge };
                 let radius = match (round, wide) {
                     (true, _) => edge / 2.,
@@ -857,7 +851,7 @@ impl SearchBox {
                             }),
                     )
                     .when(actions, |row| {
-                        row.child(self.row_actions(index, (**item).clone(), cx))
+                        row.child(self.row_actions(index, item.clone(), cx))
                     })
             }
         }
@@ -918,7 +912,7 @@ impl SearchBox {
                 position += 1;
                 column = column.child(match run.link().cloned() {
                     Some(link) => {
-                        let item = Box::new(Item::Navigation(link));
+                        let item = Item::from(link);
                         let pressed = Suggestion::Item(item.clone());
                         span.cursor_pointer()
                             .hover(|span| span.underline())
@@ -997,7 +991,7 @@ impl SearchBox {
                 action("suggestion-menu", "more", "More options").on_click(cx.listener(
                     move |_, _, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(SearchBoxEvent::Menu(Box::new(item.clone())));
+                        cx.emit(SearchBoxEvent::Menu(item.clone()));
                     },
                 )),
             )

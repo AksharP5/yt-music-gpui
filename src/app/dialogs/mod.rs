@@ -693,7 +693,7 @@ impl Music {
                 self.open_track_menu(track.as_ref().clone(), Some(index), window, cx)
             }
             Some(Row::Collection(collection)) => {
-                self.open_collection_menu(collection.clone(), window, cx)
+                self.open_collection_menu(collection.as_ref().clone(), window, cx)
             }
             _ => {}
         }

@@ -169,7 +169,7 @@ fn tab_and_enter_follow_each_linked_card_subtitle_run() -> anyhow::Result<()> {
             view.page = page(1, false);
             let shelf = &mut view.page.shelves[0];
             shelf.layout = ShelfLayout::Cards;
-            shelf.items = vec![Item::Collection(Collection {
+            shelf.items = vec![Item::from(Collection {
                 id: "MPREfixture".into(),
                 title: "An album".into(),
                 subtitle: "Album • First Artist and Second Artist".into(),
@@ -227,7 +227,7 @@ fn pressing_a_name_under_a_card_loads_that_page_not_the_cards() -> anyhow::Resul
             view.page.continuation = None;
             let shelf = &mut view.page.shelves[0];
             shelf.layout = ShelfLayout::Cards;
-            shelf.items = vec![Item::Collection(Collection {
+            shelf.items = vec![Item::from(Collection {
                 id: "MPREfixture".into(),
                 title: "An album".into(),
                 subtitle: "Album • Artist".into(),
@@ -345,7 +345,7 @@ fn a_card_subtitle_breaks_before_a_linked_name_not_inside_it() -> anyhow::Result
     use crate::catalog::{Collection, CollectionDetails, CreditRun, Item};
 
     let artist = |name: &str, explicit| {
-        Item::Collection(Collection {
+        Item::from(Collection {
             id: "MPREfixture".into(),
             title: "An album".into(),
             subtitle: format!("Album • {name}"),
@@ -3132,21 +3132,21 @@ fn listen_again_shelf_header_avatar_pins_and_sidebar_active_highlight() -> anyho
                 title: String::new(),
                 thumbnail: None,
                 items: vec![
-                    crate::catalog::Item::Collection(Collection {
+                    crate::catalog::Item::from(Collection {
                         id: "VLLM".into(),
                         title: "Liked Music".into(),
                         subtitle: "Auto playlist".into(),
                         thumbnail: None,
                         details: Default::default(),
                     }),
-                    crate::catalog::Item::Collection(Collection {
+                    crate::catalog::Item::from(Collection {
                         id: "VLSE".into(),
                         title: "Episodes for Later".into(),
                         subtitle: "Auto playlist".into(),
                         thumbnail: None,
                         details: Default::default(),
                     }),
-                    crate::catalog::Item::Collection(sidebar_playlist),
+                    crate::catalog::Item::from(sidebar_playlist),
                 ],
                 layout: ShelfLayout::Songs,
                 more: None,

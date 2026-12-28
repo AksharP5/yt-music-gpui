@@ -1501,7 +1501,7 @@ mod tests {
     #[test]
     fn credits_can_set_the_height_when_all_titles_fit() {
         let shelf = Shelf {
-            items: vec![Item::Collection(Collection {
+            items: vec![Item::from(Collection {
                 id: "MPRE1".into(),
                 title: "Album".into(),
                 subtitle: "One very long artist name".into(),

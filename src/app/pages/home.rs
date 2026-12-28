@@ -84,7 +84,7 @@ impl Music {
                         "FEmusic_non_music_audio" | "FEmusic_podcasts" => "podcasts",
                         _ => "explore-outlined",
                     };
-                    let link = link.clone();
+                    let link = link.as_ref().clone();
                     Some(
                         div()
                             .id(("discovery-link", shelf * 1000 + item))

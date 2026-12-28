@@ -1797,7 +1797,7 @@ mod tests {
                     url: "https://img/shelf-avatar".into(),
                     circle: true,
                 }),
-                items: vec![Item::from(track), Item::Collection(collection)],
+                items: vec![Item::from(track), Item::from(collection)],
                 ..Default::default()
             }],
             ..Default::default()

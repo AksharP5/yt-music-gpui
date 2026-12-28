@@ -749,7 +749,7 @@ impl Music {
                             view.press_link(view.search_route(query.to_owned()), cx);
                         }
                     }
-                    SearchBoxEvent::Press(Suggestion::Item(item)) => match item.as_ref() {
+                    SearchBoxEvent::Press(Suggestion::Item(item)) => match item {
                         Item::Track(track) => view.press_song(&track.id),
                         item => {
                             if let Some(route) = Route::of_item(item) {
@@ -808,15 +808,7 @@ impl Music {
                         }
                         view.toggle_dislike(track, window, cx);
                     }
-                    SearchBoxEvent::Menu(item) => match item.as_ref().clone() {
-                        Item::Track(track) => {
-                            view.open_track_menu(Arc::unwrap_or_clone(track), None, window, cx)
-                        }
-                        Item::Collection(collection) => {
-                            view.open_collection_menu(collection, window, cx)
-                        }
-                        Item::Navigation(_) => {}
-                    },
+                    SearchBoxEvent::Menu(item) => view.open_related_menu(item, window, cx),
                     SearchBoxEvent::Blur => {
                         window.focus(&view.focus, cx);
                         view.close_narrow_search(cx);

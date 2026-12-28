@@ -226,7 +226,7 @@ impl Rows {
     pub(in crate::app) fn get<'a>(&'a self, shelves: &'a [Shelf], row: usize) -> Option<Row<'a>> {
         match &self.guest {
             Some(GuestRows::Likes(songs)) => songs.get(row).map(Row::Track),
-            Some(GuestRows::Saved(cards)) => cards.get(row).map(|card| Row::Collection(card)),
+            Some(GuestRows::Saved(cards)) => cards.get(row).map(Row::Collection),
             None => self.shelf_item(shelves, row).map(Row::from),
         }
     }
@@ -253,7 +253,7 @@ impl Rows {
             .iter()
             .skip(start)
             .map(Row::Track)
-            .chain(cards.iter().skip(start).map(|card| Row::Collection(card)))
+            .chain(cards.iter().skip(start).map(Row::Collection))
     }
 
     pub(in crate::app) fn iter<'a>(
@@ -2138,7 +2138,7 @@ mod tests {
     use gpui::{ListOffset, px};
 
     fn collection_item(id: &str) -> Item {
-        Item::Collection(Collection {
+        Item::from(Collection {
             id: id.into(),
             title: id.into(),
             subtitle: String::new(),
