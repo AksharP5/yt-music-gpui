@@ -1141,26 +1141,45 @@ impl Music {
             .sum::<Pixels>();
         let overflow = minimum > px(width);
         let shown = -scroll.offset().x;
-        let back = window.pixel_snap(shown) > px(0.);
+        let mut back = window.pixel_snap(shown) > px(0.);
         let widths = overflow.then(|| {
-            let available = px(width) - arrow - margin * 2.;
-            // GPUI clamps to the new end during layout. The previous end may
-            // now be halfway through a label when only two tabs fit.
-            if back
-                && window.pixel_snap(shown - scroll.max_offset().x) == px(0.)
-                && window.pixel_snap(available) != scroll.bounds().size.width
-            {
-                scroll.set_offset(point(-available, px(0.)));
-            }
+            let available = window.pixel_snap(px(width) - arrow - margin * 2.);
             // Equal end tabs let either arrow reveal three complete labels.
             // If those would crowd together, show two tabs at a time.
             let [queue, lyrics, comments, related] = labels;
             let end = queue.max(related);
             let extra = (available - end - lyrics - comments) / 3.;
-            if extra < px(16.) {
-                [available / 2.; 4]
+            let two_tabs = extra < px(16.);
+            // Keep the focused or selected tab in view across resizes, unless the
+            // user scrolled away from it with the arrow or wheel.
+            let strip = scroll.bounds();
+            if window.pixel_snap(available - strip.size.width) != px(0.) {
+                let current = self
+                    .focused_player_tab(window)
+                    .unwrap_or(self.player_page.tab);
+                if let Some(tab) = scroll.bounds_for_item(current as usize)
+                    && strip.contains(&(tab.center() + scroll.offset()))
+                {
+                    back = match current {
+                        PlayerTab::UpNext => false,
+                        PlayerTab::Related => true,
+                        PlayerTab::Lyrics if two_tabs => false,
+                        PlayerTab::Comments if two_tabs => true,
+                        _ => back,
+                    };
+                }
+                scroll.set_offset(point(if back { -available } else { px(0.) }, px(0.)));
+            }
+            // Give one tab the remaining pixels so independent rounding cannot
+            // push the last focus ring beyond the strip at fractional scale.
+            if two_tabs {
+                let first = window.pixel_snap(available / 2.);
+                let second = available - first;
+                [first, second, first, second]
             } else {
-                [end, lyrics, comments, end].map(|label| label + extra)
+                let end = window.pixel_snap(end + extra);
+                let lyrics = window.pixel_snap(lyrics + extra);
+                [end, lyrics, available - end - lyrics, end]
             }
         });
         let selected = self.player_page.tab;

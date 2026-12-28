@@ -3518,16 +3518,19 @@ fn resizing_keeps_the_focused_player_tab_visible_at_fractional_scale() -> Result
                 "Related must be fully visible once focused: {related:?} in {shown:?}"
             );
         });
-        resize_for_render(&mut ui, (936., 700.), |_, _, _| {});
-        ui.frame().await;
-        ui.update(|music, _, _| {
-            let strip = &music.player_page.tabs_scroll;
-            let related = strip.bounds_for_item(3).unwrap() + strip.offset();
-            assert!(
-                related.right() <= strip.bounds().right() + px(1.),
-                "Related must stay visible after resizing to a two-tab strip"
-            );
-        });
+        // The second width gives the pair an odd number of device pixels at 150%.
+        for width in [936., 938.] {
+            resize_for_render(&mut ui, (width, 700.), |_, _, _| {});
+            ui.frame().await;
+            ui.update(|music, window, _| {
+                let strip = &music.player_page.tabs_scroll;
+                let related = strip.bounds_for_item(3).unwrap() + strip.offset();
+                assert!(
+                    window.pixel_snap(related.right() - strip.bounds().right()) <= px(0.),
+                    "The right edge of Related must fit at {width}px"
+                );
+            });
+        }
         for _ in 0..3 {
             key(ui.window, ui.cx, "left").await;
         }
@@ -3551,6 +3554,33 @@ fn resizing_keeps_the_focused_player_tab_visible_at_fractional_scale() -> Result
             assert!(
                 music.player_page.tabs_scroll.offset().x < px(0.),
                 "The strip must stay scrolled while Up next keeps focus"
+            );
+        });
+
+        resize_for_render(&mut ui, (1440., 820.), |music, _, _| {
+            music.seed_comments_for_render();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let comments = ui.update(|music, _, _| {
+            let strip = &music.player_page.tabs_scroll;
+            (strip.bounds_for_item(2).unwrap() + strip.offset()).center()
+        });
+        ui.click(comments, gpui::MouseButton::Left);
+        ui.frame().await;
+        resize_for_render(&mut ui, (966., 820.), |_, _, _| {});
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            super::assert_viewport(window, size(px(966.), px(820.)));
+            assert_eq!(music.player_page.selected_tab(), PlayerTab::Comments);
+            let strip = &music.player_page.tabs_scroll;
+            let tab = strip.bounds_for_item(2).unwrap() + strip.offset();
+            assert!(
+                tab.left() >= strip.bounds().left() - px(1.)
+                    && tab.right() <= strip.bounds().right() + px(1.),
+                "Resizing hid the selected Comments tab: {tab:?} in {:?}",
+                strip.bounds()
             );
         });
     })
