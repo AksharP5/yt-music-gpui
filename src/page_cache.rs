@@ -1059,8 +1059,13 @@ impl PageCache {
         } else {
             None
         };
-        let outcome =
-            decode_entry::<CachedPageData>(&shared.directory, &shared.io_lock, scope, key, raw);
+        let outcome = decode_entry::<CachedPageData>(
+            &shared.directory,
+            Some(&shared.io_lock),
+            scope,
+            key,
+            raw,
+        );
         record_read_outcome(shared, generation, scope, key, &outcome);
         outcome.into_page(scope, key, fingerprint, playlist)
     }
@@ -1084,7 +1089,7 @@ impl PageCache {
                     return None;
                 };
                 let fingerprint = digest(&[bytes]);
-                parse_entry(&scope, raw, || {}).into_page(
+                parse_entry(&scope, raw).ok()?.into_page(
                     &scope,
                     key,
                     Some(fingerprint),
@@ -1119,7 +1124,7 @@ impl PageCache {
         };
         let outcome = decode_entry::<CachedSidebarData>(
             &shared.directory,
-            &shared.io_lock,
+            Some(&shared.io_lock),
             scope,
             CacheKey::Sidebar,
             raw,
@@ -1307,14 +1312,14 @@ impl Drop for PageCache {
 }
 
 fn load_startup_page_in(directory: &Path, scope: &CacheScope, key: CacheKey) -> Option<Page> {
-    match read_entry::<CachedPageData>(directory, scope, key) {
+    match read_startup_entry::<CachedPageData>(directory, scope, key) {
         ReadOutcome::Hit { data, .. } => Some(data.into_page()),
         ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
 }
 
 fn load_startup_sidebar_in(directory: &Path, scope: &CacheScope) -> Option<CachedSidebar> {
-    match read_entry::<CachedSidebarData>(directory, scope, CacheKey::Sidebar) {
+    match read_startup_entry::<CachedSidebarData>(directory, scope, CacheKey::Sidebar) {
         ReadOutcome::Hit { data, .. } => Some(data.into_sidebar()),
         ReadOutcome::Miss | ReadOutcome::ScopeMismatch(_) => None,
     }
@@ -1746,57 +1751,68 @@ fn read_entry_bytes(
 
 fn decode_entry<T: for<'de> Deserialize<'de>>(
     directory: &Path,
-    io_lock: &Mutex<()>,
-    expected_scope: &CacheScope,
+    io_lock: Option<&Mutex<()>>,
+    scope: &CacheScope,
     key: CacheKey,
     raw: RawEntry,
 ) -> ReadOutcome<T> {
-    parse_entry(expected_scope, raw, || {
-        let _io = io_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        remove_regular_file(&directory.join(&*key.filename()));
-    })
+    let invalid = match parse_entry(scope, raw) {
+        Ok(outcome) => return outcome,
+        Err(invalid) => invalid,
+    };
+
+    // A refresh can finish during decoding. Only the cache owner may evict
+    // the original file. Startup has no writer lock and stays read-only.
+    let current = {
+        let guard = io_lock.map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
+        let current = read_entry_bytes(directory, scope, key, |_| {});
+        if matches!(&current, RawEntry::Bytes(bytes) if bytes == &invalid) {
+            if guard.is_some() {
+                remove_regular_file(&directory.join(&*key.filename()));
+            }
+            return ReadOutcome::Miss;
+        }
+        current
+    };
+    parse_entry(scope, current).unwrap_or(ReadOutcome::Miss)
 }
 
+/// Return the rejected bytes so a late decode can't evict a newer file.
 fn parse_entry<T: for<'de> Deserialize<'de>>(
     expected_scope: &CacheScope,
     raw: RawEntry,
-    remove: impl FnOnce(),
-) -> ReadOutcome<T> {
+) -> Result<ReadOutcome<T>, Vec<u8>> {
     let bytes = match raw {
         RawEntry::Bytes(bytes) => bytes,
-        RawEntry::Miss => return ReadOutcome::Miss,
-        RawEntry::ScopeMismatch(marker) => return ReadOutcome::ScopeMismatch(marker),
+        RawEntry::Miss => return Ok(ReadOutcome::Miss),
+        RawEntry::ScopeMismatch(marker) => return Ok(ReadOutcome::ScopeMismatch(marker)),
     };
     let Ok(envelope) = serde_json::from_slice::<CacheEnvelope<T>>(&bytes) else {
-        remove();
-        return ReadOutcome::Miss;
+        return Err(bytes);
     };
     if envelope.schema_version != SCHEMA_VERSION {
-        remove();
-        return ReadOutcome::Miss;
+        return Err(bytes);
     }
     if envelope.scope != expected_scope.as_str() {
-        return ReadOutcome::ScopeMismatch(envelope.scope);
+        return Ok(ReadOutcome::ScopeMismatch(envelope.scope));
     }
     if !valid_timestamp(envelope.saved_at_secs) {
-        remove();
-        return ReadOutcome::Miss;
+        return Err(bytes);
     }
-    ReadOutcome::Hit {
+    Ok(ReadOutcome::Hit {
         data: envelope.payload,
         bytes: bytes.len() as u64,
         saved_at: envelope.saved_at_secs,
-    }
+    })
 }
 
-fn read_entry<T: for<'de> Deserialize<'de>>(
+fn read_startup_entry<T: for<'de> Deserialize<'de>>(
     directory: &Path,
-    expected_scope: &CacheScope,
+    scope: &CacheScope,
     key: CacheKey,
 ) -> ReadOutcome<T> {
-    let raw = read_entry_bytes(directory, expected_scope, key, remove_regular_file);
-    let dummy_lock = Mutex::new(());
-    decode_entry(directory, &dummy_lock, expected_scope, key, raw)
+    let raw = read_entry_bytes(directory, scope, key, |_| {});
+    decode_entry(directory, None, scope, key, raw)
 }
 
 fn read_scope_marker(directory: &Path, reject: fn(&Path)) -> Option<String> {
@@ -2409,6 +2425,26 @@ mod tests {
     }
 
     #[test]
+    fn a_late_decode_uses_the_home_page_that_replaced_a_broken_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = dir.path().join("pages");
+        let cache = PageCache::open_in(pages.clone());
+        let scope = CacheScope::guest();
+        let key = CacheKey::Home;
+        ensure_cache_dir(&pages).unwrap();
+        write_private_file(&pages, &key.filename(), b"{incomplete").unwrap();
+        let old = read_entry_bytes(&pages, &scope, key, remove_regular_file);
+
+        cache.save_page(scope.clone(), key, &sample_home_page(), None);
+        cache.flush();
+        let shared = cache.shared.as_ref().unwrap();
+        let result =
+            decode_entry::<CachedPageData>(&pages, Some(&shared.io_lock), &scope, key, old);
+        assert!(matches!(result, ReadOutcome::Hit { .. }));
+        assert!(cache.load_page(&scope, key).is_some());
+    }
+
+    #[test]
     fn corrupt_json_version_mismatch_and_expired_entries_recover_and_delete() {
         let dir = tempfile::tempdir().unwrap();
         let pages_dir = dir.path().join("pages");
@@ -2594,7 +2630,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_reads_return_none_without_wiping_on_scope_mismatch() {
+    fn startup_reads_are_read_only_on_scope_mismatch_or_corrupt_data() {
         let dir = tempfile::tempdir().unwrap();
         let pages_dir = dir.path().join("pages");
         let account_a = CacheScope::for_identity("startup-a");
@@ -2617,6 +2653,14 @@ mod tests {
         assert!(pages_dir.join(&*CacheKey::Sidebar.filename()).is_file());
         assert!(load_startup_page_in(&pages_dir, &account_a, CacheKey::Home).is_some());
         assert!(load_startup_sidebar_in(&pages_dir, &account_a).is_some());
+
+        let path = pages_dir.join(&*CacheKey::Home.filename());
+        write_private_file(&pages_dir, &CacheKey::Home.filename(), b"{incomplete").unwrap();
+        assert!(load_startup_page_in(&pages_dir, &account_a, CacheKey::Home).is_none());
+        assert!(
+            path.is_file(),
+            "startup must leave eviction to the cache owner"
+        );
     }
 
     #[test]
