@@ -476,7 +476,11 @@ struct CachedShelf(
     String,
     String,
     Option<ShelfThumbnail>,
-    Vec<CachedItem>,
+    #[serde(
+        serialize_with = "CachedItem::serialize_rows",
+        deserialize_with = "CachedItem::deserialize_rows"
+    )]
+    Vec<Item>,
     ShelfLayout,
     Option<usize>,
     Option<CachedShelfMore>,
@@ -489,7 +493,7 @@ impl CachedShelf {
             shelf.strapline.clone(),
             shelf.title.clone(),
             shelf.thumbnail.clone(),
-            shelf.items.iter().map(CachedItem::from_item).collect(),
+            shelf.items.clone(),
             shelf.layout,
             shelf.rows_per_column.map(NonZeroUsize::get),
             shelf.more.as_ref().map(CachedShelfMore::from_more),
@@ -503,7 +507,7 @@ impl CachedShelf {
             link: self.7,
             title: self.1,
             thumbnail: self.2,
-            items: self.3.into_iter().map(CachedItem::into_item).collect(),
+            items: self.3,
             layout: self.4,
             rows_per_column: self.5.and_then(NonZeroUsize::new),
             more: self.6.map(CachedShelfMore::into_more),
@@ -536,7 +540,7 @@ impl CachedShelfMore {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 enum CachedItem {
     Track(Box<CachedTrack>),
     Collection(Box<CachedCollection>),
@@ -544,6 +548,19 @@ enum CachedItem {
 }
 
 impl CachedItem {
+    // The UI shares the rows. The writer copies just one row's display fields at a time.
+    fn serialize_rows<S: serde::Serializer>(
+        items: &[Item],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(items.iter().map(Self::from_item))
+    }
+
+    fn deserialize_rows<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Item>, D::Error> {
+        let items = Vec::<Self>::deserialize(de)?;
+        Ok(items.into_iter().map(Self::into_item).collect())
+    }
+
     fn from_item(item: &Item) -> Self {
         match item {
             Item::Track(track) => Self::Track(Box::new(CachedTrack::from_track(track))),
@@ -587,7 +604,7 @@ impl CachedCreditRun {
 
 /// Reuses `Track`'s existing serde impl (which already skips all mutation tokens,
 /// watch targets, and session fields) and stores only the extra public display fields.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct CachedTrack(
     Track,
     Option<String>,
@@ -1236,20 +1253,21 @@ impl PageCache {
         key: CacheKey,
     ) -> Option<Option<Page>> {
         let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match state.latest_op(key) {
-            Some(PendingOp::Remove) => Some(None),
-            Some(PendingOp::WritePage {
+        let page = match state.latest_op(key)? {
+            PendingOp::WritePage {
                 scope: pending_scope,
                 page,
-            }) => {
-                if pending_scope == scope {
-                    Some(Some((**page).clone().into_page()))
-                } else {
-                    Some(None)
-                }
-            }
-            _ => None,
+            } if pending_scope == scope => Arc::clone(page),
+            PendingOp::WritePage { .. } | PendingOp::Remove => return Some(None),
+            PendingOp::WriteSidebar { .. } => return None,
+        };
+        drop(state);
+        // A pending read must strip the same action tokens as a disk read.
+        let mut snapshot = (*page).clone().into_page();
+        for item in snapshot.shelves.iter_mut().flat_map(|s| &mut s.items) {
+            *item = CachedItem::from_item(item).into_item();
         }
+        Some(Some(snapshot))
     }
 
     fn pending_sidebar(
@@ -2607,11 +2625,25 @@ mod tests {
             layout: ShelfLayout::Cards,
             ..Default::default()
         });
+        let shared = cache.shared.as_ref().unwrap();
+        let writing = shared.io_lock.lock().unwrap();
         cache.save_page(scope.clone(), CacheKey::Home, &multi, Some(1));
+        let queued = cache
+            .pending_page(shared, &scope, CacheKey::Home)
+            .flatten()
+            .unwrap();
+        drop(writing);
         cache.flush();
-        let loaded = cache.load_page(&scope, CacheKey::Home).unwrap();
-        assert_eq!(loaded.shelves.len(), 1);
-        assert_eq!(loaded.shelves[0].title, "Quick picks");
+        let saved = cache.load_page(&scope, CacheKey::Home).unwrap();
+        for page in [queued, saved] {
+            assert_eq!(page.shelves.len(), 1);
+            assert_eq!(page.shelves[0].title, "Quick picks");
+            assert!(page.saved_without_rest);
+            let track = page.shelves[0].items[0].playable_track().unwrap();
+            assert_eq!(track.details.rating, Some(Rating::Like));
+            assert!(track.details.add_library.is_none());
+            assert!(track.details.set_video_id.is_none());
+        }
 
         // An oversized payload (> 4 MiB) is skipped and clears any stale copy on disk.
         let mut huge = sample_home_page();
