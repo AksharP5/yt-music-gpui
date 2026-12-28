@@ -1597,6 +1597,7 @@ impl Music {
     /// The first row holds the count, sort button and any message in place of comments.
     fn comments_header(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.player_page.comments;
+        let compact = state.measured_width.is_some_and(|width| width < px(288.));
         let count = state.count.clone();
         let sortable = !state.sorts.is_empty();
         let measured_sort = state.sort_bounds.clone();
@@ -1627,12 +1628,14 @@ impl Music {
                     .pb(px(if composer.is_some() { 24. } else { 32. }))
                     .flex()
                     .items_center()
-                    .gap(px(32.))
+                    .pr(px(COMMENT_END))
+                    .gap(px(if compact { 12. } else { 32. }))
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xf1f1f1))
-                            .text_size(px(20.))
+                            .text_size(px(if compact { 18. } else { 20. }))
                             .line_height(px(28.))
                             .child(count),
                     )
@@ -1656,6 +1659,7 @@ impl Music {
                                     .inset_0(),
                                 )
                                 .size(px(24.))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -3123,6 +3127,40 @@ mod tests {
         result
             .recv_blocking()
             .context("Comment check did not finish")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native window; uses fixture comments"]
+    fn native_sort_stays_clickable_beside_a_large_comment_count() -> Result<()> {
+        check_comment_window(async |window, cx| {
+            window
+                .update(cx, |music, window, cx| {
+                    window.resize(size(px(936.), px(700.)));
+                    music.seed_comments_for_render();
+                    music.player_page.comments.count = "2,464,356 Comments".into();
+                    music.select_player_tab(PlayerTab::Comments, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            let button = window
+                .update(cx, |music, _, _| {
+                    music.player_page.comments.sort_bounds.get()
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                for event in left_click(button.center()) {
+                    window.dispatch_event(event, cx);
+                }
+            })
+            .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, _, _| {
+                    assert!(matches!(music.overlay_kind(), Some(Overlay::CommentSort)));
+                })
+                .unwrap();
+        })
     }
 
     #[cfg(unix)]
