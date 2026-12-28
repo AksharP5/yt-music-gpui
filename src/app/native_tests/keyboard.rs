@@ -424,6 +424,38 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn opening_location_centers_the_saved_country_in_a_short_window() -> anyhow::Result<()> {
+    use crate::catalog::LOCATIONS;
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        let index = LOCATIONS
+            .iter()
+            .position(|country| country.code == "US")
+            .unwrap();
+        ui.update(|view, window, cx| {
+            window.resize(size(px(704.), px(220.)));
+            view.library.location = Some(LOCATIONS[index]);
+            view.open_overlay(Overlay::Settings, window, cx);
+        });
+        ui.frame().await;
+        for key in ["tab", "tab", "tab", "tab", "enter"] {
+            ui.key(key).await;
+        }
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert!(view.settings_selection_focus.is_focused(window));
+            let menu = &view.menu_scroll;
+            // Automatic comes before the countries.
+            let selected = menu.bounds_for_item(index + 1).unwrap() + menu.offset();
+            let offset = selected.center().y - menu.bounds().center().y;
+            assert!(offset.abs() <= px(1.), "Country is {offset:?} off center");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn opening_audio_outputs_reveals_the_saved_device() -> anyhow::Result<()> {
     use crate::app::SettingsSection;
     use crate::player::AudioDevice;
