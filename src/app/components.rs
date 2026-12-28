@@ -695,13 +695,22 @@ impl Music {
             self.reveal_episode_focus(window, cx);
         }
         // The selection toolbar can cover a row that still has Tab stops.
-        let reveal = if self.selected_songs.is_empty() {
-            self.detail_list.hidden_focus(window, cx)
-        } else {
+        let selecting = !self.selected_songs.is_empty();
+        let reveal = if selecting {
             self.detail_list.focused_item(window, cx)
+        } else {
+            self.detail_list.hidden_focus(window, cx)
         };
         if let Some(item) = reveal {
-            self.detail_list.state.scroll_to_reveal_item(item);
+            let list = &self.detail_list.state;
+            list.scroll_to_reveal_item(item);
+            // The last row already includes the toolbar's height.
+            if selecting
+                && item + 1 < list.item_count()
+                && let Some(row) = list.bounds_for_item(item)
+            {
+                self.reveal_above_selection_bar(row.bottom());
+            }
             cx.notify();
         }
         // GPUI reports the field's blur only in an active window, and not when

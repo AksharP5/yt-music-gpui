@@ -4276,6 +4276,31 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
                 );
             });
         }
+
+        // Scrolling away must not leave another copy of the focused song beside the toolbar.
+        ui.update(|view, _, cx| {
+            view.detail_list.state.scroll_to_end();
+            cx.notify();
+        });
+        ui.frame().await;
+        let gap = ui.update(|view, _, _| {
+            let list = &view.detail_list.state;
+            let last = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(
+                last.right() - gpui::px(64.),
+                list.viewport_bounds().bottom() - gpui::px(68.),
+            )
+        });
+        ui.hover(gap).await;
+        ui.click(gap, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.selected_songs.len(),
+                1,
+                "a click past the last song changed the selection"
+            );
+        });
     })
 }
 
