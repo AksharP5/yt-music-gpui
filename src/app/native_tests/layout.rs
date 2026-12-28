@@ -1044,7 +1044,7 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
+fn playlist_find_shows_the_field_and_first_match_at_fractional_scale() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let header = crate::catalog::parse_page(
             &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
@@ -1106,18 +1106,19 @@ fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
             });
             ui.update(|_, window, _| window.resize(size(px(420.), px(252.))));
             ui.frame().await;
-            let check_match = |view: &Music| {
+            let check_match = |view: &Music, window: &gpui::Window| {
                 let list = &view.detail_list.state;
                 let result = list.bounds_for_item(1).expect("first match");
                 let viewport = list.viewport_bounds();
                 assert!(
-                    result.top() >= viewport.top() + px(28.)
-                        && result.bottom() <= viewport.bottom(),
+                    window.pixel_snap(result.top()) >= window.pixel_snap(viewport.top() + px(28.))
+                        && window.pixel_snap(result.bottom())
+                            <= window.pixel_snap(viewport.bottom()),
                     "first match below the find field: {result:?}, viewport {viewport:?}"
                 );
             };
-            ui.update(|view, _, cx| {
-                check_match(view);
+            ui.update(|view, window, cx| {
+                check_match(view, window);
                 view.detail_list
                     .state
                     .scroll_to(gpui::ListOffset::default());
@@ -1125,7 +1126,7 @@ fn opening_playlist_find_reveals_and_focuses_the_field() -> anyhow::Result<()> {
             });
             ui.frame().await;
             ui.key("tab").await;
-            ui.update(|view, _, _| check_match(view));
+            ui.update(|view, window, _| check_match(view, window));
             key(ui.window, ui.cx, "escape").await;
         }
     })
