@@ -508,9 +508,13 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
 #[ignore = "requires a native window and isolated guest data"]
 fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()> {
     use crate::app::SettingsSection::{About, General, Playback};
+    use gpui::{px, size};
 
     check_cache_window(async |mut ui| {
-        ui.update(|view, window, cx| view.open_overlay(Overlay::Settings, window, cx));
+        ui.update(|view, window, cx| {
+            window.resize(size(px(616.), px(480.)));
+            view.open_overlay(Overlay::Settings, window, cx);
+        });
         ui.frame().await;
         for (keys, focused, selected) in [
             (&["tab", "tab"][..], Some(General), General),
@@ -537,6 +541,14 @@ fn settings_categories_are_one_tab_stop_moved_with_arrows() -> anyhow::Result<()
                 assert_eq!(view.settings_section, selected, "section after {keys:?}");
             });
         }
+        ui.update(|view, _, _| assert!(view.overlay_scroll.offset().y < px(0.)));
+        for name in ["down", "down", "enter"] {
+            ui.key(name).await;
+        }
+        ui.update(|view, _, _| {
+            assert_eq!(view.settings_section, Playback);
+            assert_eq!(view.overlay_scroll.offset().y, px(0.));
+        });
         ui.key("escape").await;
         ui.key("g").await;
         ui.key(",").await;

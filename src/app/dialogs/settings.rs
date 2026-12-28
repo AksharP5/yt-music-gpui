@@ -790,7 +790,10 @@ impl Music {
                             .child(icon("forward", 24., self.theme.text))
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.settings_section = section;
+                        if view.settings_section != section {
+                            view.overlay_scroll.set_offset(Point::default());
+                            view.settings_section = section;
+                        }
                         view.settings_category_stop = None;
                         view.settings_listed = false;
                         if let Some(overlay) = &mut view.overlay {
