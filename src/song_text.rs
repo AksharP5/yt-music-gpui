@@ -28,7 +28,7 @@ pub struct Lyrics {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LyricsText {
-    Plain(String),
+    Plain(Vec<String>),
     /// Lines in playback order, each shown from its start until the next line's.
     Timed(Vec<TimedLine>),
 }
@@ -190,7 +190,7 @@ fn parse_lyrics(response: &Value) -> Result<Lyrics> {
     ensure!(!lyrics.trim().is_empty(), NO_LYRICS);
     let source = Some(text(&shelf["footer"])).filter(|line| !line.trim().is_empty());
     Ok(Lyrics {
-        text: LyricsText::Plain(lyrics),
+        text: LyricsText::Plain(lyrics.lines().map(str::to_owned).collect()),
         source,
     })
 }
@@ -325,14 +325,18 @@ mod tests {
     fn lyrics_keep_line_breaks_and_their_source_line() {
         let response = json!({"contents":{"sectionListRenderer":{"contents":[{
             "musicDescriptionShelfRenderer":{
-                "description":{"runs":[{"text":"First line\n"},{"text":"Second line\n"}]},
+                "description":{"runs":[{"text":"First line\r\n\r\n"},{"text":"Second line\n"}]},
                 "footer":{"runs":[{"text":"Source: Musixmatch"}]}
             }
         }]}}});
         assert_eq!(
             parse_lyrics(&response).unwrap(),
             Lyrics {
-                text: LyricsText::Plain("First line\nSecond line\n".into()),
+                text: LyricsText::Plain(vec![
+                    "First line".into(),
+                    String::new(),
+                    "Second line".into()
+                ]),
                 source: Some("Source: Musixmatch".into()),
             }
         );
@@ -413,7 +417,7 @@ mod tests {
                 let _ = resume.recv_blocking();
             }
             Ok(Content::Lyrics(Lyrics {
-                text: LyricsText::Plain(id),
+                text: LyricsText::Plain(vec![id]),
                 source: None,
             }))
         });
@@ -440,7 +444,7 @@ mod tests {
         let event = completed.recv_blocking().unwrap();
         assert_eq!(event.id, latest);
         assert!(
-            matches!(event.result, Ok(Content::Lyrics(value)) if value.text == LyricsText::Plain("latest".into()))
+            matches!(event.result, Ok(Content::Lyrics(value)) if value.text == LyricsText::Plain(vec!["latest".into()]))
         );
         assert!(completed.try_recv().is_err());
     }

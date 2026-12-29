@@ -4577,6 +4577,70 @@ fn hidden_lyrics_stay_idle_until_the_sheet_shows_them() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window; synthetic lyrics only"]
+fn plain_lyrics_reach_the_source_and_start_at_the_top_of_the_next_song() -> Result<()> {
+    use crate::song_text::{Lyrics, LyricsText};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let show = |music: &mut Music, id: &str, cx: &mut Context<Music>| {
+            let song = prepare_panel_song(music);
+            music.now_playing = Some(Watch {
+                lyrics: Some(id.into()),
+                ..watch_without_panels(song)
+            });
+            music.select_player_tab(PlayerTab::Lyrics, cx);
+            music.player_page.show_lyrics(
+                id,
+                Lyrics {
+                    text: LyricsText::Plain((0..203).map(|i| format!("Line {i}")).collect()),
+                    source: Some("Source: test".into()),
+                },
+            );
+            cx.notify();
+        };
+        resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
+            show(music, "first", cx)
+        });
+        ui.frame().await;
+        let pane = ui.update(|music, window, cx| {
+            window.focus(&music.focus, cx);
+            music.player_page.lyrics_follow.list.viewport_bounds()
+        });
+        ui.hover(pane.center()).await;
+        ui.key("end").await;
+        ui.update(|music, _, _| {
+            let follow = &music.player_page.lyrics_follow;
+            let source = follow
+                .list
+                .bounds_for_item(follow.list.item_count() - 1)
+                .expect("source below the last line");
+            assert!(source.top() >= pane.top() && source.bottom() <= pane.bottom());
+            let last = follow
+                .list
+                .bounds_for_item(follow.list.item_count() - 2)
+                .unwrap();
+            assert!(
+                last.top() >= pane.top() && last.bottom() <= source.top(),
+                "final three lines are visible above the source"
+            );
+            assert!(
+                (1..follow.list.item_count()).contains(&follow.rows_rendered.get()),
+                "scrolling rebuilt the whole song"
+            );
+        });
+        ui.update(|music, _, cx| show(music, "second", cx));
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            let list = &music.player_page.lyrics_follow.list;
+            assert_eq!(
+                list.bounds_for_item(0).unwrap().top(),
+                list.viewport_bounds().top()
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic lyrics only"]
 fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> {
     use crate::song_text::{Lyrics, LyricsText, TimedLine};
 
@@ -6973,7 +7037,7 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
                 follow.list.bounds_for_item(0).is_none(),
                 "far-offscreen line 0 must not be laid out"
             );
-            follow.lines_rendered.get()
+            follow.rows_rendered.get()
         });
         assert!(
             lyrics_rendered > 0 && lyrics_rendered < 45,
