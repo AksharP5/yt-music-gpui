@@ -65,10 +65,18 @@ struct SuggestionResult {
     result: anyhow::Result<Vec<Suggestion>>,
 }
 
+// A row and its buttons can stay under the pointer across replies.
+// Keep GPUI's pending click only while the same destination occupies that slot.
+struct SuggestionRow {
+    id: u64,
+    suggestion: Suggestion,
+}
+
 pub struct SearchBox {
     input: Entity<SearchInput>,
     session: Option<Arc<Session>>,
-    suggestions: Vec<Suggestion>,
+    suggestions: Vec<SuggestionRow>,
+    last_row_id: u64,
     suggestion_scroll: ScrollHandle,
     /// What the user typed. The field shows it unless a row is selected.
     typed: String,
@@ -93,7 +101,7 @@ pub struct SearchBox {
     error: Option<String>,
     /// Recent searches removed from the dropdown while the account confirms, by token:
     /// the row, where it stood and the query it answered, to put back if YouTube refuses.
-    removed: Vec<(String, usize, Suggestion, String)>,
+    removed: Vec<(String, usize, SuggestionRow, String)>,
     theme: Theme,
     jobs: LatestWorker<SuggestionInput>,
     /// When the latest request left.
@@ -151,6 +159,7 @@ impl SearchBox {
             input,
             session: None,
             suggestions: Vec::new(),
+            last_row_id: 0,
             suggestion_scroll: ScrollHandle::new(),
             typed: String::new(),
             answered: String::new(),
@@ -189,7 +198,7 @@ impl SearchBox {
     /// Whether an open suggestions dropdown currently lists an item with `url`.
     pub(crate) fn displays_thumbnail(&self, url: &str) -> bool {
         self.open
-            && self.suggestions.iter().any(|suggestion| match suggestion {
+            && self.suggestions.iter().any(|row| match &row.suggestion {
                 Suggestion::Item(item) => item.thumbnail() == Some(url),
                 Suggestion::Query { .. } => false,
             })
@@ -270,7 +279,7 @@ impl SearchBox {
     pub(crate) fn shown_queries(&self) -> Vec<&str> {
         self.suggestions
             .iter()
-            .filter_map(|suggestion| match suggestion {
+            .filter_map(|row| match &row.suggestion {
                 Suggestion::Query { query, .. } => Some(query.as_str()),
                 Suggestion::Item(_) => None,
             })
@@ -284,7 +293,7 @@ impl SearchBox {
 
     #[cfg(all(test, unix))]
     fn show_test_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
-        self.suggestions = suggestions;
+        self.replace_suggestions(suggestions, cx);
         self.answered = self.typed.trim().to_owned();
         self.open = true;
         cx.notify();
@@ -364,7 +373,11 @@ impl SearchBox {
                     query,
                     session,
                 },
-                result: Ok(self.suggestions.clone()),
+                result: Ok(self
+                    .suggestions
+                    .iter()
+                    .map(|row| row.suggestion.clone())
+                    .collect()),
             },
             window,
             cx,
@@ -425,7 +438,10 @@ impl SearchBox {
     fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         let previewing = self.selected.is_some();
         self.selected = index;
-        let shown = match index.and_then(|index| self.suggestions.get(index)) {
+        let shown = match index
+            .and_then(|index| self.suggestions.get(index))
+            .map(|row| &row.suggestion)
+        {
             Some(Suggestion::Query { query, .. }) => Some(query),
             // With no preview to undo the field already shows what the user typed, including
             // text an IME is still composing, which sends no change for `typed` to follow.
@@ -500,6 +516,28 @@ impl SearchBox {
         }
     }
 
+    fn replace_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
+        let mut rows = Vec::with_capacity(suggestions.len());
+        let mut selected = None;
+        for (index, suggestion) in suggestions.into_iter().enumerate() {
+            let id = if let Some(old) = self.suggestions.get(index)
+                && old.suggestion.same_destination(&suggestion)
+            {
+                if self.selected == Some(index) {
+                    selected = Some(index);
+                }
+                old.id
+            } else {
+                self.last_row_id += 1;
+                self.last_row_id
+            };
+            rows.push(SuggestionRow { id, suggestion });
+        }
+        self.suggestions = rows;
+        self.hovered = None;
+        self.select(selected, cx);
+    }
+
     fn received(&mut self, result: SuggestionResult, window: &Window, cx: &mut Context<Self>) {
         if !result
             .request
@@ -510,17 +548,9 @@ impl SearchBox {
         }
         match result.result {
             Ok(suggestions) => {
-                let selected = self.selected.filter(|&index| {
-                    self.suggestions
-                        .get(index)
-                        .zip(suggestions.get(index))
-                        .is_some_and(|(old, new)| old.same_destination(new))
-                });
-                self.suggestions = suggestions;
-                self.hovered = None;
+                self.replace_suggestions(suggestions, cx);
                 self.answered = result.request.query;
                 self.error = None;
-                self.select(selected, cx);
             }
             Err(error) => {
                 if auth::session_was_rejected(&error)
@@ -548,9 +578,13 @@ impl SearchBox {
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        match self.suggestions.get(index).cloned() {
-            Some(Suggestion::Query { query, .. }) => self.submit(query, cx),
-            Some(Suggestion::Item(item)) => {
+        let Some(row) = self.suggestions.get(index) else {
+            return;
+        };
+        match &row.suggestion {
+            Suggestion::Query { query, .. } => self.submit(query.clone(), cx),
+            Suggestion::Item(item) => {
+                let item = item.clone();
                 if matches!(item, Item::Track(_)) {
                     self.close(cx);
                 } else {
@@ -558,7 +592,6 @@ impl SearchBox {
                 }
                 cx.emit(SearchBoxEvent::Open(item));
             }
-            None => {}
         }
     }
 
@@ -566,14 +599,14 @@ impl SearchBox {
     /// account to forget it.
     fn remove_history(&mut self, token: String, cx: &mut Context<Self>) {
         // A reply can replace the rows between the press and the release.
-        let Some(index) = self.suggestions.iter().position(|suggestion| {
-            matches!(suggestion, Suggestion::Query { remove: Some(shown), .. } if *shown == token)
+        let Some(index) = self.suggestions.iter().position(|row| {
+            matches!(&row.suggestion, Suggestion::Query { remove: Some(shown), .. } if *shown == token)
         }) else {
             return;
         };
-        let suggestion = self.suggestions.remove(index);
+        let row = self.suggestions.remove(index);
         self.removed
-            .push((token.clone(), index, suggestion, self.answered.clone()));
+            .push((token.clone(), index, row, self.answered.clone()));
         self.hovered = None;
         self.select(None, cx);
         cx.emit(SearchBoxEvent::RemoveHistory(token));
@@ -590,12 +623,12 @@ impl SearchBox {
         else {
             return;
         };
-        let (_, index, suggestion, answered) = self.removed.remove(at);
+        let (_, index, row, answered) = self.removed.remove(at);
         if removed || answered != self.answered {
             return;
         }
         self.suggestions
-            .insert(index.min(self.suggestions.len()), suggestion);
+            .insert(index.min(self.suggestions.len()), row);
         self.select(None, cx);
         cx.notify();
     }
@@ -615,8 +648,9 @@ impl SearchBox {
         let theme = self.theme;
         let hovered = self.hovered == Some(index);
         let actions = hovered || self.selected == Some(index);
+        let id = self.suggestions[index].id;
         let row = div()
-            .id(("suggestion", index))
+            .id(("suggestion", id))
             .role(Role::ListBoxOption)
             .aria_selected(self.selected == Some(index))
             .w_full()
@@ -649,17 +683,20 @@ impl SearchBox {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, _, _, cx| {
-                    if let Some(pressed) = view.suggestions.get(index) {
-                        cx.emit(SearchBoxEvent::Press(pressed.clone()));
+                    if let Some(pressed) = view.suggestions.get(index).filter(|row| row.id == id) {
+                        cx.emit(SearchBoxEvent::Press(pressed.suggestion.clone()));
                     }
                 }),
             )
             // Like the web, a row opens on release.
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.stop_propagation();
-                view.choose(index, cx);
+                // A reply may have arrived since the last painted frame.
+                if view.suggestions.get(index).is_some_and(|row| row.id == id) {
+                    view.choose(index, cx);
+                }
             }));
-        match &self.suggestions[index] {
+        match &self.suggestions[index].suggestion {
             Suggestion::Query {
                 label,
                 bold,
