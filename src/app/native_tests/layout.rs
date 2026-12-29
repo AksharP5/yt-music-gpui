@@ -1963,12 +1963,16 @@ fn tab_returns_to_more_player_controls_after_escape() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
-fn folded_player_controls_update_without_repainting_until_opened() -> anyhow::Result<()> {
+fn folded_controls_still_refresh_next_when_repeat_all_changes() -> anyhow::Result<()> {
     use crate::media_controls::Event;
 
     check_cache_window(async |mut ui| {
+        let (player, _requests) = crate::player::record_play_requests();
         ui.update(|view, _, cx| {
-            view.library.queue.replace(page(1, false).tracks(), 0);
+            super::isolate_playback(view);
+            view.player = Some(player);
+            view.library.autoplay = false;
+            view.library.queue.replace(page(2, false).tracks(), 1);
             cx.notify();
         });
         ui.frame().await;
@@ -1986,6 +1990,12 @@ fn folded_player_controls_update_without_repainting_until_opened() -> anyhow::Re
             assert_eq!(view.library.repeat, Repeat::One);
             assert_eq!(view.player_bar.read(cx).renders, folded);
         });
+
+        ui.update(|view, _, cx| view.desktop_event(Event::LoopStatus(Repeat::All), cx));
+        ui.frame().await;
+        ui.click(point(px(137.), px(664.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| assert_eq!(view.library.queue.index, Some(0), "Next must wrap"));
 
         ui.click(point(px(878.), px(664.)), MouseButton::Left);
         ui.frame().await;

@@ -969,6 +969,9 @@ impl Music {
         if self.library.repeat == repeat {
             return;
         }
+        // The folded bar hides Repeat but still shows Next. Repeat All can enable it at the end.
+        let folded_next = (self.player_bar_shown && self.volume_bounds.get().is_empty())
+            .then(|| self.transport().can_go_next);
         self.library.repeat = repeat;
         self.save_preferences_after_input();
         self.sync_playback(cx);
@@ -976,7 +979,11 @@ impl Music {
             cx.notify();
             return;
         }
-        self.notify_player_controls(cx);
+        if self.player_bar_shown
+            && folded_next.is_none_or(|before| before != self.transport().can_go_next)
+        {
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
         // The expanded player shows mobile controls or the queue, where
         // preparing a different next track can switch its song/video version.
         if self.player_open {
@@ -1659,14 +1666,6 @@ impl Music {
         }
     }
 
-    // The volume slider and repeat button share a row. The slider has bounds
-    // even when transparent, but none when the whole row is folded away.
-    fn notify_player_controls(&self, cx: &mut Context<Self>) {
-        if self.player_bar_shown && !self.volume_bounds.get().is_empty() {
-            self.player_bar.update(cx, |_, cx| cx.notify());
-        }
-    }
-
     pub(in crate::app) fn apply_volume_change(&mut self, cx: &mut Context<Self>) {
         let volume = self.library.effective_volume();
         let failed = if let Some(player) = &self.player
@@ -1684,8 +1683,8 @@ impl Music {
             !self.player_open && !self.player_bar_shown && self.library.queue.current().is_some();
         if failed || needs_bar {
             cx.notify();
-        } else {
-            self.notify_player_controls(cx);
+        } else if self.player_bar_shown && !self.volume_bounds.get().is_empty() {
+            self.player_bar.update(cx, |_, cx| cx.notify());
         }
     }
 
