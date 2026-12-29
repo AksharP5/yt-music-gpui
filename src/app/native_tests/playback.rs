@@ -924,10 +924,25 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
                 "rewinding overrides the saved episode time"
             );
 
+            let episode = view.library.queue.current().unwrap().clone();
             view.remove_queue_track(1, cx);
+            assert_eq!(view.library.positions.get("guest", &episode), 10.);
             view.seek_by(10., cx);
             view.toggle_play(cx);
             assert_eq!(requests(), [(10., false)], "seek the remaining song");
+
+            view.stop_playback(cx);
+            let song = view.library.queue.current().unwrap().clone();
+            view.library.queue.replace(vec![song; 3], 2);
+            view.seek_current(60., cx);
+            view.remove_queue_track(0, cx);
+            assert_eq!(view.playback_position(), 60., "the selected copy remains");
+
+            view.remove_queue_track(1, cx);
+            assert_eq!(view.playback_position(), 0.);
+            view.toggle_play(cx);
+            assert_eq!(requests(), [(0., false)], "the removed copy owned the seek");
+            assert!(view.library.last_position.is_none());
         });
     })
 }
