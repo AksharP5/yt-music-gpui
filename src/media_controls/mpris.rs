@@ -140,9 +140,7 @@ pub(super) fn serve(
             )?;
         }
         previous = properties;
-        if let Some((track_id, position)) = seeked
-            && state.track_id == Some(track_id)
-        {
+        if let Some(position) = seeked {
             connection.emit_signal(None::<&str>, PATH, PLAYER, "Seeked", &(position,))?;
         }
     }
@@ -739,6 +737,23 @@ mod tests {
     }
 
     #[test]
+    fn queued_seek_does_not_follow_another_copy_of_the_same_song() {
+        let (mpris, player, _updates) = fixture();
+        let mut state = State {
+            metadata: playing().metadata,
+            ..State::default()
+        };
+        mpris.publish(state.clone());
+        state.position = 20.;
+        mpris.publish(state.clone());
+        state.playback_generation += 1;
+        state.position = 0.;
+        mpris.publish(state);
+        assert_eq!(player.position(), 0);
+        assert!(mpris.published.lock().unwrap().seeked.is_none());
+    }
+
+    #[test]
     fn metadata_survives_backend_reload_and_stop_and_seeked_requires_current_load() {
         let (mpris, player, updates) = fixture();
         let mut state = playing();
@@ -765,7 +780,7 @@ mod tests {
         updates.try_recv().unwrap();
         assert_eq!(
             mpris.published.lock().unwrap().seeked.take(),
-            Some((8, 20_000_000))
+            Some(20_000_000)
         );
         state.playback = PlaybackStatus::Stopped;
         state.track_id = None;
