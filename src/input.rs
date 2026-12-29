@@ -1262,7 +1262,11 @@ impl Rows {
 
     fn index_at(&self, content: &str, index: usize, x: Pixels) -> usize {
         let row = self.row(index);
-        let stops = row.start - row.line_start..=self.row_end(content, row) - row.line_start;
+        let end = self.row_end(content, row);
+        if end <= row.start {
+            return end;
+        }
+        let stops = row.start - row.line_start..=end - row.line_start;
         let offset = row.line_start + self.carets[row.line].closest(row.start_x + x, stops);
         content.floor_char_boundary(offset)
     }
@@ -2012,6 +2016,12 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
         input.move_to(TEXT.len(), cx);
         input.delete_to_start(&DeleteToStart, window, cx);
         assert_eq!(input.value(), format!("{FIRST}\n"));
+
+        // A paste and Down can arrive before the shorter text has been painted.
+        input.select_all_text(cx);
+        input.replace_text_in_range(None, "one two three é", window, cx);
+        input.down(&Down, window, cx);
+        assert_eq!(input.cursor_offset(), "one two three é".len());
 
         input.set_value(TEXT.into(), cx);
         input.newline(&Newline, window, cx);
