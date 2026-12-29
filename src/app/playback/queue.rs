@@ -726,7 +726,16 @@ impl Music {
                     self.clear_queue(cx);
                     return;
                 }
-                self.save();
+                // Local shuffle loads every page in succession. Sharing a snapshot
+                // on each page forces the next one to copy the whole queue.
+                if !self.queue_source.loading() {
+                    self.save();
+                } else if self.shuffle_checkpoint.is_none() {
+                    self.shuffle_checkpoint = Some(cx.spawn(async |view, cx| {
+                        cx.background_executor().timer(Duration::from_secs(5)).await;
+                        let _ = view.update(cx, |view, _| view.save());
+                    }));
+                }
                 if let Some(intent) = self.take_queue_advance() {
                     self.advance_queue(intent, cx);
                 } else {

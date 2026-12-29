@@ -831,6 +831,12 @@ impl Worker {
         Ok(())
     }
 
+    pub fn loading(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| matches!(source.state, State::Loading(_)))
+    }
+
     pub fn can_continue(&self) -> bool {
         self.source.is_some()
     }

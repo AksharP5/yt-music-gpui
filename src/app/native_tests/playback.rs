@@ -3228,6 +3228,60 @@ fn quitting_mid_skip_restores_the_last_song_without_adding_it_to_history() -> Re
 
 #[test]
 #[ignore = "requires an isolated native window and synthetic queue"]
+fn quitting_during_shuffle_restores_the_partial_order() -> Result<()> {
+    use crate::library::{LibraryWriter, Store};
+    let (send, order) = std::sync::mpsc::channel();
+    super::navigation::check_cache_window(async move |mut ui| {
+        let mut pages = [
+            continuation_page(3..6, Some("last")),
+            continuation_page(6..9, None),
+        ]
+        .into_iter();
+        let (source, events) =
+            crate::queue_source::Worker::with_page_loader(move || Ok(pages.next().unwrap()));
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.queue_source = source;
+            view.queue_source.replace_queue(
+                &mut view.library.queue,
+                &continuation_page(0..3, Some("next")),
+                1,
+                PageRequest::Collection("VLPLnative".into()),
+                None,
+            );
+            view.playback = Playback::Stopped;
+            let (store, _) = Store::load().unwrap();
+            view.store = Some(LibraryWriter::new(store).0);
+            window.focus(&view.focus, cx);
+        });
+        ui.key("s").await;
+        ui.update(|view, _, _| assert!(view.library.queue.shuffled));
+        let event = events.recv().await.unwrap();
+        ui.update(|view, _, cx| {
+            view.queue_source_result(event, cx);
+            send.send(view.library.queue.tracks.clone()).unwrap();
+        });
+    })?;
+    let (_, saved) = Store::load()?;
+    let expected = order.recv()?;
+    assert!(saved.queue.shuffled && saved.queue.incomplete);
+    assert_eq!(saved.queue.index, Some(1));
+    assert_eq!(saved.queue.tracks.len(), 6);
+    assert!(
+        saved
+            .queue
+            .tracks
+            .iter()
+            .map(|track| &track.id)
+            .eq(expected.iter().map(|track| &track.id))
+    );
+    assert!(saved.queue.source.is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated native window and synthetic queue"]
 fn restored_likes_only_save_when_the_queue_changes() -> Result<()> {
     use crate::library::{LibraryWriter, Store};
     super::navigation::check_cache_window(async |mut ui| {
