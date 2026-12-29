@@ -301,6 +301,16 @@ fn random_temp_name() -> Result<String> {
 }
 
 fn atomic_write_safe(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+    sync_parent(replace_file(path, content, mode)?, path)
+}
+
+fn sync_parent(dir: fs::File, path: &Path) -> Result<()> {
+    dir.sync_all()
+        .with_context(|| format!("Could not sync the directory containing {}", path.display()))
+}
+
+/// Return the open parent directory once the new file is visible.
+fn replace_file(path: &Path, content: &[u8], mode: u32) -> Result<fs::File> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("File has no parent directory: {}", path.display()))?;
@@ -347,9 +357,6 @@ fn atomic_write_safe(path: &Path, content: &[u8], mode: u32) -> Result<()> {
         {
             return Err(io::Error::last_os_error().into());
         }
-        if unsafe { libc::fsync(dir_fd.as_raw_fd()) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
         Ok(())
     })();
 
@@ -358,7 +365,8 @@ fn atomic_write_safe(path: &Path, content: &[u8], mode: u32) -> Result<()> {
             libc::unlinkat(dir_fd.as_raw_fd(), c_tmp.as_ptr(), 0);
         }
     }
-    write_result.with_context(|| format!("Could not write {}", path.display()))
+    write_result.with_context(|| format!("Could not write {}", path.display()))?;
+    Ok(dir_fd.into())
 }
 
 fn load_and_validate_manifest(paths: &InstallPaths) -> Result<(Manifest, Vec<u8>)> {
@@ -771,7 +779,7 @@ struct FilePlan {
     rollback_original: Option<(Vec<u8>, u32)>,
 }
 
-type WriteFileFn<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> Result<()>;
+type WriteFileFn<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> Result<fs::File>;
 type VerifyBinaryFn<'a> = &'a dyn Fn(&Path, &[u8], Version) -> Result<()>;
 
 fn verify_installed_binary(path: &Path, manifest: &Manifest) -> Result<()> {
@@ -873,39 +881,40 @@ fn apply_staged_files(
         }
     }
 
-    let mut applied: Vec<&FilePlan> = Vec::new();
-    for plan in &plans {
+    let write_manifest = |manifest: &Manifest, write: WriteFileFn<'_>| {
+        let dir = write(&paths.manifest, &serde_json::to_vec(manifest)?, 0o600)?;
+        sync_parent(dir, &paths.manifest)
+    };
+    let mut applied = 0;
+    let result = plans.iter().try_for_each(|plan| {
         let mut entry = ManifestEntry {
             path: plan.dest.to_string_lossy().into_owned(),
             sha256: plan.new_sha256.clone(),
             previous_sha256: plan.previous_hash_for_phase.clone(),
         };
         manifest.insert(plan.name.to_owned(), entry.clone());
-        let phase1_json = serde_json::to_vec(manifest)?;
-        if let Err(error) = write_fn(&paths.manifest, &phase1_json, 0o600) {
-            rollback(paths, &applied, manifest, original_manifest_raw);
-            return Err(error);
-        }
-        if let Err(error) = write_fn(&plan.dest, &plan.content, plan.mode) {
-            rollback(paths, &applied, manifest, original_manifest_raw);
-            return Err(error);
-        }
-        applied.push(plan);
+        write_manifest(manifest, write_fn)?;
+
+        let dir = write_fn(&plan.dest, &plan.content, plan.mode)?;
+        // A failed directory sync does not undo the rename.
+        applied += 1;
+        sync_parent(dir, &plan.dest)?;
+
         if entry.previous_sha256.take().is_some() {
             manifest.insert(plan.name.to_owned(), entry);
-            let phase2_json = serde_json::to_vec(manifest)?;
-            if let Err(error) = write_fn(&paths.manifest, &phase2_json, 0o600) {
-                rollback(paths, &applied, manifest, original_manifest_raw);
-                return Err(error);
-            }
+            write_manifest(manifest, write_fn)?;
         }
+        Ok(())
+    });
+    if result.is_err() {
+        rollback(paths, &plans[..applied], manifest, original_manifest_raw);
     }
-    Ok(())
+    result
 }
 
 fn rollback(
     paths: &InstallPaths,
-    applied: &[&FilePlan],
+    applied: &[FilePlan],
     manifest: &mut Manifest,
     original_manifest_raw: &[u8],
 ) {
@@ -1053,7 +1062,7 @@ pub fn install_release(version: Version) -> Result<()> {
     let path_env = std::env::var_os("PATH");
     let client = download_client()?;
 
-    let mut write_file = atomic_write_safe;
+    let mut write_file = replace_file;
     let mut hooks = InstallHooks {
         client,
         api_base: GITHUB_API_BASE,
@@ -1334,7 +1343,7 @@ mod tests {
             assert!(stage.starts_with(&private), "{}", stage.display());
             verify_staged_binary(stage, bytes, version)
         };
-        let mut write_file = atomic_write_safe;
+        let mut write_file = replace_file;
         let mut hooks = InstallHooks {
             client: &client,
             api_base: &format!("{base}/api"),
@@ -1389,7 +1398,7 @@ mod tests {
             &commit_sha,
             &tag_sha,
         ));
-        let mut write_file = atomic_write_safe;
+        let mut write_file = replace_file;
         let mut hooks = InstallHooks {
             client: &client,
             api_base: &format!("{bad_sha_base}/api"),
@@ -1552,7 +1561,7 @@ mod tests {
             if path == bin {
                 bail!("simulated disk full");
             }
-            atomic_write_safe(path, content, mode)
+            replace_file(path, content, mode)
         };
         assert!(install(None, &mut full_disk).is_err());
         assert_eq!(
@@ -1567,8 +1576,7 @@ mod tests {
         fs::create_dir(&system).unwrap();
         atomic_write_safe(&system.join("deno"), &old_deno, 0o755).unwrap();
         fs::remove_file(paths.target("deno").unwrap()).unwrap();
-        let with_system_deno =
-            || install(Some(system.clone().into()), &mut atomic_write_safe).unwrap();
+        let with_system_deno = || install(Some(system.clone().into()), &mut replace_file).unwrap();
         with_system_deno();
 
         assert_eq!(fs::read(&bin).unwrap(), new_bin);
@@ -1589,7 +1597,7 @@ mod tests {
         let mode = || fs::metadata(ytdlp).unwrap().permissions().mode() & 0o777;
         assert!(install(None, &mut full_disk).is_err());
         assert_eq!(mode(), 0o600);
-        install(None, &mut atomic_write_safe).unwrap();
+        install(None, &mut replace_file).unwrap();
         assert_eq!(mode(), 0o755);
 
         // With the same yt-dlp, a compatible system Deno can be older than the pin.
@@ -1630,11 +1638,11 @@ mod tests {
 
         // 1. Mid-install failure writing the binary rolls back already-updated svg and manifest
         let bin_target = bin.clone();
-        let mut failing_write = move |path: &Path, content: &[u8], mode: u32| -> Result<()> {
+        let mut failing_write = move |path: &Path, content: &[u8], mode: u32| -> Result<fs::File> {
             if path == bin_target.as_path() {
                 bail!("simulated disk full on binary replacement");
             }
-            atomic_write_safe(path, content, mode)
+            replace_file(path, content, mode)
         };
         let mut hooks = InstallHooks {
             client: &client,
@@ -1674,7 +1682,7 @@ mod tests {
             0o600,
         )
         .unwrap();
-        let mut ok_write = atomic_write_safe;
+        let mut ok_write = replace_file;
         let mut hooks = InstallHooks {
             client: &client,
             api_base: &format!("{base}/api"),
@@ -1694,6 +1702,41 @@ mod tests {
         atomic_write_safe(&bin, b"custom-user-binary", 0o755).unwrap();
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
         assert!(err.to_string().contains("modified outside the installer"));
+    }
+
+    #[test]
+    fn a_sync_failure_after_binary_replacement_restores_a_retryable_install() {
+        let (_root, paths, bin) = setup_fake_home(b"old helper", "2.9.8");
+        let (mut manifest, original) = load_and_validate_manifest(&paths).unwrap();
+        let old_bin = fs::read(&bin).unwrap();
+        let staged = BTreeMap::from([("yt-music-gpui".into(), b"new binary".to_vec())]);
+
+        let result = apply_staged_files(
+            &paths,
+            staged,
+            &mut manifest,
+            &original,
+            &mut |path, data, mode| {
+                let dir = replace_file(path, data, mode)?;
+                if path == bin {
+                    // Linux rejects fsync on /dev/null.
+                    return Ok(fs::File::open("/dev/null")?);
+                }
+                Ok(dir)
+            },
+        );
+        assert_eq!(
+            result
+                .unwrap_err()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::EINVAL)
+        );
+        let (restored, _) = load_and_validate_manifest(&paths).unwrap();
+        verify_installed_binary(&bin, &restored)
+            .expect("an update retry must accept the installed app");
+        assert_eq!(fs::read(&bin).unwrap(), old_bin);
     }
 
     #[test]
@@ -1720,22 +1763,23 @@ mod tests {
         let bin_target = bin.clone();
         let manifest_target = paths.manifest.clone();
         let mut bin_written = false;
-        let mut failing_phase2 = move |path: &Path, content: &[u8], mode: u32| -> Result<()> {
-            if bin_written && path == manifest_target.as_path() {
-                // Make the binary's parent directory unsafe before failing Phase 2 so
-                // rollback's `atomic_write_safe` cannot restore the old binary.
-                fs::set_permissions(
-                    &bin_dir,
-                    fs::Permissions::from_mode(orig_bin_dir_mode | 0o020),
-                )?;
-                bail!("simulated phase 2 manifest write failure");
-            }
-            atomic_write_safe(path, content, mode)?;
-            if path == bin_target.as_path() {
-                bin_written = true;
-            }
-            Ok(())
-        };
+        let mut failing_phase2 =
+            move |path: &Path, content: &[u8], mode: u32| -> Result<fs::File> {
+                if bin_written && path == manifest_target.as_path() {
+                    // Make the binary's parent directory unsafe before failing Phase 2 so
+                    // rollback's `atomic_write_safe` cannot restore the old binary.
+                    fs::set_permissions(
+                        &bin_dir,
+                        fs::Permissions::from_mode(orig_bin_dir_mode | 0o020),
+                    )?;
+                    bail!("simulated phase 2 manifest write failure");
+                }
+                let dir = replace_file(path, content, mode)?;
+                if path == bin_target.as_path() {
+                    bin_written = true;
+                }
+                Ok(dir)
+            };
         let mut hooks = InstallHooks {
             client: &client,
             api_base: &format!("{base}/api"),
@@ -1770,7 +1814,7 @@ mod tests {
         );
 
         // The next update recovers, including the files that were rolled back.
-        let mut ok_write = atomic_write_safe;
+        let mut ok_write = replace_file;
         let mut hooks = InstallHooks {
             client: &client,
             api_base: &format!("{base}/api"),
@@ -1793,7 +1837,7 @@ mod tests {
         let (_root, paths, bin) = setup_fake_home(b"older-ytdlp", "2.9.7");
         let path_env = std::env::var_os("PATH");
         let client = download_client().unwrap();
-        let mut write_file = atomic_write_safe;
+        let mut write_file = replace_file;
         let mut hooks = InstallHooks {
             client,
             api_base: GITHUB_API_BASE,
