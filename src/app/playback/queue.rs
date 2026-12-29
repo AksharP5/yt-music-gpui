@@ -1398,6 +1398,7 @@ impl Music {
                 queue.index = None;
             }
             self.finish_listening(false);
+            self.forget_last_position();
             let playback = self
                 .pending_advance
                 .take()
