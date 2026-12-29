@@ -803,8 +803,7 @@ impl Music {
         self.autoplay_tracks.drain(..index);
         let selected = self.library.queue.tracks.len();
         self.library.queue.tracks_mut().push(Arc::new(track));
-        self.library.queue.select(selected);
-        self.play_current(cx);
+        self.play_queue_row(selected, cx);
     }
 
     pub(in crate::app) fn remove_recommendation(&mut self, id: &str, cx: &mut Context<Self>) {

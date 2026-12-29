@@ -670,6 +670,10 @@ impl Music {
     ) {
         self.finish_listening(false);
         self.listening.restored = None;
+        if start.is_none() {
+            // A new row can have the same song ID as the one that just finished.
+            self.library.last_position = None;
+        }
         if let Some(resume) = self
             .account_operation
             .as_mut()
