@@ -1587,7 +1587,11 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
             "Clearing must not request guest history"
         );
 
+        type_with_suggestions(window, ui.cx).await;
+        ui.key(crate::input::secondary!("a")).await;
         ui.key("r").await;
+        ui.key("down").await;
+        assert_eq!(field(window, ui.cx), "first suggestion");
         ui.update(|music, window, cx| {
             music.search.update(cx, |search, cx| {
                 search.fail_suggestions(None, anyhow::anyhow!("dns error"), window, cx);
@@ -1597,8 +1601,11 @@ fn focusing_the_empty_field_shows_only_an_accounts_recent_searches() -> anyhow::
         assert_eq!(field(window, ui.cx), "r");
         assert!(
             !dropdown(ui.cx),
-            "An offline query must not leave a blank tray"
+            "A failed query must clear older suggestions"
         );
+        ui.key("down").await;
+        ui.key("enter").await;
+        assert_eq!(searched(window, ui.cx), "r");
     })
 }
 

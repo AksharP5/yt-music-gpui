@@ -396,7 +396,7 @@ impl SearchBox {
             SuggestionResult {
                 request: SuggestionRequest {
                     id: self.jobs.generation(),
-                    query: self.input.read(cx).value().trim().to_owned(),
+                    query: self.typed.trim().to_owned(),
                     session,
                 },
                 result: Err(error.into()),
@@ -414,6 +414,11 @@ impl SearchBox {
 
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.cancel_requests();
+        self.clear_suggestions(cx);
+        cx.notify();
+    }
+
+    fn clear_suggestions(&mut self, cx: &mut Context<Self>) {
         if !self.suggestions.is_empty() || self.error.is_some() {
             self.suggestion_scroll = ScrollHandle::new();
         }
@@ -423,7 +428,6 @@ impl SearchBox {
         self.removed.clear();
         self.error = None;
         self.select(None, cx);
-        cx.notify();
     }
 
     /// Close the suggestions and put the typed text back, keeping the suggestions.
@@ -511,9 +515,17 @@ impl SearchBox {
             .submit((query.to_owned(), self.session.clone()))
             .is_none()
         {
-            self.error = Some("The search suggestions connection stopped".into());
+            self.suggestions_failed("The search suggestions connection stopped".into(), cx);
             cx.notify();
         }
+    }
+
+    fn suggestions_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        // A previous query's rows can be previewed while waiting, but not after failure.
+        if self.answered != self.typed.trim() {
+            self.clear_suggestions(cx);
+        }
+        self.error = (!crate::app::is_offline(&message)).then_some(message);
     }
 
     fn replace_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
@@ -559,9 +571,8 @@ impl SearchBox {
                     cx.emit(SearchBoxEvent::SessionRejected(session));
                 }
                 // Missing recent searches leave the box closed, as having none does.
-                if !result.request.query.is_empty() {
-                    let message = format!("{error:#}");
-                    self.error = (!crate::app::is_offline(&message)).then_some(message);
+                if !result.request.query.is_empty() && result.request.query == self.typed.trim() {
+                    self.suggestions_failed(format!("{error:#}"), cx);
                 }
             }
         }
