@@ -4471,10 +4471,33 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
     })
 }
 
+fn finish_loading_playlist(
+    view: &mut Music,
+    songs: &[crate::catalog::Track],
+    cx: &mut Context<Music>,
+) -> Vec<String> {
+    use crate::watch::Watch;
+
+    let jobs = view.playback_jobs.captured();
+    let job = std::iter::from_fn(|| jobs.try_recv().ok()).last().unwrap();
+    let reply = job.watch_result(Ok(Watch {
+        current: Some(songs[1].clone()),
+        current_index: Some(0),
+        queue: songs[1..3].to_vec(),
+        ..Watch::default()
+    }));
+    view.playback_result(reply, cx);
+    view.library
+        .queue
+        .iter()
+        .map(|track| track.title.clone())
+        .collect()
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn songs_added_while_a_playlist_loads_join_its_queue() -> Result<()> {
-    use crate::{library::QueuePlace, watch::Watch};
+    use crate::library::QueuePlace;
 
     check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
@@ -4490,23 +4513,39 @@ fn songs_added_while_a_playlist_loads_join_its_queue() -> Result<()> {
             view.add_to_queue(QueuePlace::Next, vec![songs[4].clone()], cx);
             // A later metadata update for the old queue must not change the pending additions.
             view.library.queue.track_mut(1).title = "Old queue title".into();
-            let jobs = view.playback_jobs.captured();
-            let job = std::iter::from_fn(|| jobs.try_recv().ok()).last().unwrap();
-            let reply = job.watch_result(Ok(Watch {
-                current: Some(songs[1].clone()),
-                current_index: Some(0),
-                queue: songs[1..3].to_vec(),
-                ..Watch::default()
-            }));
-            view.playback_result(reply, cx);
-            let titles: Vec<_> = view
-                .library
-                .queue
-                .tracks
-                .iter()
-                .map(|track| track.title.as_str())
-                .collect();
+            let titles = finish_loading_playlist(view, &songs, cx);
             assert_eq!(titles, ["Song 2", "Song 5", "Song 3", "Song 4"]);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn removing_a_pending_addition_keeps_only_the_other_occurrences() -> Result<()> {
+    use crate::library::QueuePlace;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let songs = view.page.tracks();
+            let repeated = Arc::new(songs[3].clone());
+            for (removed, expected) in [
+                (1, vec!["Song 2", "Song 3", "Song 4"]),
+                (2, vec!["Song 2", "Song 4", "Song 3", "Song 4"]),
+                (3, vec!["Song 2", "Song 4", "Song 3"]),
+            ] {
+                view.library.queue.replace(vec![songs[0].clone()], 0);
+                view.add_to_queue(QueuePlace::End, [repeated.clone()], cx);
+                view.start_queue(super::playlist("PLloading"), cx);
+                view.add_to_queue(QueuePlace::End, [repeated.clone()], cx);
+                view.add_to_queue(QueuePlace::Next, [repeated.clone()], cx);
+                view.library.queue.track_mut(1).title = "Updated title".into();
+                view.remove_queue_track(removed, cx);
+
+                let titles = finish_loading_playlist(view, &songs, cx);
+                assert_eq!(titles, expected, "removed occurrence at {removed}");
+            }
         });
     })
 }

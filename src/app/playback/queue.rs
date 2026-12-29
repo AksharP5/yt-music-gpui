@@ -131,6 +131,7 @@ impl Music {
             id
         } else {
             self.discard_pending_playback();
+            self.discard_pending_watch();
             self.watch_pending = Some(PendingSongRead::new(query.clone()));
             self.playback_generation.fetch_add(1, Ordering::Relaxed) + 1
         };
@@ -149,7 +150,7 @@ impl Music {
                     self.radio_request = None;
                 }
             } else {
-                self.watch_pending = None;
+                self.discard_pending_watch();
                 self.open_player_on_queue = false;
                 if self.library.queue.current().is_none() {
                     self.close_player_page();
@@ -167,9 +168,14 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    pub(in crate::app) fn discard_pending_watch(&mut self) -> Option<PlaybackQuery> {
+        self.library.queue.additions = None;
+        self.watch_pending.take().map(|pending| pending.request)
+    }
+
     pub(in crate::app) fn cancel_playback_lookup(&mut self) {
         self.playback_generation.fetch_add(1, Ordering::Relaxed);
-        self.watch_pending = None;
+        self.discard_pending_watch();
         self.drop_song_link();
         self.discard_pending_playback();
     }
@@ -327,12 +333,13 @@ impl Music {
                         self.account_operation,
                         Some(AccountOperation::Refreshing { .. })
                     ) {
-                        self.watch_pending = None;
+                        self.discard_pending_watch();
                         self.notify_playback(cx);
                         return;
                     }
                 }
                 let pending = self.watch_pending.take();
+                let additions = self.library.queue.additions.take();
                 let advance = if update != QueueUpdate::Preserve {
                     self.take_queue_advance()
                 } else {
@@ -398,8 +405,8 @@ impl Music {
                                 &watch,
                                 session,
                             );
-                            for (place, tracks) in pending.into_iter().flat_map(|read| read.added) {
-                                self.library.queue.add(place, tracks);
+                            if let Some(additions) = additions {
+                                additions.replay(&mut self.library.queue);
                             }
                             self.pending_advance = None;
                             self.autoplay_seeded = true;
@@ -1250,12 +1257,14 @@ impl Music {
         if place == QueuePlace::Next {
             self.cancel_queue_drag();
         }
-        let added = self.library.queue.add(place, tracks);
-        if let Some(pending) = &mut self.watch_pending
-            && pending.request.replaces_queue()
+        if self
+            .watch_pending
+            .as_ref()
+            .is_some_and(|pending| pending.request.replaces_queue())
         {
-            pending.added.push((place, added.to_vec()));
+            self.library.queue.additions.get_or_insert_default();
         }
+        self.library.queue.add(place, tracks);
         self.queue_changed(cx);
     }
 

@@ -329,7 +329,7 @@ pub struct LastPosition {
     pub duration: Option<f64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueuePlace {
     /// After the playing song.
     Next,
@@ -371,6 +371,40 @@ pub struct Queue {
     /// a song and its video keeps the same row.
     #[serde(skip)]
     pub(crate) arrangement: u64,
+    #[serde(skip)]
+    pub(crate) additions: Option<Arc<QueueAdditions>>,
+}
+
+/// Additions that should also appear in a replacement queue once it arrives.
+/// Several rows can refer to the same song, even to the same Arc.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct QueueAdditions {
+    batches: Vec<(QueuePlace, Vec<Option<Arc<Track>>>)>,
+    rows: Vec<Option<(usize, usize)>>,
+}
+
+impl QueueAdditions {
+    fn insert(&mut self, place: QueuePlace, at: usize, tracks: &[Arc<Track>]) {
+        let batch = self.batches.len();
+        self.batches
+            .push((place, tracks.iter().cloned().map(Some).collect()));
+        // Rows beyond the last addition need no slots until they move.
+        if at > self.rows.len() {
+            self.rows.reserve(at + tracks.len() - self.rows.len());
+            self.rows.resize(at, None);
+        }
+        self.rows
+            .splice(at..at, (0..tracks.len()).map(|i| Some((batch, i))));
+    }
+
+    pub(crate) fn replay(&self, queue: &mut Queue) {
+        for (place, tracks) in &self.batches {
+            let mut tracks = tracks.iter().flatten().cloned().peekable();
+            if tracks.peek().is_some() {
+                queue.add(*place, tracks);
+            }
+        }
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -405,6 +439,7 @@ impl Queue {
 
     pub(crate) fn replace_tracks(&mut self, tracks: SharedTracks, selected: usize) {
         self.tracks = tracks;
+        self.additions = None;
         self.index = (selected < self.tracks.len()).then_some(selected);
         self.arrangement += 1;
         self.incomplete = false;
@@ -424,6 +459,9 @@ impl Queue {
     pub(crate) fn replace_upcoming(&mut self, upcoming: Vec<Track>) {
         let kept = self.index.map_or(0, |index| index + 1);
         self.placed = self.placed.min(kept);
+        if let Some(additions) = &mut self.additions {
+            Arc::make_mut(additions).rows.truncate(kept);
+        }
         self.arrangement += 1;
         let tracks = self.tracks_mut();
         tracks.truncate(kept);
@@ -539,6 +577,14 @@ impl Queue {
         }
         let was_current = self.index == Some(index);
         self.tracks_mut().remove(index);
+        if let Some(additions) = &mut self.additions {
+            let additions = Arc::make_mut(additions);
+            if index < additions.rows.len()
+                && let Some((batch, row)) = additions.rows.remove(index)
+            {
+                additions.batches[batch].1[row] = None;
+            }
+        }
         self.arrangement += 1;
         if index < self.placed {
             self.placed -= 1;
@@ -559,6 +605,12 @@ impl Queue {
         let tracks = self.tracks_mut();
         let track = tracks.remove(from);
         tracks.insert(to, track);
+        if let Some(additions) = &mut self.additions {
+            let rows = &mut Arc::make_mut(additions).rows;
+            rows.resize(self.tracks.len(), None);
+            let added = rows.remove(from);
+            rows.insert(to, added);
+        }
         self.index = self.index.map(|current| match current {
             i if i == from => to,
             i if from < i && i <= to => i - 1,
@@ -569,28 +621,30 @@ impl Queue {
         true
     }
 
-    /// Return the inserted songs so a pending replacement queue can keep the same additions.
     pub fn add(
         &mut self,
         place: QueuePlace,
         tracks: impl IntoIterator<Item = impl Into<Arc<Track>>>,
-    ) -> &[Arc<Track>] {
+    ) {
         let tracks = tracks.into_iter().map(Into::into);
         let before = self.tracks.len();
-        match place {
+        let at = match place {
             QueuePlace::Next => {
                 let at = self.index.map_or(0, |i| i + 1);
                 self.tracks_mut().splice(at..at, tracks);
-                let count = self.tracks.len() - before;
                 self.arrangement += 1;
-                self.placed = self.placed.max(at) + count;
-                &self.tracks[at..at + count]
+                self.placed = self.placed.max(at) + (self.tracks.len() - before);
+                at
             }
             QueuePlace::End => {
                 self.tracks_mut().extend(tracks);
                 self.placed = self.tracks.len();
-                &self.tracks[before..]
+                before
             }
+        };
+        if let Some(additions) = &mut self.additions {
+            let count = self.tracks.len() - before;
+            Arc::make_mut(additions).insert(place, at, &self.tracks[at..at + count]);
         }
     }
 
@@ -625,7 +679,11 @@ impl Queue {
             return;
         }
         self.arrangement += 1;
-        let tracks = self.tracks_mut();
+        let tracks = Arc::make_mut(&mut self.tracks);
+        let mut additions = self.additions.as_mut().map(Arc::make_mut);
+        if let Some(added) = &mut additions {
+            added.rows.resize(tracks.len(), None);
+        }
         let mut seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -638,6 +696,9 @@ impl Queue {
             seed ^= seed << 17;
             let j = start + seed as usize % (i - start + 1);
             tracks.swap(i, j);
+            if let Some(added) = &mut additions {
+                added.rows.swap(i, j);
+            }
         }
     }
 }
@@ -2245,6 +2306,25 @@ mod tests {
 
     fn page() -> Vec<Track> {
         (0..80).map(|n| track(&format!("p{n}"))).collect()
+    }
+
+    #[test]
+    fn removing_a_moved_song_after_shuffle_cancels_just_its_addition() {
+        let mut queue = shuffled_page_queue();
+        queue.additions = Some(Arc::default());
+        queue.add(QueuePlace::End, [track("a"), track("b"), track("c")]);
+        queue.add(QueuePlace::Next, [track("next")]);
+        queue.shuffle_upcoming();
+        queue.append_source(page());
+
+        let b = queue.iter().position(|song| song.id == "b").unwrap();
+        let moved = if b == 1 { 2 } else { 1 };
+        queue.move_track(b, moved);
+        queue.remove(moved);
+        let additions = queue.additions.take().unwrap();
+        queue.replace([track("first"), track("second")], 0);
+        additions.replay(&mut queue);
+        assert_eq!(ids(&queue), ["first", "next", "second", "a", "c"]);
     }
 
     #[test]
