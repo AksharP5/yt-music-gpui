@@ -957,7 +957,71 @@ struct TextElement {
     input: Entity<SearchInput>,
 }
 
+#[derive(PartialEq)]
+struct Wrap {
+    text: SharedString,
+    style: gpui::TextStyle,
+    font_size: Pixels,
+    scale: f32,
+}
+
+impl Wrap {
+    fn new(input: &SearchInput, window: &Window) -> Self {
+        let mut style = window.text_style();
+        let (text, color) = input.display_text(style.color);
+        style.color = color;
+        Self {
+            text,
+            font_size: style.font_size.to_pixels(window.rem_size()),
+            style,
+            scale: window.scale_factor(),
+        }
+    }
+
+    fn previous<'a>(
+        &self,
+        input: &'a SearchInput,
+        line_height: Pixels,
+    ) -> Option<(Pixels, &'a Rows)> {
+        let rows = input.rows.as_ref()?;
+        (rows.line_height == line_height && rows.wrap.as_deref() == Some(self))
+            .then_some((input.last_bounds?.size.width, rows))
+    }
+
+    fn lines(&self, width: Pixels, window: &Window) -> impl Iterator<Item = WrappedLine> {
+        let run = self.style.to_run(self.text.len());
+        window
+            .text_system()
+            .shape_text(self.text.clone(), self.font_size, &[run], Some(width), None)
+            .unwrap_or_default()
+            .into_iter()
+    }
+
+    fn measure(&self, width: Pixels, window: &Window) -> usize {
+        if let Some(ranges) = editor_rows(&self.text, &self.style, width, window) {
+            return ranges.len();
+        }
+        self.lines(width, window)
+            .map(|line| line.wrap_boundaries().len() + 1)
+            .sum()
+    }
+
+    fn shape(self, width: Pixels, window: &Window) -> Rows {
+        let mut rows = if let Some(ranges) = editor_rows(&self.text, &self.style, width, window) {
+            let run = self.style.to_run(self.text.len());
+            Rows::from_ranges(&self.text, ranges, self.font_size, run, window)
+        } else {
+            Rows::new(self.lines(width, window), window.line_height())
+        };
+        if matches!(rows.text, Lines::Wrapped { .. }) {
+            rows.wrap = Some(Box::new(self));
+        }
+        rows
+    }
+}
+
 struct PrepaintState {
+    /// Scrolling and selection can reuse the rows on screen.
     rows: Option<Rows>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
@@ -966,6 +1030,7 @@ struct PrepaintState {
 
 struct Rows {
     text: Lines,
+    wrap: Option<Box<Wrap>>,
     /// Each line's caret positions, in the order of its lines.
     carets: Vec<Carets>,
     line_height: Pixels,
@@ -999,6 +1064,7 @@ impl Rows {
         Self {
             carets: vec![Carets::new(&line, &line.text, 0)],
             text: Lines::Single(line),
+            wrap: None,
             line_height,
         }
     }
@@ -1060,6 +1126,7 @@ impl Rows {
         }
         Self {
             text: Lines::Wrapped { lines, rows },
+            wrap: None,
             carets,
             line_height: window.line_height(),
         }
@@ -1103,6 +1170,7 @@ impl Rows {
                 .map(|line| Carets::new(&line.unwrapped_layout, &line.text, 0))
                 .collect(),
             text: Lines::Wrapped { lines, rows },
+            wrap: None,
             line_height,
         }
     }
@@ -1247,11 +1315,19 @@ impl Rows {
             }
             Lines::Wrapped { lines, .. } => {
                 let mut origin = origin;
+                let clip = window.content_mask().bounds;
                 for line in lines {
-                    if let Err(error) = line.paint(origin, height, align, None, window, cx) {
+                    // Leave room for tall glyphs just above or below the field.
+                    if origin.y > clip.bottom() + height {
+                        break;
+                    }
+                    let bottom = origin.y + height * (line.wrap_boundaries().len() + 1) as f32;
+                    if bottom >= clip.top() - height
+                        && let Err(error) = line.paint(origin, height, align, None, window, cx)
+                    {
                         eprintln!("Could not draw the text: {error:#}");
                     }
-                    origin.y += height * (line.wrap_boundaries().len() + 1) as f32;
+                    origin.y = bottom;
                 }
             }
         }
@@ -1454,41 +1530,25 @@ impl Element for TextElement {
             return (window.request_layout(style, [], cx), ());
         }
         // A multi-line field is as tall as its wrapped text, up to MAX_ROWS.
-        let (text, _) = input.display_text(input.theme.text);
-        let text_style = window.text_style();
-        let font = text_style.font();
-        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let wrap = Wrap::new(input, window);
         let line_height = window.line_height();
+        let previous = wrap
+            .previous(input, line_height)
+            .map(|(width, rows)| (width, rows.count()));
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            if let Some(width) = width
-                && let Some(rows) = editor_rows(&text, &text_style, width, window)
-            {
-                return size(width, line_height * rows.len().clamp(1, MAX_ROWS) as f32);
-            }
-            let run = TextRun {
-                len: text.len(),
-                font: font.clone(),
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+            let count = match width {
+                None => wrap.text.split('\n').take(MAX_ROWS).count(),
+                Some(width) => previous
+                    .filter(|(old, _)| *old == width)
+                    .map_or_else(|| wrap.measure(width, window), |(_, count)| count),
             };
-            let rows = window
-                .text_system()
-                .shape_text(text.clone(), font_size, &[run], width, None)
-                .map_or(1, |lines| {
-                    lines
-                        .iter()
-                        .map(|line| line.wrap_boundaries().len() + 1)
-                        .sum()
-                });
             size(
                 width.unwrap_or_default(),
-                line_height * rows.clamp(1, MAX_ROWS) as f32,
+                line_height * count.clamp(1, MAX_ROWS) as f32,
             )
         });
         (layout, ())
@@ -1506,36 +1566,31 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
-        let style = window.text_style();
-        let (display_text, text_color) = input.display_text(style.color);
-
-        let text_run = |len| TextRun {
-            len,
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let run = text_run(display_text.len());
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let rows = if input.multiline
-            && let Some(ranges) = editor_rows(&display_text, &style, bounds.size.width, window)
-        {
-            Rows::from_ranges(&display_text, ranges, font_size, run, window)
-        } else if input.multiline {
-            let lines = window
-                .text_system()
-                .shape_text(
-                    display_text,
-                    font_size,
-                    &[run],
-                    Some(bounds.size.width),
-                    None,
-                )
-                .unwrap_or_default();
-            Rows::new(lines, window.line_height())
+        let mut changed = None;
+        let rows: &Rows = if input.multiline {
+            let wrap = Wrap::new(input, window);
+            let width = bounds.size.width;
+            if let Some((_, rows)) = wrap
+                .previous(input, window.line_height())
+                .filter(|(old, _)| *old == width)
+            {
+                rows
+            } else {
+                changed.insert(wrap.shape(width, window))
+            }
         } else {
+            let style = window.text_style();
+            let (display_text, text_color) = input.display_text(style.color);
+            let text_run = |len| TextRun {
+                len,
+                font: style.font(),
+                color: text_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let run = text_run(display_text.len());
+            let font_size = style.font_size.to_pixels(window.rem_size());
             let text = window.text_system();
             let mut line = text.shape_line(display_text, font_size, &[run], None);
             if line.width > bounds.size.width
@@ -1545,7 +1600,7 @@ impl Element for TextElement {
                 let hint = "Search";
                 line = text.shape_line(hint.into(), font_size, &[text_run(hint.len())], None);
             }
-            Rows::single(line, bounds.size.height)
+            changed.insert(Rows::single(line, bounds.size.height))
         };
         let caret_row = rows.row_of(cursor);
         let caret_top = rows.line_height * caret_row as f32;
@@ -1602,7 +1657,7 @@ impl Element for TextElement {
             .and_then(|caret| caret.into_iter().next())
             .map(|caret| fill(caret, input.color));
         PrepaintState {
-            rows: Some(rows),
+            rows: changed,
             cursor,
             selection,
             scroll,
@@ -1628,25 +1683,26 @@ impl Element for TextElement {
         for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection)
         }
-        let Some(rows) = prepaint.rows.take() else {
-            return;
-        };
         let origin = bounds.origin - prepaint.scroll;
-        rows.paint(origin, window, cx);
-        if let Some(marked) = self.input.read(cx).marked_range.clone() {
-            rows.underline(origin, marked, window);
-        }
+        self.input.update(cx, |input, cx| {
+            if let Some(rows) = prepaint.rows.take() {
+                input.rows = Some(rows);
+            }
+            if let Some(rows) = &input.rows {
+                rows.paint(origin, window, cx);
+                if let Some(marked) = input.marked_range.clone() {
+                    rows.underline(origin, marked, window);
+                }
+            }
+            input.last_bounds = Some(bounds);
+            input.scroll = prepaint.scroll;
+            input.follow_caret = false;
+        });
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
         }
-        self.input.update(cx, |input, _| {
-            input.rows = Some(rows);
-            input.last_bounds = Some(bounds);
-            input.scroll = prepaint.scroll;
-            input.follow_caret = false;
-        });
         // A drag goes on selecting outside the field, where the field itself hears no moves.
         let input = self.input.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -2237,6 +2293,7 @@ mod tests {
     fn row_end_clamps_stale_rows_to_utf8_boundaries() {
         let rows = super::Rows {
             text: super::Lines::Single(gpui::ShapedLine::default()),
+            wrap: None,
             carets: Vec::new(),
             line_height: gpui::px(20.),
         };
