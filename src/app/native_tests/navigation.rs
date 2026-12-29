@@ -5757,6 +5757,7 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
         let window = navigation_window(cx, |view, cx| {
             view.account = Some(connection(session("screen-reader")));
             view.clear_account_state(cx);
+            view.library.volume = 31.;
             view.navigate(Route::Explore, cx);
             reply(view, page("Explore", "explore-tail"), cx);
             view.library
@@ -5814,6 +5815,11 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
             }
             let like = find(&nodes, "Button", "Like").expect("Like is a button");
             assert_eq!(like.1["toggled"], "False", "Like says it is off");
+
+            ui.update(|view, _, cx| view.set_volume(54., cx));
+            ui.frame().await;
+            let volume = ui.update(|_, window, _| find(&spoken_nodes(window), "Slider", "Volume"));
+            assert_eq!(volume.unwrap().1["numeric_value"], 54.);
 
             bus.press(tab("Home").0).unwrap();
             let opening_home = |view: &Music| {

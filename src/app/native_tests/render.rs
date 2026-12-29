@@ -6548,6 +6548,21 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
                 assert_eq!(after_repeat.1, after_pos.1, "changing repeat redrew Liked Music");
                 assert!(after_repeat.4 > after_pos.4, "repeat must redraw the player bar");
 
+                // Mute changes the speaker icon. With no visible slider, other levels look alike.
+                ui.update(|music, _, cx| music.desktop_event(Event::Volume(52.), cx));
+                ui.frame().await;
+                let unmuted = ui.update(counts);
+                assert!(unmuted.4 > after_repeat.4);
+                ui.update(|music, _, cx| music.desktop_event(Event::Volume(61.), cx));
+                ui.frame().await;
+                ui.update(|music, window, cx| {
+                    assert_eq!(music.library.volume, 61.);
+                    if !window.is_a11y_active() {
+                        assert_eq!(music.player_bar.read(cx).renders, unmuted.4,
+                            "a hidden volume change redrew the bar");
+                    }
+                });
+
                 // 2. Volume drag across 10 steps redraws only PlayerBar (zero body/chrome renders).
                 let vol_bounds = ui.update(|music, _, _| music.volume_bounds.get());
                 assert!(vol_bounds.size.width > px(0.), "volume slider must be laid out");
