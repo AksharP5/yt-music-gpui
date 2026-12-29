@@ -1200,11 +1200,15 @@ impl Music {
         if !self.transport().can_go_previous {
             return;
         }
+        let restart = !self.plays_live() && self.playback_position() > PREVIOUS_RESTART_SECONDS;
+        if restart && self.can_seek_restored() {
+            // Clearing the queue position alone would expose the episode bookmark again.
+            return self.seek_current(0., cx);
+        }
         let playback = self
             .pending_advance
             .take()
             .map_or(self.playback, |pending| pending.intent().playback);
-        let restart = !self.plays_live() && self.playback_position() > PREVIOUS_RESTART_SECONDS;
         if self.active_id.is_none() {
             let playback = if !restart && self.library.queue.previous() {
                 skip_playback(playback)

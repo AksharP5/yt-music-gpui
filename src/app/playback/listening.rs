@@ -426,7 +426,7 @@ impl Music {
         self.library.last_position = last_position;
     }
 
-    fn can_seek_restored(&self) -> bool {
+    pub(super) fn can_seek_restored(&self) -> bool {
         self.playback == Playback::Stopped
             && self.pending_advance.is_none()
             && !matches!(
