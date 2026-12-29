@@ -713,6 +713,7 @@ impl Queue {
 
 pub struct Store {
     path: PathBuf,
+    recovered_progress: bool,
 }
 
 /// Hold a lock that survives atomic replacements of library.json.
@@ -744,13 +745,28 @@ pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct HomeSettings {
+struct LibraryHeader {
+    checkpoint_id: serde_json::Value,
     restricted_mode: bool,
     #[serde(deserialize_with = "known_location")]
     location: Option<Location>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Progress {
+    checkpoint_id: u64,
+    positions: crate::listening::ResumePositions,
+    last_position: Option<LastPosition>,
+}
+
 impl Store {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            recovered_progress: false,
+        }
+    }
+
     #[cfg(all(test, unix))]
     pub fn load() -> Result<(Self, Library)> {
         Self::load_with_settings(|_| {})
@@ -769,7 +785,7 @@ impl Store {
     }
 
     fn read_library(path: PathBuf, ready: impl FnOnce(ContentSettings)) -> Result<(Self, Library)> {
-        let store = Self { path };
+        let mut store = Self::new(path);
         let mut library = store.read(ready)?;
         // Shuffling the queue or removing a like moves songs to different rows.
         // An ID finds a candidate, but the queue may have newer details.
@@ -794,7 +810,7 @@ impl Store {
         Ok((store, library))
     }
 
-    fn read(&self, ready: impl FnOnce(ContentSettings)) -> Result<Library> {
+    fn read(&mut self, ready: impl FnOnce(ContentSettings)) -> Result<Library> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -804,23 +820,80 @@ impl Store {
             Err(e) => return Err(e).context("Could not read your saved music"),
         };
         // Start Home before decoding thousands of songs, using the same bytes for both.
-        let settings: HomeSettings = serde_json::from_slice(&bytes).unwrap_or_default();
+        let settings: LibraryHeader = serde_json::from_slice(&bytes).unwrap_or_default();
         ready(ContentSettings {
             restricted: settings.restricted_mode,
             location: settings.location,
         });
-        serde_json::from_slice(&bytes).with_context(|| {
+        let mut library: Library = serde_json::from_slice(&bytes).with_context(|| {
             format!(
                 "Could not read {}. The original file has been preserved.",
                 self.path.display()
             )
-        })
+        })?;
+        if let Some(id) = settings.checkpoint_id.as_u64() {
+            match self.read_progress() {
+                Ok(progress) if progress.checkpoint_id == id => {
+                    self.recovered_progress = true;
+                    library.positions = progress.positions;
+                    library.last_position = progress.last_position;
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("Could not restore the last podcast checkpoint: {error}"),
+            }
+        }
+        Ok(library)
     }
 
-    /// Flushes the new file before it replaces the old one, so a power cut leaves one of
-    /// them whole.
-    pub fn save(&self, library: &Library) -> Result<()> {
-        let directory = self.path.parent().context("Missing data directory")?;
+    fn progress_path(&self) -> PathBuf {
+        self.path.with_extension("progress.json")
+    }
+
+    fn read_progress(&self) -> std::io::Result<Progress> {
+        Ok(serde_json::from_slice(&fs::read(self.progress_path())?)?)
+    }
+
+    /// A new ID makes a previous checkpoint obsolete even if the app exits
+    /// between replacing the library and removing that checkpoint.
+    pub fn save(&self, library: &Library) -> Result<Option<u64>> {
+        #[derive(Serialize)]
+        struct Saved<'a> {
+            #[serde(flatten)]
+            library: &'a Library,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            checkpoint_id: Option<u64>,
+        }
+        let checkpoint_id = getrandom::u64().ok();
+        Self::write(
+            &self.path,
+            &Saved {
+                library,
+                checkpoint_id,
+            },
+        )?;
+        if let Err(error) = fs::remove_file(self.progress_path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Could not remove the previous podcast checkpoint: {error}");
+        }
+        Ok(checkpoint_id)
+    }
+
+    fn save_progress(&self, library: &Library, checkpoint_id: u64) -> Result<()> {
+        Self::write(
+            &self.progress_path(),
+            &Progress {
+                checkpoint_id,
+                positions: library.positions.clone(),
+                last_position: library.last_position.clone(),
+            },
+        )
+    }
+
+    /// Flush the new file before replacing the old one.
+    fn write(path: &std::path::Path, value: &impl Serialize) -> Result<()> {
+        let directory = path.parent().context("Missing data directory")?;
         fs::create_dir_all(directory).context("Could not create the music data directory")?;
         // tempfile passes both paths directly to Win32 when it replaces the file.
         // Canonicalizing the directory gives both paths the extended-length prefix.
@@ -829,13 +902,11 @@ impl Store {
             .canonicalize()
             .context("Could not resolve the music data directory")?;
         #[cfg(windows)]
-        let path = directory.join(self.path.file_name().context("Missing library file name")?);
-        #[cfg(unix)]
-        let path = &self.path;
+        let path = directory.join(path.file_name().context("Missing library file name")?);
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         {
             let mut writer = BufWriter::with_capacity(64 * 1024, &mut file);
-            serde_json::to_writer(&mut writer, library)?;
+            serde_json::to_writer(&mut writer, value)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
         }
@@ -888,6 +959,8 @@ struct SaveRequest {
     snapshot: Option<Box<Library>>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
+    // Only an isolated periodic update may leave the full library untouched.
+    periodic: bool,
     when: SaveWhen,
 }
 
@@ -998,13 +1071,18 @@ impl LibraryWriter {
     }
 
     pub fn with_initial(store: Store, initial: Library) -> (Self, SaveWarnings) {
+        if store.recovered_progress {
+            let (writer, warnings) = Self::with_save_and_initial(store, None, Store::save);
+            writer.save(&initial);
+            return (writer, warnings);
+        }
         Self::with_save_and_initial(store, Some(initial), Store::save)
     }
 
     #[cfg(test)]
     fn with_save(
         store: Store,
-        save: impl FnMut(&Store, &Library) -> Result<()> + Send + 'static,
+        save: impl FnMut(&Store, &Library) -> Result<Option<u64>> + Send + 'static,
     ) -> (Self, SaveWarnings) {
         Self::with_save_and_initial(store, None, save)
     }
@@ -1014,9 +1092,9 @@ impl LibraryWriter {
         reason = "the app cannot run without this worker, and spawning one fails only when the OS is out of threads"
     )]
     fn with_save_and_initial(
-        store: Store,
+        mut store: Store,
         initial: Option<Library>,
-        mut save: impl FnMut(&Store, &Library) -> Result<()> + Send + 'static,
+        mut save: impl FnMut(&Store, &Library) -> Result<Option<u64>> + Send + 'static,
     ) -> (Self, SaveWarnings) {
         let queue = Arc::new(SaveQueue::default());
         let worker_queue = queue.clone();
@@ -1025,6 +1103,7 @@ impl LibraryWriter {
             .name("library-writer".into())
             .spawn(move || {
                 let mut current = initial;
+                let mut checkpoint_id = None;
                 let mut save_failed = false;
                 loop {
                     let request = {
@@ -1061,6 +1140,9 @@ impl LibraryWriter {
                         };
                         request
                     };
+                    let progress_only = request.periodic
+                        && request.snapshot.is_none()
+                        && request.preferences.is_none();
                     let mut dirty = request.snapshot.is_some();
                     if let Some(snapshot) = request.snapshot {
                         current = Some(*snapshot);
@@ -1088,12 +1170,27 @@ impl LibraryWriter {
                     if !dirty && !save_failed && matches!(request.when, SaveWhen::AfterInput(_)) {
                         continue;
                     }
-                    if let Err(error) = save(&store, library) {
-                        save_failed = true;
-                        let _ = report.send_blocking(Some(format!("{error:#}")));
-                    } else if save_failed {
-                        save_failed = false;
-                        let _ = report.send_blocking(None);
+                    if progress_only && let Some(id) = checkpoint_id {
+                        match store.save_progress(library, id) {
+                            Ok(()) => continue,
+                            Err(error) => eprintln!(
+                                "Saving the full library after a checkpoint failed: {error:#}"
+                            ),
+                        }
+                    }
+                    match save(&store, library) {
+                        Ok(id) => {
+                            checkpoint_id = id;
+                            if save_failed {
+                                save_failed = false;
+                                let _ = report.send_blocking(None);
+                            }
+                        }
+                        Err(error) => {
+                            checkpoint_id = None;
+                            save_failed = true;
+                            let _ = report.send_blocking(Some(format!("{error:#}")));
+                        }
                     }
                 }
             })
@@ -1141,16 +1238,23 @@ impl LibraryWriter {
     }
 
     pub fn save_positions(&self, library: &Library) {
-        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()));
+        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()), false);
+    }
+
+    pub fn save_progress(&self, library: &Library) {
+        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()), true);
     }
 
     pub fn save_seek(&self, library: &Library) {
-        self.write_positions(library, SaveWhen::AfterInput(Instant::now()));
+        self.write_positions(library, SaveWhen::AfterInput(Instant::now()), false);
     }
 
-    fn write_positions(&self, library: &Library, when: SaveWhen) {
+    fn write_positions(&self, library: &Library, when: SaveWhen, periodic: bool) {
         let positions = (library.positions.clone(), library.last_position.clone());
-        self.enqueue(when, |request| request.positions = Some(positions));
+        self.enqueue(when, |request| {
+            request.periodic = periodic && request.positions.is_none();
+            request.positions = Some(positions);
+        });
     }
 
     fn enqueue(&self, when: SaveWhen, update: impl FnOnce(&mut SaveRequest)) {
@@ -1291,7 +1395,7 @@ mod tests {
             serde_json::json!({"target": {"Browse": "VLtest"}, "loaded": ["first", "second"]});
         library.queue.incomplete = true;
         library.queue.source = Some(serde_json::from_value(source.clone()).unwrap());
-        let store = Store { path: path.clone() };
+        let store = Store::new(path.clone());
         store.save(&library).unwrap();
         let (writer, errors) = LibraryWriter::new(store);
         let saved_queue = library.queue.clone();
@@ -1309,7 +1413,7 @@ mod tests {
         assert_eq!(saved.queue.index, saved_queue.index);
         assert!(saved.queue.incomplete);
         assert_eq!(serde_json::to_value(saved.queue.source).unwrap(), source);
-        let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
+        let (writer, errors) = LibraryWriter::new(Store::new(path.clone()));
         library.queue.add(QueuePlace::End, [track("new-tail")]);
         writer.save(&library);
         for n in 0..100 {
@@ -1334,10 +1438,10 @@ mod tests {
         episode.details.episode = Some(Box::default());
         episode.duration = Some(3600);
         library.queue.replace(vec![episode.clone()], 0);
-        Store { path: path.clone() }.save(&library).unwrap();
+        Store::new(path.clone()).save(&library).unwrap();
 
         for snapshot in [false, true] {
-            let (writer, errors) = LibraryWriter::new(Store { path: path.clone() });
+            let (writer, errors) = LibraryWriter::new(Store::new(path.clone()));
             if snapshot {
                 library.queue.add(QueuePlace::End, [track("queued")]);
                 writer.save(&library);
@@ -1391,11 +1495,11 @@ mod tests {
         let path = directory.path().join("library.json");
         let (written, saved_rx) = std::sync::mpsc::channel();
         let (writer, errors) =
-            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+            LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
                 let ptr = Arc::as_ptr(&library.queue.tracks) as usize;
-                store.save(library)?;
+                let id = store.save(library)?;
                 let _ = written.send(ptr);
-                Ok(())
+                Ok(id)
             });
         let mut library = Library::new();
         library
@@ -1458,17 +1562,17 @@ mod tests {
         library
             .queue
             .replace(vec![episode.clone(), track("next"), track("last")], 0);
-        Store { path: path.clone() }.save(&library).unwrap();
+        Store::new(path.clone()).save(&library).unwrap();
 
         // Each write waits for `resume`, so what follows is queued before the writer can take it.
         let (written, saved_rx) = std::sync::mpsc::channel();
         let (resume, held) = std::sync::mpsc::channel();
         let (writer, errors) =
-            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
-                store.save(library)?;
+            LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
+                let id = store.save(library)?;
                 let _ = written.send((library.queue.index, library.last_position.clone()));
                 let _ = held.recv_timeout(Duration::from_secs(5));
-                Ok(())
+                Ok(id)
             });
 
         library.positions.set("guest", &episode, 120., 3600., false);
@@ -1539,6 +1643,74 @@ mod tests {
     }
 
     #[test]
+    fn a_periodic_position_recovers_only_with_its_original_library() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("library.json");
+        let store = Store::new(path.clone());
+        let mut episode = track("episode");
+        episode.duration = Some(3600);
+        episode.details.resume_seconds = Some(14.);
+        let mut library = Library::new();
+        library.queue.replace([episode.clone()], 0);
+        library.positions.set("guest", &episode, 65., 3600., false);
+        library
+            .positions
+            .set("account", &episode, 75., 3600., false);
+        store.save(&library)?;
+        let (store, mut library) = Store::open(path.clone())?;
+        let track = library.queue.current().unwrap().clone();
+        let (saved, ready) = std::sync::mpsc::channel();
+        let (writer, errors) = LibraryWriter::with_save(store, move |store, library| {
+            let id = store.save(library)?;
+            saved.send(())?;
+            Ok(id)
+        });
+        writer.save(&library);
+        ready.recv_timeout(Duration::from_secs(5))?;
+        let original = fs::read(&path)?;
+        assert!(library.positions.set("guest", &track, 95., 3600., false));
+        library.last_position = Some(LastPosition {
+            track_id: track.id.clone(),
+            seconds: 95.,
+            duration: Some(3600.),
+        });
+        writer.save_progress(&library);
+        drop(writer);
+        assert!(errors.is_empty());
+        assert!(
+            fs::read(&path)? == original,
+            "a periodic checkpoint rewrote the library"
+        );
+        let (store, saved) = Store::open(path.clone())?;
+        assert_eq!(saved.last_position.as_ref().unwrap().seconds, 95.);
+        assert_eq!(saved.positions.get("guest", &track), 95.);
+        assert_eq!(saved.positions.get("account", &track), 75.);
+
+        let progress = fs::read(store.progress_path())?;
+        let (writer, errors) = LibraryWriter::with_initial(store, saved);
+        drop(writer);
+        assert!(errors.is_empty());
+        let (store, mut saved) = Store::open(path.clone())?;
+        assert!(
+            !store.progress_path().exists(),
+            "recovery left a separate checkpoint"
+        );
+        assert_eq!(saved.last_position.as_ref().unwrap().seconds, 95.);
+        assert_eq!(saved.positions.get("guest", &track), 95.);
+
+        saved.last_position = None;
+        saved.positions.set("guest", &track, 0., 3600., false);
+        store.save(&saved)?;
+        assert!(!store.progress_path().exists());
+        // An interruption after the full save can leave an older checkpoint.
+        fs::write(store.progress_path(), progress)?;
+        let (_, stopped) = Store::open(path)?;
+        assert!(stopped.last_position.is_none());
+        assert_eq!(stopped.positions.get("guest", &track), 0.);
+        Ok(())
+    }
+
+    #[test]
     fn reverted_input_leaves_the_file_alone_but_new_bookmarks_are_saved() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
@@ -1605,17 +1777,17 @@ mod tests {
         library
             .queue
             .replace(vec![track("first"), track("second")], 0);
-        Store { path: path.clone() }.save(&library).unwrap();
+        Store::new(path.clone()).save(&library).unwrap();
         let (written, saved) = std::sync::mpsc::channel();
         let unreadable = path.clone();
         let (writer, errors) =
-            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
-                store.save(library)?;
+            LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
+                let id = store.save(library)?;
                 // Any later read of the file fails, so a save that reads it never arrives.
                 fs::write(&unreadable, b"unreadable")?;
                 let ids = library.queue.tracks.iter().map(|t| t.id.clone());
                 written.send((library.volume, ids.collect::<Vec<_>>()))?;
-                Ok(())
+                Ok(id)
             });
         let next_save = || {
             saved
@@ -1651,7 +1823,7 @@ mod tests {
         let mut library = Library::new();
         for round in 0..2000 {
             let (writer, errors) =
-                LibraryWriter::with_save(Store { path: path.clone() }, |store, library| {
+                LibraryWriter::with_save(Store::new(path.clone()), |store, library| {
                     std::thread::yield_now();
                     store.save(library)
                 });
@@ -1688,9 +1860,8 @@ mod tests {
     #[ignore = "measures caller-thread save cost with a 10,000-song queue"]
     fn large_queue_preference_save_latency() {
         let directory = tempfile::tempdir().unwrap();
-        let (writer, errors) = LibraryWriter::new(Store {
-            path: directory.path().join("library.json"),
-        });
+        let (writer, errors) =
+            LibraryWriter::new(Store::new(directory.path().join("library.json")));
         let mut library = Library::new();
         library
             .queue
@@ -1817,7 +1988,7 @@ mod tests {
         let (started, writing) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let (writer, errors) =
-            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+            LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
                 started.send(())?;
                 wait.recv_timeout(std::time::Duration::from_secs(10))?;
                 store.save(library)
@@ -1876,7 +2047,7 @@ mod tests {
         let (started, writing) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let (writer, errors) =
-            LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
+            LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
                 if library.queue.tracks.is_empty() {
                     started.send(())?;
                     wait.recv_timeout(std::time::Duration::from_secs(10))?;
