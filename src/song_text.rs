@@ -83,26 +83,34 @@ pub type Worker = LatestWorker<(Query, Option<Arc<Session>>)>;
 
 impl Worker {
     pub fn start() -> (Self, async_channel::Receiver<Event>) {
-        Self::spawn("song-text", || {
-            let mut catalog = None;
-            move |(query, session)| {
-                let catalog = catalog
-                    .get_or_insert_with(Catalog::new)
-                    .as_ref()
-                    .map_err(|error| anyhow::anyhow!("{error:#}"))?
-                    .for_session(session);
-                match query {
-                    Query::Comments(token) => catalog
-                        .comments(&token)
-                        .map(|page| Content::Comments(Box::new(page))),
-                    Query::Lyrics(id) => catalog.lyrics(&id).map(Content::Lyrics),
-                    Query::Credits(id) => catalog.credits(&id).map(Content::Credits),
-                    Query::Related(id) => catalog
-                        .browse(&BrowseLink::new(id, "Related"))
-                        .map(|page| Content::Related(Box::new(page))),
-                }
+        Self::with_reader(|query, session| {
+            let catalog = Catalog::with_session(session)?;
+            match query {
+                Query::Comments(token) => catalog
+                    .comments(&token)
+                    .map(|page| Content::Comments(Box::new(page))),
+                Query::Lyrics(id) => catalog.lyrics(&id).map(Content::Lyrics),
+                Query::Credits(id) => catalog.credits(&id).map(Content::Credits),
+                Query::Related(id) => catalog
+                    .browse(&BrowseLink::new(id, "Related"))
+                    .map(|page| Content::Related(Box::new(page))),
             }
         })
+    }
+
+    fn with_reader(
+        read: impl Fn(Query, Option<Arc<Session>>) -> Result<Content> + Clone + Send + 'static,
+    ) -> (Self, async_channel::Receiver<Event>) {
+        let (events, completed) = async_channel::unbounded();
+        let worker = Self::new();
+        // Leaving a tab cancels its result, but its HTTP read can still be in progress.
+        for name in ["song-text", "song-text-spare"] {
+            let read = read.clone();
+            worker.register(name, events.clone(), move || {
+                move |id, (query, session)| Event::new(id, read(query, session))
+            });
+        }
+        (worker, completed)
     }
 
     pub fn load(&self, query: Query, session: Option<Arc<Session>>) -> Result<u64> {
@@ -395,33 +403,36 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_and_superseded_text_never_replace_the_latest_request() {
+    fn new_song_details_can_start_before_a_cancelled_read_finishes() {
         let (started, began) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
-        let (worker, completed) = Worker::spawn("test-song-text", move || {
-            move |(query, _)| {
-                let Query::Lyrics(id) = query else { panic!() };
-                started.send(id.clone()).unwrap();
-                if id == "blocked" {
-                    resume.recv().unwrap();
-                }
-                Ok(Content::Lyrics(Lyrics {
-                    text: LyricsText::Plain(id),
-                    source: None,
-                }))
+        let (release, resume) = async_channel::bounded::<()>(1);
+        let (worker, completed) = Worker::with_reader(move |query, _| {
+            let Query::Lyrics(id) = query else { panic!() };
+            started.send(id.clone()).unwrap();
+            if id != "latest" {
+                let _ = resume.recv_blocking();
             }
+            Ok(Content::Lyrics(Lyrics {
+                text: LyricsText::Plain(id),
+                source: None,
+            }))
         });
-        worker.load(Query::Lyrics("blocked".into()), None).unwrap();
-        assert_eq!(
-            began.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "blocked"
-        );
+        for id in ["first", "second"] {
+            worker.load(Query::Lyrics(id.into()), None).unwrap();
+            assert_eq!(
+                began
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("The new read waited for cancelled work"),
+                id
+            );
+            worker.cancel();
+        }
         worker
             .load(Query::Lyrics("discarded".into()), None)
             .unwrap();
         worker.cancel();
         let latest = worker.load(Query::Lyrics("latest".into()), None).unwrap();
-        release.send(()).unwrap();
+        drop(release);
         assert_eq!(
             began.recv_timeout(Duration::from_secs(2)).unwrap(),
             "latest"

@@ -18,6 +18,16 @@ pub struct Event<Output> {
     pub session_rejected: bool,
 }
 
+impl<Output> Event<Output> {
+    pub(crate) fn new(id: u64, result: Result<Output>) -> Self {
+        Self {
+            id,
+            session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
+            result: result.map_err(|error| format!("{error:#}")),
+        }
+    }
+}
+
 /// The workers behind a request slot, shared with the workers themselves.
 struct Pool<Input> {
     pending: Receiver<(u64, Input)>,
@@ -123,14 +133,7 @@ impl<Input> LatestWorker<Input> {
         let worker = Self::new();
         worker.register(name, events, move || {
             let mut load = initialize();
-            move |id, input| {
-                let result = load(input);
-                Event {
-                    id,
-                    session_rejected: result.as_ref().is_err_and(auth::session_was_rejected),
-                    result: result.map_err(|error| format!("{error:#}")),
-                }
-            }
+            move |id, input| Event::new(id, load(input))
         });
         (worker, completed)
     }
