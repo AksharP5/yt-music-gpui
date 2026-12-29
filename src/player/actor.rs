@@ -461,48 +461,30 @@ impl Actor<'_> {
         Ok(())
     }
 
-    fn prepare(&mut self, target: Option<PreparedTarget>) -> Result<()> {
+    fn prepare(&mut self, mut target: Option<PreparedTarget>) -> Result<()> {
         if target
             .as_ref()
             .is_some_and(|target| self.next.matches_resolved(target.track_id, &target.key))
         {
             return Ok(());
         }
-        if let Some(target) = &target {
+        if let Some(target) = &mut target {
             self.quality = target.key.quality;
             self.video_quality = target.key.video;
+            target.lane = target.key.lane(true, self.credentials.is_some());
+            target.preparing = true;
         }
         self.looking_up = None;
         let previous = std::mem::replace(&mut self.next, NextTrack::None);
-        let reusable = match (&target, previous) {
+        self.next = match (target, previous) {
             (
                 Some(target),
                 NextTrack::Resolved { stream, .. } | NextTrack::Appended { stream, .. },
-            ) if stream.matches(&target.key) => Some(stream),
+            ) if stream.matches(&target.key) => NextTrack::Resolved { target, stream },
             (target, previous) => {
                 self.keep_prepared(previous);
-                let signed_in = self.credentials.is_some();
-                // The lookup for a song coming up can find better formats than a click's.
-                target
-                    .as_ref()
-                    .filter(|target| {
-                        target.key.lane(true, signed_in) == target.key.lane(false, signed_in)
-                    })
-                    .and_then(|target| self.recent.take(&target.key))
+                target.map_or(NextTrack::None, NextTrack::Resolving)
             }
-        };
-        self.next = match (target, reusable) {
-            (Some(mut target), Some(stream)) => {
-                target.lane = target.key.lane(true, self.credentials.is_some());
-                target.preparing = true;
-                NextTrack::Resolved { target, stream }
-            }
-            (Some(mut target), None) => {
-                target.lane = target.key.lane(true, self.credentials.is_some());
-                target.preparing = true;
-                NextTrack::Resolving(target)
-            }
-            (None, _) => NextTrack::None,
         };
         self.state.discard_upcoming();
         self.connection.command(json!(["playlist-clear"]), None)?;
@@ -510,12 +492,31 @@ impl Actor<'_> {
         // resolving. Interactive playback keeps the single request slot.
         if self.pending_play.is_none() {
             if let Some(target) = self.next.resolving().cloned() {
-                let _ = self.resolver.start(target, self.credentials.as_ref());
+                self.start_preparation(target);
             } else {
                 self.resolver.cancel();
             }
         }
         Ok(())
+    }
+
+    /// Check after the current play resolves, including when Repeat One was on before Play.
+    fn start_preparation(&mut self, target: PreparedTarget) {
+        // A preparation can find better formats than a click.
+        let key = &target.key;
+        if target.lane == key.lane(false, self.credentials.is_some())
+            && let Some(stream) = self.recent.take(key).or_else(|| {
+                self.current_stream
+                    .as_ref()
+                    .filter(|stream| stream.can_repeat(key))
+                    .cloned()
+            })
+        {
+            self.resolver.cancel();
+            self.next = NextTrack::Resolved { target, stream };
+        } else {
+            let _ = self.resolver.start(target, self.credentials.as_ref());
+        }
     }
 
     fn look_up(&mut self, key: StreamKey) {
@@ -989,10 +990,8 @@ impl Actor<'_> {
             Some(json!(target.track_id)),
         )?;
         self.current_stream = Some(stream);
-        if let NextTrack::Resolving(target) = &self.next {
-            let _ = self
-                .resolver
-                .start(target.clone(), self.credentials.as_ref());
+        if let Some(target) = self.next.resolving().cloned() {
+            self.start_preparation(target);
         }
         Ok(())
     }
@@ -2558,7 +2557,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn previous_and_the_song_after_it_play_without_another_lookup() {
+    fn repeat_and_previous_play_without_another_lookup() {
         let (client, mut mpv) = IpcStream::pair().unwrap();
         let (commands, _received) = command_channel().unwrap();
         let (events, received) = async_channel::unbounded();
@@ -2646,16 +2645,28 @@ pub(super) mod tests {
         actor.stop().unwrap();
         play(&mut actor, 5, "secondsong0");
         assert_eq!(loaded(&mut mpv), [link("secondsong0")]);
+
+        // Repeat One needs a separate playlist entry for the same recording.
+        actor.prepare(Some(target("secondsong0", 6))).unwrap();
+        actor.append_prepared().unwrap();
+        assert_eq!(
+            loaded(&mut mpv),
+            [link("secondsong0")],
+            "repeat should reuse the playing stream"
+        );
+        assert_eq!(actor.state.upcoming, Some(6));
+        actor.prepare(None).unwrap();
+
         while let Ok(event) = received.try_recv() {
             assert!(!matches!(event, PlayerEvent::Error { .. }), "{event:?}");
         }
         actor.recent.keep(stream("oldsong0000", 1));
-        play(&mut actor, 6, "oldsong0000");
+        play(&mut actor, 7, "oldsong0000");
         assert!(loaded(&mut mpv).is_empty());
 
         // A link that failed says nothing good about the others.
         actor.clear_failed_playback();
-        play(&mut actor, 7, "firstsong00");
+        play(&mut actor, 8, "firstsong00");
         assert!(loaded(&mut mpv).is_empty());
     }
 
