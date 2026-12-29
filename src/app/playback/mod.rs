@@ -709,6 +709,9 @@ impl Music {
         }
         self.notice = None;
         self.cancel_playback_lookup();
+        let replacing_load = matches!(self.playback, Playback::Loading { .. })
+            && self.active_id.is_some()
+            && self.active_id != self.history_track;
         // The queue may already name a different recording. Retire the old load
         // before enqueueing, including when the player has stopped accepting work.
         self.retire_stream();
@@ -766,7 +769,13 @@ impl Music {
         }
         self.extend_autoplay(cx);
         self.prefetch_queue(cx);
-        self.save();
+        // Wait for rapid skips to settle only when the previous song never
+        // started. History, explicit queue edits and checkpoints keep their priority.
+        if replacing_load && self.active_id.is_some() {
+            self.save_after_input();
+        } else {
+            self.save();
+        }
         self.notify_playback(cx);
     }
 
