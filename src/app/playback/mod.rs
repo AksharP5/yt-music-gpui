@@ -234,7 +234,7 @@ impl PendingAdvance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum RadioRequest {
     More(u64),
-    Chip(u64),
+    Chip(u64, ChipSection),
 }
 
 /// Explicit state machine for video fullscreen transitions and WM reply tracking.

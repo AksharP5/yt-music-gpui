@@ -4196,11 +4196,12 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
                 .radio_generation
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1;
-            view.radio_request = Some(RadioRequest::Chip(chip_id));
+            let filter = RadioRequest::Chip(chip_id, crate::app::ChipSection::Queue);
+            view.radio_request = Some(filter);
             view.discard_pending_playback();
             assert_eq!(
                 view.radio_request,
-                Some(RadioRequest::Chip(chip_id)),
+                Some(filter),
                 "discarding a stale More job must not clear an active Chip fetch"
             );
             assert_ne!(more_id, chip_id);
