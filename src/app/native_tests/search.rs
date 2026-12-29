@@ -1709,7 +1709,7 @@ fn last_search_suggestion_is_clickable_in_a_short_window() -> anyhow::Result<()>
         let window = ui.window;
         ui.update(|music, window, cx| {
             music.sidebar_collapsed = false;
-            window.resize(size(px(850.), px(560.)));
+            window.resize(size(px(850.), px(800.)));
             cx.notify();
         });
         ui.frame().await;
@@ -1730,6 +1730,8 @@ fn last_search_suggestion_is_clickable_in_a_short_window() -> anyhow::Result<()>
 
             if by_keyboard {
                 ui.key("up").await;
+                ui.update(|_, window, _| window.resize(size(px(850.), px(560.))));
+                ui.frame().await;
             } else {
                 ui.cx
                     .update_window(window.into(), |_, window, cx| {

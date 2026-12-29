@@ -1,5 +1,5 @@
 use crate::{
-    app::{HEADER_HEIGHT, Hinted, KeyboardControl, icon, left_to_right},
+    app::{HEADER_HEIGHT, Hinted, KeyboardControl, icon, keep_menu_focus, left_to_right},
     auth::{self, Session},
     catalog::{Catalog, CreditRun, Item, Rating, Track},
     input::{InputEvent, SearchInput},
@@ -1180,6 +1180,8 @@ impl Render for SearchBox {
             let rows = (0..self.suggestions.len())
                 .map(|index| self.suggestion_row(index, large, window, cx))
                 .collect::<Vec<_>>();
+            let height = (window.viewport_size().height - px(HEADER_HEIGHT)).max(px(0.));
+            keep_menu_focus(window, &self.suggestion_scroll, height, || self.selected);
             let dropdown = div()
                 .id("search-suggestions")
                 .role(Role::ListBox)
@@ -1188,8 +1190,7 @@ impl Render for SearchBox {
                 .top(px(HEIGHT - 3.))
                 .left(px(-1.))
                 .right(px(-1.))
-                // The dropdown starts within the header, leaving a bottom inset.
-                .max_h((window.viewport_size().height - px(HEADER_HEIGHT)).max(px(0.)))
+                .max_h(height)
                 .overflow_y_scroll()
                 .track_scroll(&self.suggestion_scroll)
                 .py(px(8.))
