@@ -627,15 +627,15 @@ impl Actor<'_> {
                 (None, false)
             }
         };
-        // mpv moves to an appended entry only from a file it is playing.
-        // An idle player, as at startup, loads the prepared stream instead.
+        // Between end-file and start-file mpv is already switching tracks. Replacing
+        // the queued entry here drops the previous song's buffered ending.
         let state = &mut self.state;
         let prefetched = was_appended
             && resolved.as_ref().is_some_and(|(target, _)| {
                 target.track_id == track_id && (options.start - target.start).abs() < 0.01
             })
-            && state.file_active
-            && state.entries.values().any(|entry| *entry == track_id);
+            && (state.advancing_to == Some(track_id)
+                || (state.file_active && state.entries.values().any(|entry| *entry == track_id)));
         let already_restarted = prefetched && state.restarted && state.current == Some(track_id);
         state.invalidate_seeks();
         state.restarted = already_restarted;
@@ -650,7 +650,7 @@ impl Actor<'_> {
                 self.current_stream = Some(stream);
             }
             self.resolver.cancel();
-            if state.current != Some(track_id) {
+            if state.file_active && state.current != Some(track_id) {
                 // mpv may have reached this last prepared entry before
                 // its start-file event reaches us. Weak leaves it playing.
                 self.connection
@@ -1048,6 +1048,10 @@ impl Actor<'_> {
             // overwriting media-title with an empty string before Play sets it.
             options.remove("pause");
             options.remove("force-media-title");
+            // Even start=0 asks mpv to seek, dropping audio buffered for the end of this song.
+            if target.start == 0. {
+                options.remove("start");
+            }
         }
         let track_id = target.track_id;
         #[cfg(test)]
@@ -2134,7 +2138,12 @@ pub(super) mod tests {
         };
         actor.next = NextTrack::Resolved { target, stream };
         actor.append_prepared().unwrap();
-        let _ = drain_socket_commands(&mut mpv);
+        let sent = drain_socket_commands(&mut mpv);
+        assert_eq!(sent[0]["command"]["flags"], "append");
+        assert!(
+            sent[0]["command"]["options"].get("start").is_none(),
+            "an explicit seek drops buffered audio from the previous song"
+        );
 
         // mpv acknowledges the appended entry and transitions to it naturally.
         actor.state.message(
@@ -2592,7 +2601,7 @@ pub(super) mod tests {
                 .collect()
         };
 
-        // The first song plays while mpv holds the second, then Next moves on to it.
+        // The first song finishes. Play for the second reaches us before its start-file.
         actor.current_stream = Some(stream("firstsong00", 5));
         actor.state.file_active = true;
         actor.state.current = Some(1);
@@ -2611,8 +2620,22 @@ pub(super) mod tests {
                 .play(track_id, song(id).url, id.into(), PlayOptions::default())
                 .unwrap()
         };
+        actor.state.entries.insert(10, 1);
+        actor.state.message(
+            json!({"event":"end-file","playlist_entry_id":10,"reason":"eof"}),
+            &events,
+        );
         play(&mut actor, 2, "secondsong0");
-        loaded(&mut mpv);
+        assert_eq!(
+            loaded(&mut mpv),
+            [link("secondsong0")],
+            "EOF must not reload the prepared song"
+        );
+        actor.state.message(
+            json!({"event":"start-file","playlist_entry_id":11}),
+            &events,
+        );
+        assert_eq!(actor.state.current, Some(2));
 
         play(&mut actor, 3, "firstsong00");
         assert_eq!(loaded(&mut mpv), [link("firstsong00")]);
