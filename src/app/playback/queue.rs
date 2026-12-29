@@ -1186,7 +1186,9 @@ impl Music {
         self.load_current_details(cx);
         self.refresh_current_account(cx);
         self.prefetch_queue(cx);
-        self.save();
+        if let Some(store) = &self.store {
+            store.save_after_input(&self.library);
+        }
     }
 
     /// Fetch the current song's lyrics, comments, related and mix without starting

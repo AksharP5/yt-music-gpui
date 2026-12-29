@@ -1009,9 +1009,18 @@ impl LibraryWriter {
     }
 
     pub fn save(&self, library: &Library) {
+        self.write_snapshot(library, SaveWhen::Now);
+    }
+
+    pub fn save_after_input(&self, library: &Library) {
+        self.write_snapshot(library, SaveWhen::AfterInput(Instant::now()));
+    }
+
+    fn write_snapshot(&self, library: &Library, when: SaveWhen) {
         let snapshot = Box::new(library.clone());
-        self.enqueue(SaveWhen::Now, |request| {
+        self.enqueue(when, |request| {
             *request = SaveRequest {
+                when: request.when,
                 snapshot: Some(snapshot),
                 ..Default::default()
             };
@@ -1349,7 +1358,7 @@ mod tests {
         episode.duration = Some(3600);
         library
             .queue
-            .replace(vec![episode.clone(), track("next")], 0);
+            .replace(vec![episode.clone(), track("next"), track("last")], 0);
         Store { path: path.clone() }.save(&library).unwrap();
 
         // Each write waits for `resume`, so what follows is queued before the writer can take it.
@@ -1359,7 +1368,7 @@ mod tests {
             LibraryWriter::with_save(Store { path: path.clone() }, move |store, library| {
                 store.save(library)?;
                 let _ = written.send((library.queue.index, library.last_position.clone()));
-                let _ = held.recv();
+                let _ = held.recv_timeout(Duration::from_secs(5));
                 Ok(())
             });
 
@@ -1370,7 +1379,7 @@ mod tests {
             .unwrap();
         assert_eq!(index, Some(0));
 
-        // Volume and seek changes can wait, but a checkpoint and track switch take priority.
+        // Input can wait, but a checkpoint or an explicit save takes priority.
         library.last_position = Some(LastPosition {
             track_id: "episode".into(),
             seconds: 125.,
@@ -1386,17 +1395,19 @@ mod tests {
 
         writer.save_positions(&library);
         writer.save_preferences_after_input(&library);
+        writer.save_after_input(&library);
         assert!(
             matches!(pending_save(), SaveWhen::Checkpoint(_)),
-            "changing volume must not postpone a checkpoint"
+            "input must not postpone a checkpoint"
         );
         library.queue.select(1);
         writer.save(&library);
+        writer.save_after_input(&library);
         library.volume = 55.;
         writer.save_preferences_after_input(&library);
         assert!(
             matches!(pending_save(), SaveWhen::Now),
-            "a full save is written at once"
+            "queued input must not delay an explicit save"
         );
         resume.send(()).unwrap();
         let (index, last_position) = saved_rx
@@ -1406,12 +1417,20 @@ mod tests {
         assert_eq!(Store::open(path.clone()).unwrap().1.volume, 55.);
         assert_eq!(last_position.as_ref().map(|p| p.seconds), Some(125.));
 
+        // The final stopped selection must survive a quit before input settles.
+        for index in [0, 1, 2] {
+            library.queue.select(index);
+            writer.save_after_input(&library);
+        }
+        assert!(matches!(pending_save(), SaveWhen::AfterInput(_)));
+
         library.positions.set("guest", &episode, 130., 3600., false);
         writer.save_positions(&library);
         writer.queue.pending.lock().unwrap().closed = true;
         drop(resume);
         drop(writer);
         let saved: Library = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.queue.index, Some(2));
         assert_eq!(
             saved.positions.get("guest", &episode),
             130.,
