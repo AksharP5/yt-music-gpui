@@ -432,7 +432,7 @@ impl Music {
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let position = self
             .seek_drag_position()
-            .unwrap_or_else(|| self.playback_position());
+            .unwrap_or_else(|| self.seek_position());
         let progress = transport.fraction(position);
         let buffered = transport.fraction(
             self.buffered

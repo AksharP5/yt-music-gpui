@@ -610,7 +610,7 @@ impl Music {
             self.notify_playback(cx);
             return;
         }
-        let displayed = self.playback_position();
+        let displayed = self.seek_position();
         let Some(track_id) = self.active_id else {
             if self.seek_restored(seconds) {
                 self.notify_seek(displayed, cx);
@@ -833,7 +833,7 @@ impl Music {
         self.sync_playback(cx);
         if self.error.is_some() || (!self.player_bar_shown && !self.player_open) {
             cx.notify();
-        } else if self.playback_position() != displayed {
+        } else if self.seek_position() != displayed {
             // The player can confirm a target we already drew, or correct it.
             self.redraw_position(true, cx);
         }
