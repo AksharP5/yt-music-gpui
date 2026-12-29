@@ -1525,14 +1525,9 @@ impl Music {
         if self.page_cache.len() > PAGE_CACHE_LIMIT {
             self.page_cache.pop_front();
         }
-        let busy = self.search.read(cx).is_open()
-            || self
-                .overlay_kind()
-                .is_some_and(|overlay| !overlay.is_menu());
-        if busy {
-            // Someone typing a search or filling in a dialog meanwhile keeps their place.
+        if self.search.read(cx).is_open() {
+            // Keep the next query someone started typing while this page loaded.
             self.replace_page(route, cx);
-            self.focus_page = false;
         } else {
             self.show_route(route, cx);
         }
@@ -1576,8 +1571,6 @@ impl Music {
 
     /// Clears the page for `route`, leaving only its title until its content arrives.
     fn show_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.focus_after_navigation(cx);
-        self.focus_page = self.keyboard_in_use;
         // Like the web, the search box only keeps a query on its results.
         let query = match &route {
             Route::Search(search) => search.query.clone(),
@@ -1586,9 +1579,15 @@ impl Music {
         self.search
             .update(cx, |input, cx| input.set_query(query, cx));
         self.replace_page(route, cx);
+        // Menus anchored to the old page have closed. Keep focus in any open overlay.
+        if !self.guide_drawer && self.overlay.is_none() {
+            self.focus_after_navigation(cx);
+            self.focus_page = self.keyboard_in_use;
+        }
     }
 
     fn replace_page(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.focus_page = false;
         self.pending_navigation = None;
         self.card_focus = None;
         self.artwork.cancel_pending();
