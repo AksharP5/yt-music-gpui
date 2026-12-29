@@ -1738,6 +1738,72 @@ fn pressing_a_link_reads_its_page_but_only_a_click_opens_it() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_late_page_keeps_keyboard_focus_in_the_guide() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            window.resize(size(px(900.), px(620.)));
+            window.focus(&view.focus, cx);
+            view.search_for("summer".into(), cx);
+        });
+        ui.frame().await;
+        for key in ["tab", "enter", "tab"] {
+            ui.key(key).await;
+        }
+        let close = ui.update(|view, window, cx| {
+            assert!(view.guide_drawer && view.guide_focus.contains_focused(window, cx));
+            let close = window.focused(cx).unwrap();
+            reply(view, page("Summer", "songs"), cx);
+            close
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert!(matches!(view.route, Route::Search(_)));
+            assert!(view.guide_drawer && close.is_focused(window));
+        });
+        ui.key("enter").await;
+        ui.update(|view, _, _| assert!(!view.guide_drawer));
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_late_page_keeps_the_selected_country_focused() -> Result<()> {
+    use crate::catalog::Location;
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.account = None;
+            window.resize(size(px(900.), px(620.)));
+            window.focus(&view.focus, cx);
+            view.library.location = Location::from_code("US");
+            view.navigate(Route::Browse(BrowseLink::new("VLmix", "Mix")), cx);
+        });
+        ui.frame().await;
+        for key in ["g", ",", "tab", "tab", "tab", "tab", "enter"] {
+            ui.key(key).await;
+        }
+        ui.frame().await;
+        ui.update(|view, window, cx| {
+            assert!(view.settings_selection_focus.is_focused(window));
+            reply(view, page("Mix", "tail"), cx);
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|view, window, _| {
+            assert_eq!(view.page.title, "Mix");
+            assert!(view.settings_selection_focus.is_focused(window));
+        });
+        ui.key("down").await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.location.unwrap().code, "UY");
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn a_page_arriving_leaves_a_search_being_typed_alone() -> Result<()> {
     check_cache_window(async |mut ui| {
         let (artist, renamed) = (
