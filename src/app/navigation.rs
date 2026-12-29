@@ -2454,6 +2454,18 @@ impl Music {
                     }
                     self.rebuild_rows();
                 }
+                if self.page.continuation.is_none() && !self.selected_songs.is_empty() {
+                    self.selected_songs.retain(|selected| {
+                        self.page
+                            .playable_tracks()
+                            .any(|track| track.same_playlist_entry(selected))
+                    });
+                    if self.selected_songs.is_empty()
+                        && matches!(self.overlay_kind(), Some(Overlay::Selection))
+                    {
+                        self.drop_overlay(cx);
+                    }
+                }
                 self.sync.page_fetched_at =
                     (!replayed_changes && reload_verified).then(Instant::now);
                 if let Some(active) = &mut self.forward_page
