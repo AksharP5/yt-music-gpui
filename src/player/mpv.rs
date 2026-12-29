@@ -712,6 +712,8 @@ impl PauseSync {
 #[derive(Default)]
 pub(super) struct PlaybackState {
     pub(super) file_active: bool,
+    /// The acknowledged next entry between the current file's EOF and its start-file.
+    pub(super) advancing_to: Option<u64>,
     pub(super) desired: Option<u64>,
     pub(super) upcoming: Option<u64>,
     pub(super) current: Option<u64>,
@@ -720,6 +722,7 @@ pub(super) struct PlaybackState {
     pub(super) metadata_requested: bool,
     pub(super) start: f64,
     pub(super) upcoming_start: f64,
+    pub(super) drain_audio: bool,
     pub(super) position: Option<f64>,
     pub(super) hold_position_after_speed_change: bool,
     pub(super) duration: Option<f64>,
@@ -834,6 +837,14 @@ impl PlaybackState {
         let Some(track_id) = self.loaded_track() else {
             return Ok(());
         };
+        // A seek to the next episode's bookmark flushes the audio output. Let the
+        // current track finish first, then restore gapless playback for ordinary songs.
+        let drain = self.upcoming_start > 0.;
+        if self.drain_audio != drain {
+            let gapless = if drain { "no" } else { "yes" };
+            connection.command(json!(["set_property", "gapless-audio", gapless]), None)?;
+            self.drain_audio = drain;
+        }
         let need_metadata = !self.metadata_requested;
         if need_metadata {
             self.metadata_requested = true;
@@ -934,6 +945,7 @@ impl PlaybackState {
 
     pub(super) fn discard_upcoming(&mut self) {
         self.upcoming = None;
+        self.advancing_to = None;
         self.upcoming_start = 0.;
         // Next can adopt an entry before mpv delivers start-file. Preparing the
         // following song must preserve that entry's event identity as well.
@@ -1114,6 +1126,7 @@ impl PlaybackState {
             }
             Some("start-file") => {
                 self.file_active = true;
+                self.advancing_to = None;
                 self.loaded = false;
                 self.seekable = false;
                 self.position = None;
@@ -1194,6 +1207,9 @@ impl PlaybackState {
                             });
                         }
                         Some("eof") => {
+                            self.advancing_to = self
+                                .upcoming
+                                .filter(|next| self.entries.values().any(|id| id == next));
                             let _ = events.send_blocking(PlayerEvent::Ended { track_id });
                         }
                         Some("stop") => {
@@ -1936,6 +1952,30 @@ pub(super) mod tests {
         assert!(
             !playback.state.entries.contains_key(&12),
             "cancelled preparations must still be discarded"
+        );
+    }
+
+    #[test]
+    fn only_an_upcoming_bookmark_interrupts_gapless_playback() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut connection = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        let state = &mut playback.state;
+        state.metadata_requested = true;
+        state.upcoming = Some(2);
+        state.upcoming_start = 97.;
+        state.sync_loaded_file(&mut connection).unwrap();
+        assert_eq!(
+            socket_message(&mut mpv)["command"],
+            json!(["set_property", "gapless-audio", "no"])
+        );
+
+        state.discard_upcoming();
+        state.sync_loaded_file(&mut connection).unwrap();
+        assert_eq!(
+            socket_message(&mut mpv)["command"],
+            json!(["set_property", "gapless-audio", "yes"])
         );
     }
 
