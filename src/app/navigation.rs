@@ -1356,20 +1356,19 @@ impl Music {
         PageRead::Live
     }
 
-    /// Starts the read for a link as the left button goes down on it, so the page
-    /// arrives sooner once the click lands. Until then the page on screen, the
-    /// player page and any error stay as they are.
-    pub(in crate::app) fn press_link(&mut self, route: Route, cx: &mut Context<Self>) {
-        // Only from a settled page, so the early read never replaces one the page needs.
-        if self.pending_navigation.is_some()
-            || self.catalog_requests.is_loading(CatalogTarget::Page)
-            || self.sync.page_reload.is_some()
-        {
-            return;
+    /// Decode saved songs during a press. Only the mouse also starts a live
+    /// request, so return the destination when the link needs one.
+    pub(in crate::app) fn prepare_link(
+        &mut self,
+        route: Route,
+        cx: &mut Context<Self>,
+    ) -> Option<Route> {
+        if self.pending_navigation.is_some() {
+            return None;
         }
         let route = self.destination(route);
         match self.page_read(&route) {
-            PageRead::Skip => return,
+            PageRead::Skip => None,
             PageRead::Disk(key) => {
                 if let Some(id) = route.playlist_rows_id()
                     && !self.back.iter().chain(&self.forward).any(|visit| {
@@ -1386,9 +1385,20 @@ impl Music {
                     self.pressed_playlist = Some(press);
                     cx.background_executor().spawn(read).detach();
                 }
-                return;
+                None
             }
-            PageRead::Live => {}
+            PageRead::Live => Some(route),
+        }
+    }
+
+    pub(in crate::app) fn press_link(&mut self, route: Route, cx: &mut Context<Self>) {
+        let Some(route) = self.prepare_link(route, cx) else {
+            return;
+        };
+        // A local read can run alongside a refresh. A live request would replace it.
+        if self.catalog_requests.is_loading(CatalogTarget::Page) || self.sync.page_reload.is_some()
+        {
+            return;
         }
         let Some(query) = route.first_query(self.account.is_some()) else {
             return;

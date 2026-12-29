@@ -531,16 +531,21 @@ impl Music {
                             Some((index, focus, playlist))
                         })
                         .map(|(index, focus, playlist)| {
-                            let link = BrowseLink::new(playlist.id.clone(), playlist.title.clone());
+                            let route = Route::Browse(BrowseLink::new(
+                                playlist.id.clone(),
+                                playlist.title.clone(),
+                            ));
+                            let focused = focus.is_focused(window).then(|| route.clone());
                             let entry = view
                                 .guide_entry(
                                     ("sidebar-playlist", index),
                                     playlist.title.clone(),
                                     sidebar_subtitle(&playlist.subtitle).to_owned(),
                                     playlist.details.pinned,
-                                    Route::Browse(link),
+                                    route,
                                     cx,
                                 )
+                                .playlist_enter(focused, cx)
                                 .track_focus(&focus)
                                 .w_full();
                             let play = PlaybackQuery::collection(playlist, PlaybackOrder::Original)

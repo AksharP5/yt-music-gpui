@@ -1863,6 +1863,9 @@ impl Music {
             .hover(|title| title.underline())
             .when(controls.is_some(), |heading| {
                 heading
+                    .when(focus.contains_focused(window, cx), |title| {
+                        title.playlist_enter(link_route.clone(), cx)
+                    })
                     .role(Role::Link)
                     .aria_label(title)
                     .tab_index(0)
@@ -1909,6 +1912,9 @@ impl Music {
                 card.role(role).aria_label(spoken_name)
             })
             .track_focus(&focus)
+            .when(focus.is_focused(window), |card| {
+                card.playlist_enter(link_route.clone(), cx)
+            })
             .keyboard_focus_style(self.theme, |style| style)
             .w(px(width))
             .flex_shrink_0()

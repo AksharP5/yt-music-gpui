@@ -87,6 +87,21 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
         )
     }
 
+    /// GPUI clicks on release. Only attach to the link itself, since keys
+    /// from a nested Play or More button also bubble through its parent.
+    fn playlist_enter(self, route: Option<Route>, cx: &Context<Music>) -> Self {
+        let Some(route) = route else { return self };
+        self.on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "enter"
+                && !event.is_held
+                && !event.keystroke.modifiers.modified()
+                && !window.default_prevented()
+            {
+                view.prepare_link(route.clone(), cx);
+            }
+        }))
+    }
+
     /// Starts finding `track`'s stream when the left button goes down here, so the click
     /// that plays it starts sooner.
     fn play_press(self, track: Option<&Track>, cx: &Context<Music>) -> Self {
