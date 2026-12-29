@@ -462,10 +462,29 @@ pub struct SessionPrefetch {
 }
 
 impl SessionPrefetch {
-    pub(crate) fn new(
-        operation: Operation,
-        session: mpsc::Receiver<Result<Option<Arc<Session>>>>,
-    ) -> Self {
+    pub(crate) fn start(
+        on_session: impl FnOnce(Arc<Session>, Operation) + Send + 'static,
+    ) -> Option<Self> {
+        let operation = Operation::default();
+        let load_op = operation.clone();
+        let (sender, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .name("session-prefetch".into())
+            .spawn(move || {
+                let loaded = Session::load(&load_op).map(|session| session.map(Arc::new));
+                let candidate = loaded.as_ref().ok().and_then(Option::clone);
+                if sender.send(loaded).is_ok()
+                    && let Some(session) = candidate
+                    && !load_op.is_cancelled()
+                {
+                    on_session(session, load_op);
+                }
+            })
+            .ok()?;
+        Some(Self::new(operation, receiver))
+    }
+
+    fn new(operation: Operation, session: mpsc::Receiver<Result<Option<Arc<Session>>>>) -> Self {
         Self {
             operation,
             session,

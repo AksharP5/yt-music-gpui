@@ -2762,10 +2762,10 @@ impl StartupPageCache {
     }
 }
 
-/// Startup data requested while GPUI opens the window: guest Home, or the saved
-/// account's keyring session and initial Home/sidebar reads.
+/// Home and the saved session, if any, requested while GPUI opens the window.
 pub enum HomePrefetch {
     Guest {
+        session: Option<account::SessionPrefetch>,
         home: mpsc::Receiver<anyhow::Result<Page>>,
         cached: mpsc::Receiver<Option<Page>>,
     },
@@ -2810,59 +2810,42 @@ impl HomePrefetch {
     /// Start loading startup data now so it overlaps opening the window instead
     /// of waiting for GPUI and worker startup to finish.
     pub fn start(startup: Startup) -> Option<Self> {
-        if startup == Startup::Restore
-            && auth::ACCOUNT_LOGIN_ENABLED
-            && Session::has_saved_account()
-        {
-            let operation = Operation::default();
-            let load_op = operation.clone();
-            let (session_tx, session_rx) = mpsc::channel();
+        let restoring = startup == Startup::Restore && auth::ACCOUNT_LOGIN_ENABLED;
+        if restoring && Session::has_saved_account() {
             let (home_tx, home_rx) = mpsc::channel();
             let (sidebar_tx, sidebar_rx) = mpsc::channel();
             let (cached_tx, cached_rx) = mpsc::channel();
-            thread::Builder::new()
-                .name("session-prefetch".into())
-                .spawn(move || {
-                    let loaded = Session::load(&load_op).map(|session| session.map(Arc::new));
-                    let candidate = match &loaded {
-                        Ok(Some(session)) if !load_op.is_cancelled() => Some(session.clone()),
-                        _ => None,
-                    };
-                    let _ = session_tx.send(loaded);
-                    let Some(session) = candidate else {
-                        return;
-                    };
-                    let home_session = session.clone();
-                    let home_op = load_op.clone();
-                    let _ = thread::Builder::new()
-                        .name("home-prefetch".into())
-                        .spawn(move || {
-                            if home_op.is_cancelled() {
-                                return;
-                            }
-                            let result = Catalog::new().and_then(|catalog| {
-                                catalog.for_session(Some(home_session.clone())).home()
-                            });
-                            let _ = home_tx.send((home_session, result));
-                        });
-                    if !load_op.is_cancelled() {
-                        let scope = CacheScope::for_session(&session);
-                        let cached_home = page_cache::load_startup_page(&scope, CacheKey::Home);
-                        let cached_sidebar = page_cache::load_startup_sidebar(&scope);
-                        let _ = cached_tx.send((session.clone(), cached_home, cached_sidebar));
-                    }
-                    if !load_op.is_cancelled() {
+            let session = account::SessionPrefetch::start(move |session, load_op| {
+                let home_session = session.clone();
+                let home_op = load_op.clone();
+                let _ = thread::Builder::new()
+                    .name("home-prefetch".into())
+                    .spawn(move || {
+                        if home_op.is_cancelled() {
+                            return;
+                        }
                         let result = Catalog::new().and_then(|catalog| {
-                            catalog
-                                .for_session(Some(session.clone()))
-                                .library(Section::Playlists)
+                            catalog.for_session(Some(home_session.clone())).home()
                         });
-                        let _ = sidebar_tx.send((session, result));
-                    }
-                })
-                .ok()?;
+                        let _ = home_tx.send((home_session, result));
+                    });
+                if !load_op.is_cancelled() {
+                    let scope = CacheScope::for_session(&session);
+                    let cached_home = page_cache::load_startup_page(&scope, CacheKey::Home);
+                    let cached_sidebar = page_cache::load_startup_sidebar(&scope);
+                    let _ = cached_tx.send((session.clone(), cached_home, cached_sidebar));
+                }
+                if !load_op.is_cancelled() {
+                    let result = Catalog::new().and_then(|catalog| {
+                        catalog
+                            .for_session(Some(session.clone()))
+                            .library(Section::Playlists)
+                    });
+                    let _ = sidebar_tx.send((session, result));
+                }
+            })?;
             return Some(Self::Account {
-                session: account::SessionPrefetch::new(operation, session_rx),
+                session,
                 home: home_rx,
                 sidebar: sidebar_rx,
                 cached: cached_rx,
@@ -2891,7 +2874,15 @@ impl HomePrefetch {
                 let _ = sender.send(home);
             })
             .ok()?;
+        // Old Linux keyring entries can predate the saved-account marker. Check once
+        // while the window opens, without delaying the guest Home read.
+        let session = if cfg!(target_os = "linux") && restoring {
+            account::SessionPrefetch::start(|_, _| {})
+        } else {
+            None
+        };
         Some(Self::Guest {
+            session,
             home: receiver,
             cached: cached_rx,
         })
@@ -2905,8 +2896,12 @@ impl HomePrefetch {
         StartupPageCache,
     ) {
         match self {
-            Self::Guest { home, cached } => (
-                None,
+            Self::Guest {
+                session,
+                home,
+                cached,
+            } => (
+                session,
                 CatalogPrefetch::Guest(home),
                 StartupPageCache::Guest(cached),
             ),
