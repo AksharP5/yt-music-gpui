@@ -2273,6 +2273,34 @@ fn mute_preserves_the_chosen_volume_and_slider_changes_unmute() -> anyhow::Resul
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn expanded_seek_takes_slider_keys_in_a_narrow_window() -> anyhow::Result<()> {
+    use gpui::{px, size};
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            let mut tracks = crate::app::sync::tests::page(1, false).tracks();
+            tracks[0].duration = Some(200);
+            view.library.queue.replace(tracks, 0);
+            window.resize(size(px(500.), px(700.)));
+            window.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("q").await;
+        let seek = ui.update(|view, _, _| view.seek_bounds.get().center());
+        ui.dispatch(super::left_click(seek));
+        ui.frame().await;
+        ui.key("right").await;
+        ui.update(|view, _, _| assert_eq!(view.playback_position(), 101.));
+        ui.key("tab").await;
+        ui.key("shift-tab").await;
+        ui.key("home").await;
+        ui.update(|view, _, _| assert_eq!(view.playback_position(), 0.));
+    })
+}
+
 /// Until the song's length is known, End has no end to jump to and leaves the song playing.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
