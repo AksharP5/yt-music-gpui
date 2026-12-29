@@ -190,6 +190,19 @@ impl State {
             && self.can_seek == other.can_seek
     }
 
+    fn same_track(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.playback_generation != other.playback_generation {
+            return false;
+        }
+        self.track_id == other.track_id
+            && self
+                .metadata
+                .as_ref()
+                .zip(other.metadata.as_ref())
+                .is_some_and(|(a, b)| a.id == b.id)
+    }
+
     /// Everything except the position clock, which the desktop reads on demand.
     fn same_properties(&self, other: &Self) -> bool {
         #[cfg(target_os = "linux")]
@@ -232,7 +245,7 @@ struct Published {
     state: State,
     sampled_at: Instant,
     clock: Clock,
-    seeked: Option<(u64, i64)>,
+    seeked: Option<i64>,
 }
 
 impl Published {
@@ -429,6 +442,12 @@ impl MediaControls {
             .unwrap_or_else(PoisonError::into_inner);
         let old = &published.state;
         let properties_changed = !old.same_properties(&state);
+        // Before a load there are no clock samples or player seek confirmations.
+        let same_track = old.same_track(&state);
+        let seek_before_play = same_track
+            && state.track_id.is_none()
+            && old.playback == state.playback
+            && old.position != state.position;
         // macOS and Windows extrapolate the position from the last published
         // state, so they must hear when the clock stops or starts.
         let clock_changed =
@@ -445,8 +464,13 @@ impl MediaControls {
             published.sampled_at = now;
         }
         published.state = state;
+        if !same_track {
+            published.seeked = None;
+        } else if seek_before_play {
+            published.seeked = Some(published.position_at(now));
+        }
         drop(published);
-        if properties_changed || clock_changed {
+        if properties_changed || clock_changed || seek_before_play {
             self.wake.notify();
         }
     }
@@ -464,7 +488,7 @@ impl MediaControls {
             return;
         }
         published.clock = Clock::Sampled;
-        published.seeked = Some((track_id, microseconds(seconds)));
+        published.seeked = Some(microseconds(seconds));
         drop(published);
         self.wake.notify();
     }
@@ -559,6 +583,47 @@ mod tests {
             published.position_at(at + Duration::from_secs(60)),
             60_000_000
         );
+    }
+
+    #[test]
+    fn unloaded_seeks_update_the_desktop_without_starting_the_clock() {
+        for playback in [
+            PlaybackStatus::Stopped,
+            PlaybackStatus::Paused,
+            PlaybackStatus::Playing,
+        ] {
+            let (controls, _, updates) = MediaControls::unserved();
+            let mut state = State {
+                playback,
+                track_id: None,
+                position: 30.,
+                advancing: false,
+                can_seek: false,
+                ..playing()
+            };
+            controls.publish(state.clone());
+            updates.try_recv().unwrap();
+            assert!(controls.published.lock().unwrap().seeked.is_none());
+
+            state.position = 35.;
+            controls.publish(state.clone());
+            updates
+                .try_recv()
+                .expect("desktop missed a seek before Play");
+            controls.publish(state.clone());
+            assert!(updates.try_recv().is_err());
+            let mut published = controls.published.lock().unwrap();
+            assert_eq!(
+                published.position_at(Instant::now() + Duration::from_secs(1)),
+                35_000_000
+            );
+            assert_eq!(published.seeked, Some(35_000_000));
+            drop(published);
+
+            state.track_id = Some(8);
+            controls.publish(state);
+            assert!(controls.published.lock().unwrap().seeked.is_none());
+        }
     }
 
     #[test]
