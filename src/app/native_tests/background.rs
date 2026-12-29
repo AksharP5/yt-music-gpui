@@ -187,7 +187,17 @@ fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
                         view.navigate_with_page(route.clone(), Some(page), cx);
                     })
                     .unwrap();
+                let received = Rc::new(Cell::new(false));
+                let changed = received.clone();
+                let _stats = window
+                    .update(cx, |view, _, cx| {
+                        view.toggle_stats(cx);
+                        cx.observe(&view.stats_view, move |_, _, _| changed.set(true))
+                    })
+                    .unwrap();
+                until(cx, "the first stats reading", |_| received.get()).await;
                 let music = close_while_playing(window, cx).await;
+                received.set(false);
 
                 // The song ends with no window: the queue moves on and the desktop hears it.
                 music.update(cx, |view, cx| view.seek_current(29., cx));
@@ -202,6 +212,7 @@ fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
                     .unwrap();
                 until(cx, "MPRIS Next", |cx| playing(&music, cx, SONGS[2])).await;
                 assert_eq!(mpris_title(), SONGS[2]);
+                assert!(!received.get(), "Stats kept updating with no window");
 
                 // A second launch asks for the window through Raise.
                 let _: () = mpris("org.mpris.MediaPlayer2").call("Raise", &()).unwrap();
@@ -212,6 +223,7 @@ fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {
                 let reopened = cx.update(|cx| cx.windows()[0].downcast::<Music>()).unwrap();
                 assert_eq!(reopened.entity(cx).unwrap(), music);
                 super::render::wait_for_presented_frame(reopened, cx).await;
+                until(cx, "stats after reopening", |_| received.get()).await;
                 let position = reopened
                     .update(cx, |view, _, cx| {
                         assert!(view.route == route, "The window reopens on the same page");

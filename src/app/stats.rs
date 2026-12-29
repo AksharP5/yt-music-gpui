@@ -46,21 +46,25 @@ fn rows(
 impl Music {
     pub(in crate::app) fn toggle_stats(&mut self, cx: &mut Context<Self>) {
         self.stats_open = !self.stats_open;
-        // The panel's own close button runs this while the panel is updating, so the last
-        // song's reading goes when it opens again.
-        if self.stats_open {
-            crate::assets::ensure_mono_font(cx);
-            self.stats_view.update(cx, |view, _| view.stats = None);
-        }
-        let open = self.stats_open;
-        self.player_command(|player| player.set_stats(open));
+        self.sync_stats(cx);
         // The page draws the marker for the picture's corner only while the panel is open.
         self.content_view.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
+    pub(in crate::app) fn sync_stats(&mut self, cx: &mut Context<Self>) {
+        // The panel's own close button runs this while the panel is updating, so the last
+        // song's reading goes when it opens again.
+        let visible = self.stats_open && self.window_handle.is_some();
+        if visible {
+            crate::assets::ensure_mono_font(cx);
+            self.stats_view.update(cx, |view, _| view.stats = None);
+        }
+        self.player_command(|player| player.set_stats(visible));
+    }
+
     pub(in crate::app) fn show_stats(&mut self, stats: Box<PlaybackStats>, cx: &mut Context<Self>) {
-        if !self.stats_open {
+        if !self.stats_open || self.window_handle.is_none() {
             return;
         }
         self.stats_view.update(cx, |view, cx| {
