@@ -3064,7 +3064,7 @@ fn tab_moves_past_the_visible_podcast_episodes() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires a private native desktop and D-Bus"]
 fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()> {
-    use gpui::{px, size};
+    use gpui::{Focusable, px, size};
 
     check_cache_window(async |mut ui| {
         ui.update(|music, window, cx| {
@@ -3094,6 +3094,15 @@ fn the_guide_drawer_keeps_keyboard_focus_until_it_closes() -> anyhow::Result<()>
         ui.update(|music, window, _| {
             assert!(!music.guide_drawer, "Tab reached the Close button");
             assert!(opener.is_focused(window));
+        });
+
+        ui.key("enter").await;
+        ui.key("/").await;
+        ui.key("a").await;
+        ui.update(|music, window, cx| {
+            assert!(!music.guide_drawer, "Search must not open behind the guide");
+            assert!(music.search.focus_handle(cx).is_focused(window));
+            assert_eq!(music.search.read(cx).value(cx), "a");
         });
     })
 }
