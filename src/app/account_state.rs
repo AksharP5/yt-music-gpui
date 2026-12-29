@@ -125,7 +125,7 @@ impl Music {
         if self
             .toast
             .as_ref()
-            .is_some_and(|toast| toast.action.is_some() || toast.rating_error_for.is_some())
+            .is_some_and(|toast| toast.action.is_some() || toast.edit_error_for.is_some())
         {
             self.toast = None;
         }
@@ -629,14 +629,15 @@ impl Music {
                 false
             }
         };
-        if submitted && let Some((rating, previous)) = rating {
-            if self
+        if submitted
+            && self
                 .toast
                 .as_ref()
-                .is_some_and(|toast| toast.rating_error_for.as_ref() == Some(&key))
-            {
-                self.dismiss_toast(cx);
-            }
+                .is_some_and(|toast| toast.edit_error_for.as_ref() == Some(&key))
+        {
+            self.dismiss_toast(cx);
+        }
+        if submitted && let Some((rating, previous)) = rating {
             self.preview_rating(&key, rating, previous);
             if rating == Rating::Dislike
                 && self
@@ -1391,9 +1392,11 @@ impl Music {
                         Mutation::RemoveSearchHistory { token } => {
                             self.search_history_kept(&token, cx)
                         }
-                        // A banner above the list moves a different song under the retry click.
-                        Mutation::RateSong { track, .. } if !session_rejected => {
-                            self.show_rating_error(track.id, error, cx);
+                        // Keep the button under the pointer for a retry.
+                        Mutation::RateSong { .. } | Mutation::CollectionLibrary { .. }
+                            if !session_rejected =>
+                        {
+                            self.show_edit_error(key.clone(), error, cx);
                         }
                         _ => self.error = Some(error),
                     },
