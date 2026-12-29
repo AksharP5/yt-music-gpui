@@ -1,4 +1,4 @@
-use crate::catalog::{larger_cover, temporary_failure};
+use crate::catalog::{Replies, larger_cover, send_read, temporary_failure};
 use gpui::{Pixels, RenderImage, Size};
 use image::{AnimationDecoder, ImageDecoder};
 use sha1::{Digest, Sha1};
@@ -915,9 +915,10 @@ impl ArtworkSource {
 }
 
 fn download(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<Vec<u8>> {
+    // After sleep or a network change, the shared connection can be silently dead.
+    static COVERS: Replies = Replies::new(Duration::from_millis(1000));
     let mut bytes = Vec::new();
-    request
-        .send()?
+    send_read(request, &COVERS)?
         .error_for_status()?
         .take(DOWNLOAD_BYTES + 1)
         .read_to_end(&mut bytes)?;

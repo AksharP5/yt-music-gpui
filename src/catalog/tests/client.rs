@@ -2,8 +2,8 @@ use super::*;
 use crate::catalog::{
     browse::parse_browse_page,
     client::{
-        CLIENT_VERSION, MAX_RESPONSE_BYTES, PLAYER_ENDPOINT, SUGGESTIONS_ENDPOINT, answers,
-        collect_collection_tracks, local_timezone, remember_guest_visitor,
+        CLIENT_VERSION, MAX_RESPONSE_BYTES, PLAYER_ENDPOINT, Replies, SUGGESTIONS_ENDPOINT,
+        answers, collect_collection_tracks, local_timezone, remember_guest_visitor, send_read,
     },
 };
 use anyhow::ensure;
@@ -443,6 +443,44 @@ fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
         stream.write_all(reply.as_bytes()).unwrap();
     });
     (format!("http://{address}"), server)
+}
+
+#[test]
+fn a_late_page_is_asked_for_again_on_another_connection() {
+    use std::{io::Write as _, net::TcpListener, sync::mpsc};
+
+    let read = |held: usize, late: Duration| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (asked, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for (index, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                assert!(stream.read(&mut [0; 1024]).unwrap() > 0);
+                if index >= held {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                        .unwrap();
+                }
+                open.push(stream);
+                let _ = asked.send(());
+            }
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let page = send_read(client.post(origin).body("{}"), &Replies::new(late))
+            .unwrap()
+            .text()
+            .unwrap();
+        (page, requests.try_iter().count())
+    };
+    // Nothing ever answers on the first connection, as when it died during sleep.
+    assert_eq!(read(1, Duration::from_millis(50)), ("{}".into(), 2));
+    assert_eq!(read(0, Duration::from_secs(5)), ("{}".into(), 1));
 }
 
 #[test]
