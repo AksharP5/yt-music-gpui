@@ -217,6 +217,18 @@ impl RequestQueue {
         evicted.map(|job| job.request)
     }
 
+    // A row can return to view after a quick scroll in the opposite direction.
+    fn revisit(&self, request: &ArtworkRequest) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = &mut state.items;
+        if let Some(index) = pending.iter().rposition(|job| job.request == *request)
+            && index + 1 != pending.len()
+            && let Some(job) = pending.remove(index)
+        {
+            pending.push_back(job);
+        }
+    }
+
     fn pop_blocking(&self, idle: &AtomicUsize) -> Option<Job> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
@@ -535,6 +547,7 @@ impl Artwork {
             resolution,
         };
         if let Some(pending) = self.pending.get_mut(&request) {
+            self.queue.revisit(&request);
             if *pending == Pending::Nearby {
                 *pending = Pending::Promoted;
             }
@@ -1649,6 +1662,25 @@ mod tests {
         assert!(!artwork.pending.contains_key(&in_flight[0]));
         artwork.get("old-page-0", edge(48.));
         assert_eq!(queued.try_pop().unwrap().url, "old-page-0");
+    }
+
+    #[test]
+    fn returning_to_pending_covers_puts_them_ahead_of_offscreen_rows() {
+        let (mut artwork, queued) = fixture();
+        for row in 0..48 {
+            artwork.get(&format!("row-{row}"), edge(48.));
+        }
+        for row in 0..8 {
+            artwork.get(&format!("row-{row}"), edge(48.));
+        }
+        for row in (0..8).rev() {
+            assert_eq!(
+                queued.try_pop().unwrap().url,
+                format!("row-{row}"),
+                "visible covers should load first"
+            );
+        }
+        assert_eq!(queued.len(), 40, "each URL is fetched once");
     }
 
     #[test]
