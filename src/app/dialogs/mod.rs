@@ -526,7 +526,7 @@ impl Music {
         self.show_toast_with_action(text.into(), toast_shadow(), None, TOAST_DURATION, cx);
     }
 
-    pub(in crate::app) fn show_rating_error(
+    pub(in crate::app) fn show_edit_error(
         &mut self,
         id: String,
         error: String,
@@ -534,7 +534,7 @@ impl Music {
     ) {
         let toast =
             self.show_toast_with_action(error.into(), toast_shadow(), None, TOAST_DURATION, cx);
-        toast.rating_error_for = Some(id);
+        toast.edit_error_for = Some(id);
     }
 
     pub(in crate::app) fn show_action_toast(
@@ -625,7 +625,7 @@ impl Music {
             id,
             text,
             action,
-            rating_error_for: None,
+            edit_error_for: None,
             shadow,
             closing: false,
             _dismiss: dismiss,
@@ -2483,7 +2483,7 @@ pub(in crate::app) struct Toast {
     id: u64,
     pub(in crate::app) text: SharedString,
     pub(in crate::app) action: Option<ToastAction>,
-    pub(in crate::app) rating_error_for: Option<String>,
+    pub(in crate::app) edit_error_for: Option<String>,
     shadow: BoxShadow,
     closing: bool,
     _dismiss: Task<()>,
@@ -2503,7 +2503,7 @@ impl Toast {
         let max_width = (width - 2. * margin).max(0.);
         let closing = self.closing;
         // The error details must be hoverable even while the message fades in.
-        let slide = if self.rating_error_for.is_some() {
+        let slide = if self.edit_error_for.is_some() {
             0.
         } else {
             100.
@@ -2533,7 +2533,7 @@ impl Toast {
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(if self.rating_error_for.is_some() {
+            .child(if self.edit_error_for.is_some() {
                 super::pages::error_message(&self.text, theme).flex_1()
             } else {
                 div()

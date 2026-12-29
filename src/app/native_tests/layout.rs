@@ -2215,6 +2215,41 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
                 );
             });
         }
+
+        let bookmark = point(px(286.), px(210.));
+        ui.click(bookmark, MouseButton::Left);
+        ui.update(|view, window, cx| {
+            let Ok(Command::Apply { session, mutation }) = pending.try_recv() else {
+                panic!("Expected a library save")
+            };
+            view.account_event(
+                Event::Applied {
+                    session,
+                    mutation,
+                    result: Err("Could not save this album".into()),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(layout(view), before);
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Could not save this album")
+            );
+        });
+        ui.click(bookmark, MouseButton::Left);
+        let Ok(Command::Apply { mutation, .. }) = pending.try_recv() else {
+            panic!("Retry moved away from the pointer")
+        };
+        assert!(matches!(
+            *mutation,
+            crate::account::Mutation::CollectionLibrary { save: true, .. }
+        ));
+        ui.update(|view, _, _| assert!(view.toast.is_none()));
     })
 }
 
