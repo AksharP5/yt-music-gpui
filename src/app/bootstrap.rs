@@ -624,6 +624,7 @@ impl Music {
             rating_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             window_handle: None,
+            window_visible: false,
             mini_player: None,
             window_bounds: None,
             idle_quit: None,
@@ -686,9 +687,6 @@ impl Music {
         }
         self.search_open = false;
         self.bind_window(window, cx);
-        if self.stats_open {
-            self.sync_stats(cx);
-        }
     }
 
     /// The search box listens to its window, so each window gets its own.
@@ -727,6 +725,7 @@ impl Music {
     /// What Music keeps per window: its listeners, video surface, close handler and focus.
     fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_handle = Some(window.window_handle());
+        self.set_window_visible(window.is_visible(), cx);
         #[cfg(windows)]
         {
             crate::os::mark_app_window(window);
@@ -828,6 +827,7 @@ impl Music {
             view.update_account_on_activation(active, cx);
         });
         let visibility = cx.observe_window_visibility(window, |view, visibility, window, cx| {
+            view.set_window_visible(visibility.is_visible(), cx);
             if let Some(video) = &view.video {
                 video.set_hidden(!visibility.is_visible());
             }

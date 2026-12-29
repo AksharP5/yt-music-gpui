@@ -384,16 +384,8 @@ fn hiding_the_window_discards_an_unreleased_seek() -> Result<()> {
         ui.drag_to(at(0.75)).await;
         ui.update(|view, _, _| assert_eq!(view.seek_drag_position(), Some(75.)));
 
-        let window = ui.window;
-        for mapped in [false, true] {
-            ui.update(|_, win, _| set_x11_mapped(win, mapped));
-            until(ui.cx, "window visibility change", |cx| {
-                window
-                    .update(cx, |_, win, _| win.is_visible() == mapped)
-                    .unwrap()
-            })
-            .await;
-        }
+        map_window(&mut ui, false).await;
+        map_window(&mut ui, true).await;
         ui.frame().await;
         let preview = ui.update(|view, _, _| view.seek_drag_position());
         ui.click(point(px(950.), px(30.)), MouseButton::Left);
@@ -403,6 +395,18 @@ fn hiding_the_window_discards_an_unreleased_seek() -> Result<()> {
             assert_eq!(preview, None);
         });
     })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn map_window(ui: &mut super::NativeWindow<'_>, mapped: bool) {
+    let window = ui.window;
+    ui.update(|_, win, _| set_x11_mapped(win, mapped));
+    until(ui.cx, "window visibility change", |cx| {
+        window
+            .update(cx, |_, win, _| win.is_visible() == mapped)
+            .unwrap()
+    })
+    .await;
 }
 
 // Xvfb has no window manager to handle minimize requests. Unmapping the

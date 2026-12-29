@@ -4553,6 +4553,25 @@ fn hidden_lyrics_stay_idle_until_the_sheet_shows_them() -> Result<()> {
                 "Shown lyrics follow closely again before the next position"
             );
         });
+
+        #[cfg(target_os = "linux")]
+        if ui.update(|_, win, _| {
+            matches!(
+                HasWindowHandle::window_handle(win).unwrap().as_raw(),
+                RawWindowHandle::Xcb(_)
+            )
+        }) {
+            for visible in [false, true] {
+                super::preparation::map_window(&mut ui, visible).await;
+                ui.update(|music, _, _| {
+                    assert_eq!(
+                        music.wants_high_res_position(),
+                        visible,
+                        "Only visible lyrics need frequent samples"
+                    );
+                });
+            }
+        }
     })
 }
 
