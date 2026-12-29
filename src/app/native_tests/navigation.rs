@@ -4534,6 +4534,37 @@ fn background_play_next_cannot_retarget_an_open_queue_menu() -> Result<()> {
             assert_eq!(view.library.queue.tracks[3].artist, "Synthetic artist");
             assert!(view.overlay.is_none());
         });
+
+        // Another Play next completes while More is held on the first copy of Song 2.
+        let more = ui.update(|view, _, _| {
+            let queue = view.player_page.queue_bounds.get();
+            point(queue.right() - px(26.), queue.top() + px(85.))
+        });
+        for (copy, painted) in [(3, true), (2, false)] {
+            ui.hover(more).await;
+            ui.press(more).await;
+            ui.update(|view, _, cx| {
+                let song = view.library.queue.tracks[copy].clone();
+                view.add_to_queue(crate::library::QueuePlace::Next, [song], cx);
+            });
+            if painted {
+                ui.frame().await;
+            }
+            ui.release(more);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(
+                    view.overlay.is_none(),
+                    "More opened on the replacement row (painted={painted})"
+                );
+                assert!(view.player_page.reorder.is_none());
+            });
+        }
+        ui.click(more, MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay_kind(), Some(crate::app::Overlay::Track { track, .. }) if track.artist == "From Play next"));
+        });
     })
 }
 

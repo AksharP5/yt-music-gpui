@@ -252,7 +252,8 @@ impl Music {
                     )
                     .child(
                         uniform_list(
-                            "up-next",
+                            // A held click belongs to the rows that were under the pointer at press.
+                            ("up-next", self.library.queue.arrangement),
                             rows,
                             cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
                                 view.retarget_queue_row();
@@ -711,12 +712,16 @@ impl Music {
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
         let row_focus = self.queue_focus.handle(row * 2, cx);
         let menu_focus = self.queue_focus.handle(row * 2 + 1, cx);
+        let arrangement = self.library.queue.arrangement;
         let menu = self.row_menu(
             ("queue-menu", index),
             menu_focus,
             cx,
             move |view, window, cx| {
-                // A click on More ends its press there, so the row never starts dragging.
+                // The release can arrive before the new rows are painted.
+                if view.library.queue.arrangement != arrangement {
+                    return;
+                }
                 view.cancel_queue_drag();
                 view.open_queue_menu(index, window, cx);
             },
