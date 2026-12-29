@@ -2152,10 +2152,15 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
             )
         };
         let before = ui.update(|view, _, _| layout(view));
-        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 3] = [
+        let edits: [fn(&mut Music, &mut gpui::Context<Music>); 4] = [
             |view, cx| {
                 let track = view.page.tracks()[0].clone();
                 view.toggle_like(&track, cx);
+            },
+            |view, cx| {
+                let selected = view.page_collection().unwrap();
+                view.save_collection(selected.clone(), cx);
+                view.save_collection(selected, cx);
             },
             |view, cx| view.save_collection(view.page_collection().unwrap(), cx),
             |view, cx| {
@@ -2170,10 +2175,12 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
             },
         ];
         // Subscribing is confirmed by the Subscribed button, not a library toast.
-        for (edit, toast) in edits
-            .into_iter()
-            .zip([None, Some("Saved to library"), None])
-        {
+        for (edit, toast) in edits.into_iter().zip([
+            None,
+            Some("Saved to library"),
+            Some("Removed from library"),
+            None,
+        ]) {
             ui.update(|view, _, _| view.toast = None);
             ui.update(|view, _, cx| edit(view, cx));
             ui.frame().await;
@@ -2202,6 +2209,10 @@ fn account_edits_confirm_with_a_toast_without_moving_a_stacked_header() -> anyho
                 );
                 assert_eq!(layout(view), before);
                 assert_eq!(view.toast.as_ref().map(|toast| toast.text.as_ref()), toast);
+                assert!(
+                    pending.is_empty(),
+                    "repeated clicks before confirmation must submit just one edit"
+                );
             });
         }
     })

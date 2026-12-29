@@ -1207,6 +1207,15 @@ impl Music {
                 let mut mutation = *mutation;
                 let key = mutation.key();
                 let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();
+                // Until the reply the bookmark still offers the same action. A
+                // rejected edit should wait for a new click before retrying.
+                if let Mutation::CollectionLibrary { save, .. } = &mutation {
+                    while let Some(Mutation::CollectionLibrary { save: next, .. }) = waiting.front()
+                        && next == save
+                    {
+                        waiting.pop_front();
+                    }
+                }
                 if matches!(mutation, Mutation::RateSong { .. }) {
                     self.finish_rating(&key, result.is_err());
                 }
