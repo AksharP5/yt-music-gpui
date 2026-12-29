@@ -1063,26 +1063,21 @@ impl Music {
         self.apply_video_mode(enabled, false, cx);
     }
 
-    fn switch_current_media_alternative(&mut self, enabled: bool) -> Option<f64> {
+    fn switch_current_media_alternative(&mut self) -> Option<f64> {
         let position = self.playback_position();
         let position = switch_media_alternative(
             &mut self.library.queue,
             self.media_pair.as_deref(),
-            enabled,
+            self.library.video,
             position,
         )?;
+        // Finish the old recording first. Until the new stream starts, its
+        // queue entry and resume point must already refer to the same track.
+        self.finish_listening(false);
+        self.sync_stopped_position(position);
         self.reset_radio();
         self.now_playing = None;
         Some(position)
-    }
-
-    /// Swap the current track to its Song/Video counterpart before `play_current_resuming`
-    /// starts playback and fetches Watch details once.
-    pub(super) fn swap_current_media_for_replace(&mut self) {
-        self.video_error = None;
-        if let Some(position) = self.switch_current_media_alternative(self.library.video) {
-            self.sync_stopped_position(position);
-        }
     }
 
     fn apply_video_mode(&mut self, enabled: bool, open_player: bool, cx: &mut Context<Self>) {
@@ -1121,11 +1116,10 @@ impl Music {
                 ..
             })
         );
-        if !loading_issued && let Some(position) = self.switch_current_media_alternative(enabled) {
+        if !loading_issued && let Some(position) = self.switch_current_media_alternative() {
             if self.active_id.is_some() || pending_track {
                 self.play_current_at(Some(position), paused, WatchMode::Details, cx);
             } else {
-                self.sync_stopped_position(position);
                 self.load_current_details(cx);
             }
         } else if changed {

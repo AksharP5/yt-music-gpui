@@ -3793,13 +3793,19 @@ fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn switching_from_longer_video_to_shorter_song_clamps_position() -> Result<()> {
-    use crate::{player::record_play_requests, watch::WatchMode};
+    use crate::{
+        library::{LibraryWriter, Store},
+        player::{PlayerEvent, record_play_requests},
+        watch::WatchMode,
+    };
 
     super::navigation::check_cache_window(async |mut ui| {
         let (player, requests) = record_play_requests();
         ui.update(|view, _, cx| {
             super::isolate_playback(view);
             view.account = None;
+            let (store, _) = Store::load().unwrap();
+            view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
             view.player = Some(player);
             let mut tracks = continuation_page(0..2, None).tracks();
             let mut song = tracks.remove(0);
@@ -3810,7 +3816,29 @@ fn switching_from_longer_video_to_shorter_song_clamps_position() -> Result<()> {
             view.library.video = true;
             view.media_pair = Some(Box::new(crate::watch::MediaPair { song, video }));
             view.play_current_at(Some(245.), true, WatchMode::Details, cx);
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id: view.active_id.unwrap(),
+                    paused: true,
+                    captions: false,
+                    live: false,
+                },
+                cx,
+            );
             view.set_video_mode(false, cx);
+
+            // Quit before the replacement stream starts.
+            view.finish_listening(false);
+            drop(view.store.take());
+            let (_, saved) = Store::load().unwrap();
+            let position = saved.last_position.unwrap();
+            assert_eq!(
+                position.track_id,
+                saved.queue.current().unwrap().id,
+                "resume the new song"
+            );
+            assert_eq!(position.seconds, 179.);
+            assert_eq!(position.duration, Some(180.));
         });
         assert_eq!(requests(), [(245., true), (179., true)]);
     })
