@@ -87,7 +87,11 @@ impl Music {
             .account
             .as_ref()
             .and_then(|connection| connection.account.thumbnail.as_deref());
-        let image = thumbnail.and_then(|url| self.artwork.get(url, size(px(edge), px(edge))));
+        let image = self.artwork.get_pinned(
+            crate::artwork::PinnedCover::Avatar,
+            thumbnail,
+            size(px(edge), px(edge)),
+        );
         let initial = self
             .account
             .as_ref()
