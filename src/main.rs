@@ -71,7 +71,7 @@ fn help(account_login: bool) -> String {
         "Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia"
     };
     format!(
-        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
+        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nQuit the player before using either option.\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
     )
 }
 
@@ -115,31 +115,45 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 /// A busy lock can mean a window is opening or the previous one is still closing.
 /// Return the lock if we take over, or None if the other window handled the launch.
 #[cfg(any(target_os = "linux", windows))]
-fn wait_for_instance() -> anyhow::Result<Option<auth::InstanceLock>> {
+fn wait_for_instance(startup: app::Startup) -> anyhow::Result<Option<auth::InstanceLock>> {
     use std::time::{Duration, Instant};
 
     const TIMEOUT: Duration = Duration::from_secs(2);
+    // An existing window can't honor --connect and might expose a saved account for --guest.
+    let activate = startup == app::Startup::Restore;
     #[cfg(target_os = "linux")]
-    let bus = zbus::blocking::connection::Builder::session()?
-        .method_timeout(TIMEOUT)
-        .build()?;
+    let bus = if activate {
+        Some(
+            zbus::blocking::connection::Builder::session()?
+                .method_timeout(TIMEOUT)
+                .build()?,
+        )
+    } else {
+        None
+    };
     let deadline = Instant::now() + TIMEOUT;
     loop {
         #[cfg(target_os = "linux")]
-        let raised = media_controls::raise_running(&bus)?;
+        if let Some(bus) = &bus
+            && media_controls::raise_running(bus)?
+        {
+            return Ok(None);
+        }
         #[cfg(windows)]
-        let raised = os::raise_window() || notification_area::show_running();
-        if raised {
+        if activate && (os::raise_window() || notification_area::show_running()) {
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
         match auth::lock_instance() {
             Ok(lock) => return Ok(Some(lock)),
             Err(error) if auth::instance_running(&error) => {
-                anyhow::ensure!(
-                    Instant::now() < deadline,
-                    "Timed out waiting for the player to respond"
-                );
+                if Instant::now() >= deadline {
+                    anyhow::bail!(match startup {
+                        app::Startup::Restore => "Timed out waiting for the player to respond",
+                        app::Startup::Guest => "Quit the player before using --guest",
+                        app::Startup::Connect => "Quit the player before using --connect",
+                    });
+                }
             }
             Err(error) => return Err(error),
         }
@@ -219,7 +233,7 @@ fn main() {
     let _instance = match auth::lock_instance() {
         Ok(lock) => lock,
         #[cfg(any(target_os = "linux", windows))]
-        Err(error) if auth::instance_running(&error) => match wait_for_instance() {
+        Err(error) if auth::instance_running(&error) => match wait_for_instance(startup) {
             Ok(Some(lock)) => lock,
             Ok(None) => return,
             Err(cause) => exit_on_startup_error(&cause.context("YouTube Music is already running")),

@@ -55,7 +55,7 @@ On Windows, close Chromium or Helium before returning. If the app is still waiti
 
 The app reads your browser’s [YouTube session cookies](SECURITY.md#what-the-app-does-with-your-session). On Linux without a keyring, keep the session in memory to avoid saving cookies unencrypted.
 
-Launch with `--guest` to skip your saved account or `--connect` to sign in.
+Quit the player first, then launch with `--guest` to skip your saved account or `--connect` to sign in.
 
 ## Using the player
 
