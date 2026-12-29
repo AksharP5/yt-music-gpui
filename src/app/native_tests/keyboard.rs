@@ -456,6 +456,40 @@ fn opening_location_centers_the_saved_country_in_a_short_window() -> anyhow::Res
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn resizing_location_keeps_the_highlighted_country_in_view() -> anyhow::Result<()> {
+    use crate::catalog::LOCATIONS;
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            window.resize(size(px(1200.), px(720.)));
+            view.open_overlay(Overlay::Settings, window, cx);
+        });
+        ui.frame().await;
+        for key in ["tab", "tab", "tab", "tab", "enter", "end"] {
+            ui.key(key).await;
+        }
+        ui.update(|_, window, _| window.resize(size(px(616.), px(720.))));
+        // The field gets narrower, then its menu follows the measured field.
+        for _ in 0..3 {
+            ui.frame().await;
+        }
+        ui.update(|view, window, _| {
+            let scroll = &view.menu_scroll;
+            // Automatic comes before the countries.
+            let last = scroll.bounds_for_item(LOCATIONS.len()).unwrap() + scroll.offset();
+            let menu = scroll.bounds();
+            assert!(window.pixel_snap(last.top()) >= window.pixel_snap(menu.top()));
+            assert!(
+                window.pixel_snap(last.bottom()) <= window.pixel_snap(menu.bottom()),
+                "{last:?} outside {menu:?}"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn opening_audio_outputs_reveals_the_saved_device() -> anyhow::Result<()> {
     use crate::app::SettingsSection;
     use crate::player::AudioDevice;

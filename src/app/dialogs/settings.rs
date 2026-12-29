@@ -503,7 +503,7 @@ impl Music {
         }
     }
 
-    fn visible_setting(&self, window: &Window) -> Option<usize> {
+    fn focused_setting(&self, window: &Window) -> Option<usize> {
         let overlay = self.overlay.as_ref()?;
         let (handle, row) = overlay.focused_setting.as_ref()?;
         let focus = handle.upgrade()?;
@@ -513,9 +513,26 @@ impl Music {
             }
             _ => focus.is_focused(window),
         };
-        let scroll = &self.overlay_scroll;
-        let item = scroll.bounds_for_item(*row)? + scroll.offset();
-        (focused && item.intersects(&scroll.bounds())).then_some(*row)
+        focused.then_some(*row)
+    }
+
+    // Reflow can push a focused row out of view when earlier labels wrap.
+    // Respect a manual scroll that already moved the row out of sight.
+    fn settings_list(scroll: &ScrollHandle, focused: Option<usize>) -> Div {
+        let previous = scroll.bounds();
+        let visible = focused.filter(|&row| {
+            scroll
+                .bounds_for_item(row)
+                .is_some_and(|item| (item + scroll.offset()).intersects(&previous))
+        });
+        div().when_some(visible, |list, row| {
+            let scroll = scroll.clone();
+            list.on_children_prepainted(move |_, window, _| {
+                if scroll.bounds().size != previous.size && Self::reveal_setting(&scroll, row) {
+                    window.request_animation_frame();
+                }
+            })
+        })
     }
 
     fn reveal_setting(scroll: &ScrollHandle, row: usize) -> bool {
@@ -825,18 +842,7 @@ impl Music {
                     })),
             );
         }
-        let mut content = div()
-            .when_some(self.visible_setting(window), |content, row| {
-                // Keep a visible keyboard target on screen when the pane changes size.
-                // A wheel scroll must still be able to move it out of view.
-                let scroll = self.overlay_scroll.clone();
-                let previous = scroll.bounds().size;
-                content.on_children_prepainted(move |_, window, _| {
-                    if scroll.bounds().size != previous && Self::reveal_setting(&scroll, row) {
-                        window.request_animation_frame();
-                    }
-                })
-            })
+        let mut content = Self::settings_list(&self.overlay_scroll, self.focused_setting(window))
             .id("settings-content")
             .flex_1()
             .min_w_0()
@@ -1236,7 +1242,11 @@ impl Music {
                     && self.menu_scroll.bounds_for_item(index).is_none()
                     && self.menu_scroll.max_offset().y == px(0.)
             });
-            let menu = div()
+            let focused = self
+                .overlay
+                .as_ref()
+                .and_then(|overlay| overlay.focused_scroll_item);
+            let menu = Self::settings_list(&self.menu_scroll, focused)
                 .when_some(reveal, |menu, index| {
                     if index + 1 == choices.len() {
                         self.menu_scroll.scroll_to_bottom();
@@ -1271,7 +1281,7 @@ impl Music {
                 .w(field.size.width)
                 .max_h(height)
                 .overflow_y_scroll()
-                .track_scroll(self.menu_scroll_handle(window, height))
+                .track_scroll(&self.menu_scroll)
                 .bg(rgb(0x4e4e4e))
                 // The web's CSS blurs, halved to GPUI's Gaussian sigma.
                 .shadow(vec![
