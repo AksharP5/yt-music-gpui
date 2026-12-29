@@ -942,10 +942,12 @@ impl EntityInputHandler for SearchInput {
             return Some(0);
         }
         let rows = self.rows.as_ref()?;
-        let index = match &rows.text {
-            Lines::Single(line) => line.index_for_x(local.x)?,
-            Lines::Wrapped { .. } => rows.index_for_point(&self.content, local),
-        };
+        if let Lines::Single(line) = &rows.text
+            && local.x >= line.width
+        {
+            return None;
+        }
+        let index = rows.index_for_point(&self.content, local);
         Some(self.offset_to_utf16(index))
     }
 }
@@ -1142,6 +1144,34 @@ impl Rows {
         self.line_height * self.count() as f32
     }
 
+    // Text runs can miss a marked word when glyphs are drawn out of byte order.
+    // Use the same spans as a selection, including across direction changes.
+    fn underline(&self, origin: Point<Pixels>, range: Range<usize>, window: &mut Window) {
+        let style = UnderlineStyle {
+            color: Some(window.text_style().color),
+            thickness: px(1.),
+            wavy: false,
+        };
+        for index in self.row_of(range.start)..=self.row_of(range.end) {
+            let row = self.row(index);
+            let layout: &LineLayout = match &self.text {
+                Lines::Single(line) => line,
+                Lines::Wrapped { lines, .. } => &lines[row.line].unwrapped_layout,
+            };
+            let y = gpui::underline_y_offset(window.line_height(), layout.ascent, layout.descent)
+                .min(self.line_height - style.thickness);
+            for span in self.bounds(origin, index, range.clone(), px(0.)) {
+                if span.size.width > px(0.) {
+                    window.paint_underline(
+                        point(span.left(), span.top() + y),
+                        span.size.width,
+                        &style,
+                    );
+                }
+            }
+        }
+    }
+
     fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let height = window.line_height();
         let align = gpui::TextAlign::Left;
@@ -1164,11 +1194,8 @@ impl Rows {
     }
 }
 
-/// Where the caret goes in one shaped line and which character boundary a click
-/// lands on. GPUI's own lookups assume text always runs left to right, which puts
-/// the caret on the wrong side of every Arabic or Hebrew letter. The shaper lists
-/// glyphs left to right on screen, each with its offset in the text, so neighbors
-/// whose offsets fall belong to a run that reads right to left.
+/// Caret and selection positions in a shaped line. Text offsets go forward
+/// in reading order, while x coordinates go forward from the left.
 #[derive(Debug)]
 struct Carets {
     /// Grapheme clusters in text order.
@@ -1213,15 +1240,6 @@ impl Carets {
         let mut clusters: Vec<Cluster> = Vec::new();
         for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
             let start = grapheme(glyph.index);
-            if clusters
-                .last()
-                .is_some_and(|last| last.range.start == start)
-            {
-                continue;
-            }
-            if let Some(last) = clusters.last_mut() {
-                last.right = glyph.position.x;
-            }
             clusters.push(Cluster {
                 range: start..start,
                 left: glyph.position.x,
@@ -1229,47 +1247,46 @@ impl Carets {
                 rtl: false,
             });
         }
-        let mut order: Vec<_> = (0..clusters.len()).collect();
-        order.sort_by_key(|&index| clusters[index].range.start);
-        for (index, next) in order
-            .iter()
-            .zip(order.iter().skip(1).map(Some).chain([None]))
-        {
-            clusters[*index].range.end =
-                next.map_or(layout.len, |&next| clusters[next].range.start);
+        // A shaper may emit glyphs in either order. Neighbors in the source
+        // define a cluster's byte range, neighbors on screen define its width.
+        clusters.sort_by_key(|cluster| (cluster.range.start, cluster.left));
+        clusters.dedup_by_key(|cluster| cluster.range.start);
+        for i in 0..clusters.len() {
+            clusters[i].range.end = clusters
+                .get(i + 1)
+                .map_or(layout.len, |next| next.range.start);
         }
         let rtl = unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl;
-        let directions: Vec<_> = (0..clusters.len())
-            .map(|index| {
-                let here = &clusters[index].range;
-                let left = index.checked_sub(1).map(|left| &clusters[left].range);
-                let right = clusters.get(index + 1).map(|right| &right.range);
-                if left.is_some_and(|left| left.start == here.end)
-                    || right.is_some_and(|right| right.end == here.start)
+        let mut visual: Vec<_> = (0..clusters.len()).collect();
+        visual.sort_by_key(|&i| clusters[i].left);
+        for (slot, &i) in visual.iter().enumerate() {
+            let left = slot.checked_sub(1).map(|prev| &clusters[visual[prev]]);
+            let right = visual.get(slot + 1).map(|&next| &clusters[next]);
+            let here = &clusters[i].range;
+            let width_end = right.map_or(layout.width, |next| next.left);
+            let reversed = if left.is_some_and(|c| c.range.start == here.end)
+                || right.is_some_and(|c| c.range.end == here.start)
+            {
+                true
+            } else if left.is_some_and(|c| c.range.end == here.start)
+                || right.is_some_and(|c| c.range.start == here.end)
+            {
+                false
+            } else {
+                // A lone letter reads in its own direction, a lone space in the line's.
+                match text
+                    .get(here.clone())
+                    .and_then(|s| s.chars().next())
+                    .map(unicode_bidi::bidi_class)
                 {
-                    return true;
+                    Some(unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL) => true,
+                    Some(unicode_bidi::BidiClass::L) => false,
+                    _ => rtl,
                 }
-                if left.is_some_and(|left| left.end == here.start)
-                    || right.is_some_and(|right| right.start == here.end)
-                {
-                    return false;
-                }
-                // A run of one cluster reads in its character's direction, and a
-                // lone space or mark in the line's.
-                match text.get(here.clone()).and_then(|text| text.chars().next()) {
-                    Some(ch) => match unicode_bidi::bidi_class(ch) {
-                        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => true,
-                        unicode_bidi::BidiClass::L => false,
-                        _ => rtl,
-                    },
-                    None => rtl,
-                }
-            })
-            .collect();
-        for (cluster, rtl) in clusters.iter_mut().zip(directions) {
-            cluster.rtl = rtl;
+            };
+            clusters[i].right = width_end;
+            clusters[i].rtl = reversed;
         }
-        clusters.sort_by_key(|cluster| cluster.range.start);
         Self {
             clusters,
             rtl,
@@ -1428,33 +1445,6 @@ impl Element for TextElement {
             strikethrough: None,
         };
         let run = text_run(display_text.len());
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
-
         let font_size = style.font_size.to_pixels(window.rem_size());
         let rows = if input.multiline {
             let lines = window
@@ -1462,7 +1452,7 @@ impl Element for TextElement {
                 .shape_text(
                     display_text,
                     font_size,
-                    &runs,
+                    &[run],
                     Some(bounds.size.width),
                     None,
                 )
@@ -1470,7 +1460,7 @@ impl Element for TextElement {
             Rows::new(lines, window.line_height())
         } else {
             let text = window.text_system();
-            let mut line = text.shape_line(display_text, font_size, &runs, None);
+            let mut line = text.shape_line(display_text, font_size, &[run], None);
             if line.width > bounds.size.width
                 && input.content.is_empty()
                 && line.text == SEARCH_HINT
@@ -1564,7 +1554,11 @@ impl Element for TextElement {
         let Some(rows) = prepaint.rows.take() else {
             return;
         };
-        rows.paint(bounds.origin - prepaint.scroll, window, cx);
+        let origin = bounds.origin - prepaint.scroll;
+        rows.paint(origin, window, cx);
+        if let Some(marked) = self.input.read(cx).marked_range.clone() {
+            rows.underline(origin, marked, window);
+        }
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
@@ -2037,11 +2031,11 @@ mod tests {
         assert_eq!(word_at("", 0), 0..0);
     }
 
-    /// A line shaped as the platform reports it: glyphs left to right on screen,
-    /// each at its text offset, ten pixels wide.
+    /// Ten-pixel glyphs in their screen positions, returned in text order as
+    /// GPUI can do for a right-to-left line on Linux.
     fn shaped(text: &str, screen_order: &[usize]) -> super::Carets {
         use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
-        let glyphs = screen_order
+        let mut glyphs: Vec<_> = screen_order
             .iter()
             .enumerate()
             .map(|(slot, &index)| ShapedGlyph {
@@ -2051,6 +2045,7 @@ mod tests {
                 is_emoji: false,
             })
             .collect();
+        glyphs.sort_by_key(|glyph| glyph.index);
         let layout = LineLayout {
             width: px(10. * screen_order.len() as f32),
             runs: vec![ShapedRun {
