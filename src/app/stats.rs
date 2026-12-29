@@ -55,7 +55,7 @@ impl Music {
     pub(in crate::app) fn sync_stats(&mut self, cx: &mut Context<Self>) {
         // The panel's own close button runs this while the panel is updating, so the last
         // song's reading goes when it opens again.
-        let visible = self.stats_open && self.window_handle.is_some();
+        let visible = self.stats_open && self.window_visible;
         if visible {
             crate::assets::ensure_mono_font(cx);
             self.stats_view.update(cx, |view, _| view.stats = None);
@@ -64,12 +64,14 @@ impl Music {
     }
 
     pub(in crate::app) fn show_stats(&mut self, stats: Box<PlaybackStats>, cx: &mut Context<Self>) {
-        if !self.stats_open || self.window_handle.is_none() {
+        if !self.stats_open || !self.window_visible {
             return;
         }
         self.stats_view.update(cx, |view, cx| {
-            view.stats = Some(*stats);
-            cx.notify();
+            if view.stats.as_ref() != Some(&*stats) {
+                view.stats = Some(*stats);
+                cx.notify();
+            }
         });
     }
 

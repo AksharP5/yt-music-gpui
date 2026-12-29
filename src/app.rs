@@ -348,6 +348,7 @@ pub struct Music {
     /// The window showing Music. Music outlives it: closing the window can keep
     /// playing, and the next window shows the same state.
     window_handle: Option<AnyWindowHandle>,
+    window_visible: bool,
     /// Where the last window was, for the next one.
     window_bounds: Option<WindowBounds>,
     /// The window shown in place of the main one while it is shrunk to the mini player.

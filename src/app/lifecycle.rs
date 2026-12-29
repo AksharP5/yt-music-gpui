@@ -505,13 +505,21 @@ pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
 }
 
 impl Music {
-    fn window_closed(&mut self, cx: &mut Context<Self>) {
-        self.window_handle = None;
-        self.player_page.lyrics_shown = false;
+    pub(in crate::app) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+        self.window_visible = visible;
         self.sync_high_res_position();
         if self.stats_open {
             self.sync_stats(cx);
         }
+    }
+
+    fn window_closed(&mut self, cx: &mut Context<Self>) {
+        self.window_handle = None;
+        self.player_page.lyrics_shown = false;
+        self.set_window_visible(false, cx);
         self.video = None;
         self._subscriptions.clear();
         // What belonged to the closed window: its dialogs, drags and fullscreen.

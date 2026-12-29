@@ -378,7 +378,7 @@ pub(super) fn run(
         actor.state.write_seek(&mut actor.connection)?;
         actor.stop_after_failure()?;
         actor.state.sync_loaded_file(&mut actor.connection)?;
-        actor.read_stats();
+        let stats_due = actor.read_stats();
         let deadline = actor
             .resolver
             .deadline()
@@ -386,7 +386,7 @@ pub(super) fn run(
             .chain(actor.expiry())
             .chain(actor.opens_at())
             .chain(actor.preparation_retry())
-            .chain(actor.stats.as_ref().map(|poll| poll.due))
+            .chain(stats_due)
             .min();
         if actor.connection.has_message() {
             if actor.state.read_messages(&mut actor.connection, events)? {
@@ -1196,16 +1196,18 @@ impl Actor<'_> {
 
     /// Reads Stats for nerds once a second, and at once when another track loads, so
     /// the panel never shows the last song's values for long.
-    fn read_stats(&mut self) {
-        let Some(poll) = &mut self.stats else { return };
+    fn read_stats(&mut self) -> Option<Instant> {
+        let poll = self.stats.as_mut()?;
         let track = self.state.loaded_track();
+        let changed = track != poll.track;
+        poll.track = track;
+        // A new load wakes the actor. There's nothing to poll while stopped.
+        let track_id = track?;
         let now = Instant::now();
-        if now < poll.due && track == poll.track {
-            return;
+        if !changed && now < poll.due {
+            return Some(poll.due);
         }
         poll.due = now + STATS_INTERVAL;
-        poll.track = track;
-        let Some(track_id) = track else { return };
         let stats = PlaybackStats::read(track_id, |name| {
             self.connection
                 .request(json!(["get_property", name]), |value| {
@@ -1216,6 +1218,7 @@ impl Actor<'_> {
         let _ = self
             .events
             .send_blocking(PlayerEvent::Stats(Box::new(stats)));
+        Some(poll.due)
     }
 
     /// When a prepared or paused stream next needs a fresh URL. Expiry is
@@ -1894,7 +1897,7 @@ pub(super) mod tests {
             actor.state.loaded = true;
         };
         load(&mut actor, 1);
-        actor.read_stats();
+        assert!(actor.read_stats().is_none());
         assert!(drain_socket_commands(&mut mpv).is_empty());
 
         actor.stats = Some(StatsPoll {
@@ -1915,12 +1918,13 @@ pub(super) mod tests {
                     }
                 }
             });
-            actor.read_stats();
-            // Not due again for a second while the same track plays.
-            actor.read_stats();
+            let due = actor.read_stats().expect("keep sampling the loaded track");
+            assert_eq!(actor.read_stats(), Some(due));
             load(&mut actor, 2);
-            actor.read_stats();
+            assert!(actor.read_stats().is_some());
             responder.join().unwrap();
+            actor.state.loaded = false;
+            assert!(actor.read_stats().is_none(), "no timer after Stop");
         });
         assert!(drain_socket_commands(&mut mpv).is_empty());
         let readings: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
