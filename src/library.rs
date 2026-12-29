@@ -458,10 +458,8 @@ impl Queue {
     /// a mix's filter does on the web.
     pub(crate) fn replace_upcoming(&mut self, upcoming: Vec<Track>) {
         let kept = self.index.map_or(0, |index| index + 1);
+        let additions = self.additions.take();
         self.placed = self.placed.min(kept);
-        if let Some(additions) = &mut self.additions {
-            Arc::make_mut(additions).rows.truncate(kept);
-        }
         self.arrangement += 1;
         let tracks = self.tracks_mut();
         tracks.truncate(kept);
@@ -475,6 +473,16 @@ impl Queue {
         );
         if self.shuffled {
             self.shuffle_remaining();
+        }
+        if let Some(mut additions) = additions {
+            // A row dragged above the playing song already survived the filter.
+            if additions.rows.iter().take(kept).any(Option::is_some) {
+                let added = Arc::make_mut(&mut additions);
+                for &(batch, row) in added.rows.iter().take(kept).flatten() {
+                    added.batches[batch].1[row] = None;
+                }
+            }
+            additions.replay(self);
         }
     }
     /// Editing detaches from any immutable library snapshot held by the writer.
@@ -2336,6 +2344,17 @@ mod tests {
 
     fn page() -> Vec<Track> {
         (0..80).map(|n| track(&format!("p{n}"))).collect()
+    }
+
+    #[test]
+    fn a_mix_filter_keeps_both_copies_if_one_moved_above_the_current_song() {
+        let mut queue = shuffled_page_queue();
+        queue.additions = Some(Arc::default());
+        let extra = Arc::new(track("extra"));
+        queue.add(QueuePlace::End, [extra.clone(), extra]);
+        assert!(queue.move_track(10, 0));
+        queue.replace_upcoming(vec![track("fresh")]);
+        assert_eq!(ids(&queue), ["extra", "s0", "fresh", "extra"]);
     }
 
     #[test]

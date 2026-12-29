@@ -169,8 +169,11 @@ impl Music {
     }
 
     pub(in crate::app) fn discard_pending_watch(&mut self) -> Option<PlaybackQuery> {
-        self.library.queue.additions = None;
-        self.watch_pending.take().map(|pending| pending.request)
+        let request = self.watch_pending.take()?.request;
+        if request.replaces_queue() {
+            self.library.queue.additions = None;
+        }
+        Some(request)
     }
 
     pub(in crate::app) fn cancel_playback_lookup(&mut self) {
@@ -195,6 +198,9 @@ impl Music {
     pub(in crate::app) fn reset_radio(&mut self) {
         self.radio_generation.fetch_add(1, Ordering::Relaxed);
         self.radio = None;
+        if self.filtering_queue() {
+            self.library.queue.additions = None;
+        }
         self.radio_request = None;
         self.autoplay_seeded = false;
         self.autoplay_playlist_asked = false;
@@ -339,7 +345,11 @@ impl Music {
                     }
                 }
                 let pending = self.watch_pending.take();
-                let additions = self.library.queue.additions.take();
+                let additions = if update == QueueUpdate::Replace {
+                    self.library.queue.additions.take()
+                } else {
+                    None
+                };
                 let advance = if update != QueueUpdate::Preserve {
                     self.take_queue_advance()
                 } else {
@@ -812,6 +822,13 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    fn filtering_queue(&self) -> bool {
+        matches!(
+            self.radio_request,
+            Some(RadioRequest::Chip(_, ChipSection::Queue))
+        )
+    }
+
     /// Reload a mix through one of its filters, from the playing song. A mix in
     /// the queue replaces the songs after the current one, as on the web, and a
     /// song played on its own replaces its autoplay songs.
@@ -821,6 +838,10 @@ impl Music {
         index: usize,
         cx: &mut Context<Self>,
     ) {
+        // These filters belong to the old mix until the new playlist arrives.
+        if self.replacing_queue() {
+            return;
+        }
         let chips = match section {
             ChipSection::Queue => &self.library.queue.chips,
             ChipSection::Autoplay => &self.autoplay_chips,
@@ -833,7 +854,8 @@ impl Music {
         };
         // A newer radio request or a reset makes this answer stale.
         let id = self.radio_generation.fetch_add(1, Ordering::Relaxed) + 1;
-        self.radio_request = Some(RadioRequest::Chip(id));
+        self.library.queue.additions = None;
+        self.radio_request = Some(RadioRequest::Chip(id, section));
         let session = self.account.as_ref().map(|account| account.session.clone());
         let request_session = session.clone();
         let load = cx.background_executor().spawn(async move {
@@ -846,29 +868,29 @@ impl Music {
         cx.spawn(async move |view, cx| {
             let result = load.await;
             view.update(cx, |view, cx| {
-                view.queue_chip_loaded(section, index, id, session, result, cx)
+                view.queue_chip_loaded(index, id, session, result, cx)
             })
         })
         .detach();
         self.notify_playback(cx);
     }
 
-    fn queue_chip_loaded(
+    pub(in crate::app) fn queue_chip_loaded(
         &mut self,
-        section: ChipSection,
         index: usize,
         id: u64,
         session: Option<Arc<Session>>,
         result: anyhow::Result<Watch>,
         cx: &mut Context<Self>,
     ) {
-        if id != self.radio_generation.load(Ordering::Relaxed) {
+        let Some(RadioRequest::Chip(pending, section)) = self.radio_request else {
+            return;
+        };
+        if id != pending {
             return;
         }
-        if self.radio_request == Some(RadioRequest::Chip(id)) {
-            self.radio_request = None;
-        }
-        let current = self.library.queue.current().map(|track| track.id.clone());
+        self.radio_request = None;
+        let current = self.library.queue.current().map(|track| &track.id);
         let same_account = match (&session, &self.account) {
             (None, None) => true,
             (Some(requested), Some(account)) => Arc::ptr_eq(requested, &account.session),
@@ -876,28 +898,25 @@ impl Music {
         };
         let watch = match result {
             Ok(watch)
-                if same_account
-                    && watch.current.as_ref().map(|track| &track.id) == current.as_ref() =>
+                if same_account && watch.current.as_ref().map(|track| &track.id) == current =>
             {
                 watch
             }
-            Ok(_) => {
-                self.resume_autoplay(cx);
-                self.notify_playback(cx);
-                return;
-            }
-            Err(error) => {
-                if chip_error_needs_session_refresh(same_account, &error) {
-                    self.refresh_session(false, cx);
-                    if matches!(
-                        self.account_operation,
-                        Some(AccountOperation::Refreshing { .. })
-                    ) {
-                        self.notify_playback(cx);
-                        return;
+            other => {
+                self.library.queue.additions = None;
+                if let Err(error) = other {
+                    if chip_error_needs_session_refresh(same_account, &error) {
+                        self.refresh_session(false, cx);
+                        if matches!(
+                            self.account_operation,
+                            Some(AccountOperation::Refreshing { .. })
+                        ) {
+                            self.notify_playback(cx);
+                            return;
+                        }
                     }
+                    self.error = Some(format!("Could not load this mix: {error:#}"));
                 }
-                self.error = Some(format!("Could not load this mix: {error:#}"));
                 self.resume_autoplay(cx);
                 self.notify_playback(cx);
                 return;
@@ -1263,10 +1282,11 @@ impl Music {
         if place == QueuePlace::Next {
             self.cancel_queue_drag();
         }
-        if self
-            .watch_pending
-            .as_ref()
-            .is_some_and(|pending| pending.request.replaces_queue())
+        if self.filtering_queue()
+            || self
+                .watch_pending
+                .as_ref()
+                .is_some_and(|pending| pending.request.replaces_queue())
         {
             self.library.queue.additions.get_or_insert_default();
         }

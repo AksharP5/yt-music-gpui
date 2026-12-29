@@ -4562,6 +4562,66 @@ fn finish_loading_playlist(
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn songs_added_during_a_mix_filter_survive_its_reply() -> Result<()> {
+    use crate::{
+        app::{ChipSection, PlaybackQuery, RadioRequest},
+        library::QueuePlace,
+        watch::{Watch, WatchMode},
+    };
+
+    check_cache(|view, _, cx| {
+        super::isolate_playback(view);
+        view.account = None;
+        let songs = view.page.tracks();
+        view.library.queue.replace(songs[..3].to_vec(), 0);
+        view.playback_request(
+            PlaybackQuery::Watch {
+                track: Box::new(songs[0].clone()),
+                mode: WatchMode::Details,
+            },
+            cx,
+        );
+        let details = view.playback_jobs.captured().try_recv().unwrap();
+        let id = view.radio_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        view.radio_request = Some(RadioRequest::Chip(id, ChipSection::Queue));
+        view.add_to_queue(QueuePlace::Next, [songs[2].clone()], cx);
+        view.add_to_queue(QueuePlace::End, songs[4..6].iter().cloned(), cx);
+        view.remove_queue_track(4, cx);
+        view.queue_chip_loaded(0, id - 1, None, Err(anyhow::anyhow!("stale mix")), cx);
+        let current = Some(songs[0].clone());
+        view.playback_result(
+            details.watch_result(Ok(Watch {
+                current: current.clone(),
+                ..Watch::default()
+            })),
+            cx,
+        );
+        view.queue_chip_loaded(
+            0,
+            id,
+            None,
+            Ok(Watch {
+                current,
+                current_index: Some(0),
+                queue: vec![songs[0].clone(), songs[3].clone()],
+                ..Watch::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            view.library
+                .queue
+                .iter()
+                .map(|song| song.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Song 1", "Song 3", "Song 4", "Song 6"],
+            "A mix filter must keep Play next and the additions still in the queue"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn songs_added_while_a_playlist_loads_join_its_queue() -> Result<()> {
     use crate::library::QueuePlace;
 
