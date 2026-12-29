@@ -2371,6 +2371,11 @@ fn square_song_cards_show_play_before_hover() -> Result<()> {
             image.get_pixel(268, 268).0[0] > 240,
             "The square card should show the white play triangle at the center"
         );
+        assert_eq!(
+            image.get_pixel(279, 256),
+            image.get_pixel(300, 256),
+            "The music note should not show behind the play triangle"
+        );
     })
 }
 

@@ -1739,7 +1739,7 @@ impl Music {
             .flex()
             .items_center()
             .justify_center()
-            .when(image.is_none(), |art| {
+            .when(!track && image.is_none(), |art| {
                 art.child(icon("music", 32., self.theme.muted))
             })
             .picture(image, radius, self.theme.raised);
