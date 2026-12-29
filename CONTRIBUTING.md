@@ -124,7 +124,7 @@ bin/test-native app::native_tests::search::tab_reaches_the_clear_button
 
 Each run's files, including screenshots from the render checks, stay in the `/tmp/yt-music-native.*` directory it prints. Remove them when you are done.
 
-CI runs `bin/test-native --offline` on every pull request, on eight virtual displays. YouTube blocks GitHub's runners, so the tests that play, read or download from YouTube are listed in `bin/test-native` and run only locally. Add a new test to that list if it needs YouTube.
+CI runs `bin/test-native --offline` on every pull request, on eight virtual displays. YouTube blocks GitHub’s runners. List tests that need YouTube in the `online` array in `bin/test-native`. `--offline` skips those tests and rejects a named run that includes one.
 
 On Linux with Sway 1.12 and `wtype`, run `bin/test-wayland target/debug/yt-music-gpui` after building. It opens the player on a private headless display before the keyboard layout arrives, then reconnects a keyboard and quits with Ctrl+Q.
 

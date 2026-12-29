@@ -27,8 +27,14 @@ slowest=app::native_tests::render::position_samples_only_render_the_player_bar
 
 skip=("${measurements[@]}")
 if [[ ${1:-} == --offline ]]; then
-  skip+=("${online[@]}")
   shift
+  for name in "${online[@]}"; do
+    if printf '%s\n' "$@" | grep -xF -- "$name" >/dev/null; then
+      echo "$name requires YouTube and cannot run with --offline" >&2
+      exit 1
+    fi
+  done
+  skip+=("${online[@]}")
 fi
 displays=0
 if [[ ${1:-} == --displays ]]; then
