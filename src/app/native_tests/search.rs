@@ -2209,38 +2209,6 @@ fn removing_a_recent_search_hides_it_at_once_and_restores_it_if_youtube_refuses(
                 .unwrap();
         };
 
-        remove(ui.cx, 1.).await;
-        assert_eq!(shown(ui.cx), ["first recent"], "The row leaves at once");
-        assert!(
-            search_focused(window, ui.cx),
-            "The X leaves the search open"
-        );
-        reply(
-            ui.cx,
-            "remove-second",
-            Err("YouTube rejected the change".into()),
-        );
-        ui.frame().await;
-        assert_eq!(shown(ui.cx), ["first recent", "second recent"]);
-        ui.update(|music, _, _| {
-            assert_eq!(
-                music.toast.as_ref().map(|toast| toast.text.as_ref()),
-                Some("Couldn't remove from search history")
-            );
-            assert!(music.error.is_none(), "A toast replaces the page error");
-        });
-
-        remove(ui.cx, 0.).await;
-        reply(ui.cx, "remove-first", Ok(Effect::Changed));
-        ui.frame().await;
-        assert_eq!(
-            shown(ui.cx),
-            ["second recent"],
-            "A confirmed removal stays removed"
-        );
-
-        // New rows can arrive while the X is held down. Its release must not remove another
-        // search, or one that is no longer there.
         let replace = |cx: &mut AsyncApp, entries: &'static [(&str, &str)]| {
             window
                 .update(cx, |music, _, cx| {
@@ -2250,6 +2218,76 @@ fn removing_a_recent_search_hides_it_at_once_and_restores_it_if_youtube_refuses(
                 })
                 .unwrap();
         };
+        let updated = &[
+            ("second recent", "second-new"),
+            ("first recent", "first-new"),
+        ][..];
+        remove(ui.cx, 1.).await;
+        assert_eq!(shown(ui.cx), ["first recent"], "The row leaves at once");
+        assert!(
+            search_focused(window, ui.cx),
+            "The X leaves the search open"
+        );
+        replace(ui.cx, updated);
+        ui.frame().await;
+        assert_eq!(
+            shown(ui.cx),
+            ["first recent"],
+            "A refresh cannot undo a pending removal"
+        );
+        reply(
+            ui.cx,
+            "remove-second",
+            Err("YouTube rejected the change".into()),
+        );
+        ui.frame().await;
+        assert_eq!(shown(ui.cx), ["second recent", "first recent"]);
+        ui.update(|music, _, _| {
+            assert_eq!(
+                music.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Couldn't remove from search history")
+            );
+            assert!(music.error.is_none(), "A toast replaces the page error");
+        });
+
+        remove(ui.cx, 0.).await;
+        reply(ui.cx, "second-new", Ok(Effect::Changed));
+        // A refresh requested before confirmation can finish after it.
+        replace(ui.cx, updated);
+        ui.frame().await;
+        assert_eq!(
+            shown(ui.cx),
+            ["first recent"],
+            "A confirmed removal stays removed"
+        );
+
+        // The user can search for the same thing again after removing it.
+        let requests = ui.update(|music, _, cx| {
+            music
+                .search
+                .update(cx, |search, _| search.intercept_requests())
+        });
+        ui.key("escape").await;
+        ui.key("/").await;
+        assert!(requests().is_some_and(|(query, _)| query.is_empty()));
+        replace(ui.cx, updated);
+        assert_eq!(shown(ui.cx), ["second recent", "first recent"]);
+
+        replace(ui.cx, &[("Alpha", "a"), ("Beta", "b"), ("Gamma", "c")]);
+        ui.frame().await;
+        remove(ui.cx, 0.).await;
+        remove(ui.cx, 0.).await;
+        reply(ui.cx, "a", Err("Rejected".into()));
+        reply(ui.cx, "b", Err("Rejected".into()));
+        ui.frame().await;
+        assert_eq!(
+            shown(ui.cx),
+            ["Alpha", "Beta", "Gamma"],
+            "Two rejected removals keep their original order"
+        );
+
+        // New rows can arrive while the X is held down. Its release must not remove another
+        // search, or one that is no longer there.
         let newer = &[("newer", "remove-newer"), ("older", "remove-older")][..];
         for (arrived, painted) in [(newer, false), (newer, true), (&[], false)] {
             replace(ui.cx, &[("held", "remove-held")]);

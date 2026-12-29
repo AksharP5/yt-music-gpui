@@ -69,7 +69,16 @@ struct SuggestionResult {
 // Keep GPUI's pending click only while the same destination occupies that slot.
 struct SuggestionRow {
     id: u64,
+    rank: usize,
     suggestion: Suggestion,
+}
+
+struct HistoryRemoval {
+    // A confirmed removal still applies to replies requested before confirmation.
+    token: Option<String>,
+    query: String,
+    // Roll back into the latest results, with their order and removal token.
+    restore: Option<SuggestionRow>,
 }
 
 pub struct SearchBox {
@@ -99,9 +108,7 @@ pub struct SearchBox {
     artwork: Option<ArtworkLookup>,
     rating: Option<RatingLookup>,
     error: Option<String>,
-    /// Recent searches removed from the dropdown while the account confirms, by token:
-    /// the row, where it stood and the query it answered, to put back if YouTube refuses.
-    removed: Vec<(String, usize, SuggestionRow, String)>,
+    removed: Vec<HistoryRemoval>,
     theme: Theme,
     jobs: LatestWorker<SuggestionInput>,
     /// When the latest request left.
@@ -317,6 +324,7 @@ impl SearchBox {
             return;
         }
         self.session = session;
+        self.removed.clear();
         self.invalidate(cx);
     }
 
@@ -422,12 +430,9 @@ impl SearchBox {
         if !self.suggestions.is_empty() || self.error.is_some() {
             self.suggestion_scroll = ScrollHandle::new();
         }
-        self.suggestions.clear();
-        self.hovered = None;
+        self.replace_suggestions(Vec::new(), cx);
         self.answered.clear();
-        self.removed.clear();
         self.error = None;
-        self.select(None, cx);
     }
 
     /// Close the suggestions and put the typed text back, keeping the suggestions.
@@ -471,8 +476,7 @@ impl SearchBox {
         // Earlier suggestions stay until the new ones arrive, as on the web.
         if self.typed.trim().is_empty() {
             self.cancel_requests();
-            self.suggestions.clear();
-            self.answered.clear();
+            self.clear_suggestions(cx);
         }
         cx.notify();
         self.request_suggestions(window, cx);
@@ -509,6 +513,7 @@ impl SearchBox {
         let query = self.typed.trim();
         // A new request supersedes the older ones: workers skip them if still queued, and
         // their replies are dropped.
+        self.removed.retain(|removal| removal.token.is_some());
         self.requested = Some(Instant::now());
         if self
             .jobs
@@ -531,8 +536,24 @@ impl SearchBox {
     fn replace_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
         let mut rows = Vec::with_capacity(suggestions.len());
         let mut selected = None;
-        for (index, suggestion) in suggestions.into_iter().enumerate() {
-            let id = if let Some(old) = self.suggestions.get(index)
+        for removal in &mut self.removed {
+            removal.restore = None;
+        }
+        for (rank, suggestion) in suggestions.into_iter().enumerate() {
+            let hidden = match &suggestion {
+                Suggestion::Query {
+                    query,
+                    history: true,
+                    ..
+                } => self
+                    .removed
+                    .iter_mut()
+                    .find(|removal| removal.query == *query),
+                _ => None,
+            };
+            let index = rows.len();
+            let id = if hidden.is_none()
+                && let Some(old) = self.suggestions.get(index)
                 && old.suggestion.same_destination(&suggestion)
             {
                 if self.selected == Some(index) {
@@ -543,7 +564,18 @@ impl SearchBox {
                 self.last_row_id += 1;
                 self.last_row_id
             };
-            rows.push(SuggestionRow { id, suggestion });
+            let row = SuggestionRow {
+                id,
+                rank,
+                suggestion,
+            };
+            if let Some(removal) = hidden {
+                if removal.token.is_some() {
+                    removal.restore = Some(row);
+                }
+            } else {
+                rows.push(row);
+            }
         }
         self.suggestions = rows;
         self.hovered = None;
@@ -610,36 +642,53 @@ impl SearchBox {
     /// account to forget it.
     fn remove_history(&mut self, token: String, cx: &mut Context<Self>) {
         // A reply can replace the rows between the press and the release.
-        let Some(index) = self.suggestions.iter().position(|row| {
-            matches!(&row.suggestion, Suggestion::Query { remove: Some(shown), .. } if *shown == token)
-        }) else {
+        let Some((index, query)) = self
+            .suggestions
+            .iter()
+            .enumerate()
+            .find_map(|(index, row)| match &row.suggestion {
+                Suggestion::Query {
+                    query,
+                    remove: Some(shown),
+                    ..
+                } if *shown == token => Some((index, query.clone())),
+                _ => None,
+            })
+        else {
             return;
         };
-        let row = self.suggestions.remove(index);
-        self.removed
-            .push((token.clone(), index, row, self.answered.clone()));
+        self.removed.push(HistoryRemoval {
+            token: Some(token.clone()),
+            query,
+            restore: Some(self.suggestions.remove(index)),
+        });
         self.hovered = None;
         self.select(None, cx);
         cx.emit(SearchBoxEvent::RemoveHistory(token));
         cx.notify();
     }
 
-    /// Settle a removal: once YouTube confirms it, or put the row back where it stood if
-    /// YouTube refused and the dropdown still shows the same query's suggestions.
     pub fn settle_history_removal(&mut self, token: &str, removed: bool, cx: &mut Context<Self>) {
         let Some(at) = self
             .removed
             .iter()
-            .position(|(pending, ..)| pending == token)
+            .position(|r| r.token.as_deref() == Some(token))
         else {
             return;
         };
-        let (_, index, row, answered) = self.removed.remove(at);
-        if removed || answered != self.answered {
+        if removed {
+            self.removed[at].token = None;
+            self.removed[at].restore = None;
             return;
         }
-        self.suggestions
-            .insert(index.min(self.suggestions.len()), row);
+        let Some(row) = self.removed.remove(at).restore else {
+            return;
+        };
+        let index = self
+            .suggestions
+            .partition_point(|item| item.rank < row.rank);
+        self.suggestions.insert(index, row);
+        self.hovered = None;
         self.select(None, cx);
         cx.notify();
     }
