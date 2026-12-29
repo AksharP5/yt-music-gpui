@@ -1012,19 +1012,23 @@ impl Rows {
             let breaks = line
                 .wrap_boundaries()
                 .iter()
-                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index);
+                .map(|boundary| &layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]);
             let mut start = 0;
+            let mut start_x = layout.x_for_index(0);
             for end in breaks.map(Some).chain([None]) {
-                let stop = end.unwrap_or(line.len());
+                let stop = end.map_or(line.len(), |glyph| glyph.index);
                 rows.push(Row {
                     line: index,
                     line_start: offset,
                     start: offset + start,
                     end: offset + stop,
-                    start_x: layout.x_for_index(start),
+                    start_x,
                     wrapped: end.is_some(),
                 });
-                start = stop;
+                if let Some(glyph) = end {
+                    start = glyph.index;
+                    start_x = glyph.position.x;
+                }
             }
             offset += line.len() + 1;
         }
@@ -1318,10 +1322,12 @@ impl Carets {
             let x = self.x(range.start);
             return vec![(x, x)];
         }
-        let mut boxes: Vec<_> = self
+        let first = self
             .clusters
+            .partition_point(|cluster| cluster.range.end <= range.start);
+        let mut boxes: Vec<_> = self.clusters[first..]
             .iter()
-            .filter(|cluster| cluster.range.start < range.end && cluster.range.end > range.start)
+            .take_while(|cluster| cluster.range.start < range.end)
             .map(|cluster| (cluster.left, cluster.right))
             .collect();
         boxes.sort();
@@ -1503,7 +1509,9 @@ impl Element for TextElement {
         let selection = if selected_range.is_empty() {
             Vec::new()
         } else {
-            (0..rows.count())
+            let first = (scroll.y / rows.line_height) as usize;
+            let end = ((scroll.y + bounds.size.height) / rows.line_height).ceil() as usize;
+            (first..end.min(rows.count()))
                 .flat_map(|index| {
                     let row = rows.row(index);
                     if selected_range.start > row.end || selected_range.end <= row.start {
