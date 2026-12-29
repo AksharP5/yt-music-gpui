@@ -1874,7 +1874,35 @@ impl Music {
                         ])
                     })
             });
+        let reveal = self
+            .detail_list
+            .reveal_card
+            .take_if(|target| target.is_focused(window) && focus.contains(target, window))
+            .is_some();
         div()
+            .when(reveal, |card| {
+                let menu = keyboard_focus && !play_focused && !focus.is_focused(window);
+                let on_art = play_focused || creator_focus.is_focused(window);
+                card.on_children_prepainted(move |parts, window, _| {
+                    let [art, title, subtitle] = parts.as_slice() else {
+                        return;
+                    };
+                    let mut area = art.union(subtitle).dilate(px(8.));
+                    let height = window.content_mask().bounds.size.height;
+                    // More sits at the top. Play and the title sit at the bottom.
+                    if area.size.height > height && !menu {
+                        let bottom = if on_art {
+                            (title.bottom() + px(4.))
+                                .min(art.bottom() + (height - px(64.)).max(px(0.)))
+                        } else {
+                            area.bottom()
+                        };
+                        area.origin.y = bottom - height;
+                    }
+                    area.size.height = area.size.height.min(height);
+                    window.request_autoscroll(area);
+                })
+            })
             .id(("card", id))
             // A playable collection's card leaves its play button and title link to speak.
             .when(controls.is_none(), |card| {

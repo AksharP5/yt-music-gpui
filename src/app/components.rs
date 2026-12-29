@@ -694,6 +694,10 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
+        // Request this once per keypress so the wheel can still move the card away.
+        if self.collection_grid() && self.detail_list.focused_item(window, cx).is_some() {
+            self.detail_list.reveal_card = window.focused(cx);
+        }
         // The selection toolbar can cover a row that still has Tab stops.
         let selecting = !self.selected_songs.is_empty();
         let reveal = if selecting {
