@@ -12,13 +12,20 @@ use super::{
 };
 use crate::auth::{self, Session};
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{blocking::Client, header::HeaderValue};
+use reqwest::{
+    blocking::{Client, RequestBuilder, Response},
+    header::HeaderValue,
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     io::Read,
-    sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock},
-    time::Duration,
+    sync::{
+        Arc, LazyLock, OnceLock, PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
 
 pub(crate) const ORIGIN: &str = "https://music.youtube.com";
@@ -80,7 +87,12 @@ pub(super) fn local_timezone() -> Option<&'static str> {
 }
 
 // Share only transport; account and continuation authority belongs to each request.
-static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(page_client);
+
+/// Asks again for late replies. Its own connection still works when the shared one is silently dead.
+static SECOND_CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(page_client);
+
+fn page_client() -> Result<Client, String> {
     client_builder()
         .user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
@@ -90,7 +102,78 @@ static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| format!("{error:#}"))
-});
+}
+
+/// How long replies of one kind usually take, to tell when one is late.
+pub(crate) struct Replies {
+    /// No reply is late before this.
+    pub(crate) least: Duration,
+    /// Milliseconds until recent replies began, so a slow connection isn't asked twice.
+    usual: AtomicU64,
+}
+
+impl Replies {
+    pub(crate) const fn new(least: Duration) -> Self {
+        Self {
+            least,
+            usual: AtomicU64::new(0),
+        }
+    }
+
+    fn late(&self) -> Duration {
+        self.least
+            .max(Duration::from_millis(self.usual.load(Ordering::Relaxed)) * 2)
+    }
+
+    fn began(&self, waited: Duration) {
+        let waited = waited.min(self.least * 2).as_millis() as u64;
+        let usual = self.usual.load(Ordering::Relaxed);
+        self.usual
+            .store((usual * 3 + waited) / 4, Ordering::Relaxed);
+    }
+}
+
+/// YouTube holds some pages, Home most often, for about 3 s. A second request usually gets
+/// them in the normal time.
+static PAGES: Replies = Replies::new(Duration::from_millis(700));
+
+/// Sends a request that changes nothing, asks again if the reply is late, and returns the
+/// first reply.
+pub(crate) fn send_read(request: RequestBuilder, usual: &Replies) -> Result<Response> {
+    let (client, request) = request.build_split();
+    let request = request?;
+    let Some(again) = request.try_clone() else {
+        return Ok(client.execute(request)?);
+    };
+    let (replies, reply) = mpsc::channel();
+    let send = |client: Client, request| {
+        let replies = replies.clone();
+        std::thread::spawn(move || {
+            let sent = Instant::now();
+            let response = client.execute(request);
+            let _ = replies.send((response, sent.elapsed()));
+        });
+    };
+    send(client, request);
+    let (response, waited) = match reply.recv_timeout(usual.late()) {
+        Ok(first) => first,
+        Err(_) => {
+            if let Ok(second) = SECOND_CLIENT.as_ref() {
+                send(second.clone(), again);
+            }
+            drop(replies);
+            let first = reply.recv()?;
+            if first.0.is_ok() {
+                first
+            } else {
+                reply.recv().unwrap_or(first)
+            }
+        }
+    };
+    let response = response.map_err(reqwest::Error::without_url)?;
+    usual.began(waited);
+    Ok(response)
+}
 
 /// Shared blocking HTTP client for YouTube Music hosts.
 pub(crate) fn shared_client() -> Result<&'static Client> {
@@ -353,7 +436,7 @@ impl Catalog {
         &self,
         toggle: &ArtistRecommendations,
         hide: bool,
-    ) -> Result<reqwest::blocking::RequestBuilder> {
+    ) -> Result<RequestBuilder> {
         ensure!(
             match (toggle.session.as_ref(), self.session.as_ref()) {
                 (None, None) => true,
@@ -376,13 +459,21 @@ impl Catalog {
         body: Value,
         continuation: Option<&Continuation>,
     ) -> Result<Value> {
-        self.read(self.page_request(endpoint, body, continuation)?)
+        let request = self.page_request(endpoint, body, continuation)?;
+        // Edits come through here too, and must never be sent twice.
+        if matches!(endpoint, "browse" | "search" | "next") {
+            self.finish_read(send_read(request, &PAGES))
+        } else {
+            self.read(request)
+        }
     }
 
-    fn read(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value> {
-        let response = request
-            .send()
-            .map_err(reqwest::Error::without_url)
+    fn read(&self, request: RequestBuilder) -> Result<Value> {
+        self.finish_read(request.send().map_err(|error| error.without_url().into()))
+    }
+
+    fn finish_read(&self, response: Result<Response>) -> Result<Value> {
+        let response = response
             .context("Could not reach YouTube Music. Check your connection and try again.")?
             .error_for_status()
             .map_err(reqwest::Error::without_url)
@@ -414,7 +505,7 @@ impl Catalog {
         endpoint: &str,
         body: Value,
         continuation: Option<&Continuation>,
-    ) -> Result<reqwest::blocking::RequestBuilder> {
+    ) -> Result<RequestBuilder> {
         if let Some(continuation) = continuation {
             continuation.require_session(self.session.as_ref())?;
         }
@@ -429,7 +520,7 @@ impl Catalog {
         endpoint: &str,
         mut body: Value,
         visitor: Option<&HeaderValue>,
-    ) -> Result<reqwest::blocking::RequestBuilder> {
+    ) -> Result<RequestBuilder> {
         // Parsers read English text, so hl stays fixed. Without a chosen location or an
         // account's country, YouTube picks the country from the IP address, as the website
         // does for guests.

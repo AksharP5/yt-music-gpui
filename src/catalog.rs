@@ -15,8 +15,8 @@ mod types;
 pub use browse::parse_page;
 pub use client::Catalog;
 pub(crate) use client::{
-    ContentSettings, ORIGIN, PLAYER_ENDPOINT, SUGGESTIONS_ENDPOINT, client_builder,
-    confirm_feedback, content_settings, reachable, read_response, set_content_settings,
+    ContentSettings, ORIGIN, PLAYER_ENDPOINT, Replies, SUGGESTIONS_ENDPOINT, client_builder,
+    confirm_feedback, content_settings, reachable, read_response, send_read, set_content_settings,
     shared_client, temporary_failure, warm_up,
 };
 pub(crate) use credits::{CreditRun, Credits};
