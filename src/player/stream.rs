@@ -112,6 +112,7 @@ const LONGEST_AD: Duration = Duration::from_secs(60);
 /// Part of the path of every live stream's playlist.
 const LIVE_SOURCE: &str = "/source/yt_live_broadcast/";
 
+#[derive(Clone)]
 pub(super) struct ResolvedStream {
     pub(super) key: StreamKey,
     pub(super) url: String,
@@ -224,6 +225,10 @@ impl ResolvedStream {
 
     pub(super) fn matches(&self, key: &StreamKey) -> bool {
         self.key == *key && SystemTime::now() < self.expires
+    }
+
+    pub(super) fn can_repeat(&self, key: &StreamKey) -> bool {
+        self.key == *key && !self.is_live() && RecentStreams::lasts(self)
     }
 
     /// Whether playing `key` again can use this stream. One a paused song would already ask
@@ -1690,6 +1695,7 @@ YtMusicAccountIE._real_extract = extract
         )
         .unwrap();
         assert!(stream.matches(&key));
+        assert!(!stream.can_repeat(&key));
         // A queued song keeps its link for as long as YouTube says it lasts, so a paused app
         // does not look the next song up again every few minutes.
         let hours = now.duration_since(UNIX_EPOCH).unwrap().as_secs() + 6 * 60 * 60;
