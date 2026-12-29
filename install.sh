@@ -68,7 +68,7 @@ PYGLIBC
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 1' HUP INT TERM
     cat > "$work/helper.py" <<'PY'
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import hashlib
 import json
@@ -156,7 +156,8 @@ def installed_hash(path):
     with open_installed(path) as file:
         return hashlib.file_digest(file, 'sha256').hexdigest()
 
-def atomic_write(path, content, mode):
+@contextmanager
+def stage_file(path, content, mode):
     fd = directory(path.parent, create=True)
     name = '.yt-music-install-' + secrets.token_hex(12)
     try:
@@ -166,15 +167,48 @@ def atomic_write(path, content, mode):
             os.fchmod(file.fileno(), mode)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
-        # Persist the rename before the next manifest or file write.
-        os.fsync(fd)
+        yield fd, name
     finally:
         try:
             os.unlink(name, dir_fd=fd)
         except FileNotFoundError:
             pass
         os.close(fd)
+
+def write_manifest(entries):
+    with stage_file(manifest, json.dumps(entries).encode(), 0o600) as (fd, temp):
+        os.replace(temp, manifest.name, src_dir_fd=fd, dst_dir_fd=fd)
+        os.fsync(fd)
+
+def install_player(extractor, app):
+    tools, new_tool = extractor
+    binaries, new_app = app
+    # Keep the original inode so rollback needs no extra file data on a full disk.
+    backup = '.yt-music-install-' + secrets.token_hex(12)
+    try:
+        os.link('yt-dlp', backup, src_dir_fd=tools, dst_dir_fd=tools, follow_symlinks=False)
+    except FileNotFoundError:
+        backup = None
+    try:
+        os.replace(new_tool, 'yt-dlp', src_dir_fd=tools, dst_dir_fd=tools)
+    except OSError:
+        if backup:
+            os.unlink(backup, dir_fd=tools)
+        raise
+    try:
+        os.fsync(tools)
+        os.replace(new_app, 'yt-music-gpui', src_dir_fd=binaries, dst_dir_fd=binaries)
+    except OSError:
+        if backup:
+            os.replace(backup, 'yt-dlp', src_dir_fd=tools, dst_dir_fd=tools)
+        else:
+            os.unlink('yt-dlp', dir_fd=tools)
+        os.fsync(tools)
+        raise
+    # Both new files are visible even if syncing the app directory fails.
+    if backup:
+        os.unlink(backup, dir_fd=tools)
+    os.fsync(binaries)
 
 def load_manifest():
     try:
@@ -307,8 +341,6 @@ try:
         saved = load_manifest()
         sources = {'deno': deno} if deno.is_file() else {}
         sources |= {name: stage / name for name in targets if name not in ('yt-music-gpui', 'yt-dlp', 'deno')}
-        # The app needs exactly its own yt-dlp, so those two come last and together:
-        # an upgrade cut short before them leaves a pair that works.
         sources |= {'yt-dlp': ytdlp, 'yt-music-gpui': stage / 'yt-music-gpui'}
         # Refuse to take ownership of existing files installed by another method.
         for name in sources:
@@ -317,39 +349,50 @@ try:
                 raise ValueError(f'Existing file is not in the install manifest: {dest}')
             fd = directory(dest.parent, create=True)
             os.close(fd)
-        for name, source in sources.items():
-            content = source.read_bytes()
-            if name == 'yt-music-gpui.desktop':
-                executable = str(targets['yt-music-gpui']).replace('%', '%%')
-                for character in ['\\', '"', '`', '$']:
-                    executable = executable.replace(character, '\\' + character)
-                # Desktop entries unescape the value before parsing the command.
-                executable = executable.replace('\\', '\\\\')
-                # GIO checks the first word before expanding literal percent escapes.
-                command = r'/bin/sh -c "exec \\"\\$1\\"" sh'
-                content = content.replace(b'Exec=yt-music-gpui\n', f'Exec={command} "{executable}"\n'.encode())
-            mode = 0o755 if name in ('yt-music-gpui', 'yt-dlp', 'deno') else 0o644
-            dest = targets[name]
-            previous = saved.get(name)
-            entry = {'path': str(dest), 'sha256': digest(content)}
-            if previous:
-                checksum = previous['sha256']
-                if 'previous_sha256' in previous:
-                    # A retry can start after either side of the replacement.
-                    try:
-                        installed = installed_hash(dest)
-                    except (OSError, ValueError):
-                        installed = None
-                    checksum = installed if installed in (checksum, previous['previous_sha256']) else None
-                if checksum and checksum != entry['sha256']:
-                    entry['previous_sha256'] = checksum
-            saved[name] = entry
-            # Either checksum can be on disk until the replacement is durable.
-            atomic_write(manifest, json.dumps(saved).encode(), 0o600)
-            atomic_write(dest, content, mode)
-            if 'previous_sha256' in entry:
-                del entry['previous_sha256']
-                atomic_write(manifest, json.dumps(saved).encode(), 0o600)
+        with ExitStack() as files:
+            staged = {}
+            for name, source in sources.items():
+                content = source.read_bytes()
+                if name == 'yt-music-gpui.desktop':
+                    executable = str(targets['yt-music-gpui']).replace('%', '%%')
+                    for character in ['\\', '"', '`', '$']:
+                        executable = executable.replace(character, '\\' + character)
+                    # Desktop entries unescape the value before parsing the command.
+                    executable = executable.replace('\\', '\\\\')
+                    # GIO checks the first word before expanding literal percent escapes.
+                    command = r'/bin/sh -c "exec \\"\\$1\\"" sh'
+                    content = content.replace(b'Exec=yt-music-gpui\n', f'Exec={command} "{executable}"\n'.encode())
+                mode = 0o755 if name in ('yt-music-gpui', 'yt-dlp', 'deno') else 0o644
+                dest = targets[name]
+                previous = saved.get(name)
+                entry = {'path': str(dest), 'sha256': digest(content)}
+                if previous:
+                    checksum = previous['sha256']
+                    if 'previous_sha256' in previous:
+                        # A retry can start after either side of the replacement.
+                        try:
+                            installed = installed_hash(dest)
+                        except (OSError, ValueError):
+                            installed = None
+                        checksum = installed if installed in (checksum, previous['previous_sha256']) else None
+                    if checksum and checksum != entry['sha256']:
+                        entry['previous_sha256'] = checksum
+                saved[name] = entry
+                staged[name] = files.enter_context(stage_file(dest, content, mode))
+                del content
+
+            # A retry or uninstall can see either version until the renames are durable.
+            write_manifest(saved)
+            extractor = staged.pop('yt-dlp')
+            app = staged.pop('yt-music-gpui')
+            for name, (fd, temp) in staged.items():
+                os.replace(temp, targets[name].name, src_dir_fd=fd, dst_dir_fd=fd)
+                os.fsync(fd)
+            install_player(extractor, app)
+            if any('previous_sha256' in saved[name] for name in sources):
+                for name in sources:
+                    saved[name].pop('previous_sha256', None)
+                write_manifest(saved)
     elif action == 'uninstall':
         saved = load_manifest()
         kept = {}
@@ -385,7 +428,7 @@ try:
             except FileNotFoundError:
                 pass
         if kept:
-            atomic_write(manifest, json.dumps(kept).encode(), 0o600)
+            write_manifest(kept)
         elif saved:
             fd = directory(manifest.parent)
             try:
