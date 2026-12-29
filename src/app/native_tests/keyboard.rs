@@ -4558,38 +4558,96 @@ fn guest_like_edits_keep_keyboard_focus_on_the_same_song() -> anyhow::Result<()>
     })
 }
 
+fn populate_guest_library(view: &mut crate::app::Music) {
+    use crate::{
+        app::sync::tests::page,
+        catalog::{Collection, PlaylistTarget},
+    };
+    use std::sync::Arc;
+
+    view.sidebar_collapsed = true;
+    view.account = None;
+    let mut saved: Vec<_> = (0..60)
+        .map(|index| Collection {
+            id: format!("VLPLsaved{index}"),
+            title: format!("Saved playlist {index}"),
+            subtitle: "Playlist".into(),
+            thumbnail: None,
+            details: Default::default(),
+        })
+        .collect();
+    saved[1].details.play = PlaylistTarget::from_navigation(&serde_json::json!({
+        "watchPlaylistEndpoint": {"playlistId": "PLsaved1"}
+    }))
+    .map(Arc::new);
+    view.library.saved = saved.into_iter().map(Arc::new).collect::<Vec<_>>().into();
+    view.library.liked = page(60, false).tracks().into();
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn library_keeps_the_same_playlists_in_view_across_tiling_and_back() -> anyhow::Result<()> {
+    use gpui::{ListOffset, px, size};
+
+    check_cache_window(async |mut ui| {
+        let wide = size(px(1470.), px(760.));
+        ui.update(|view, window, cx| {
+            populate_guest_library(view);
+            window.resize(wide);
+            view.navigate(Route::Saved, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            // Seven columns. The first card in this row is the 29th.
+            view.detail_list.state.scroll_to(ListOffset {
+                item_ix: 4,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert_eq!(view.detail_list.state.logical_scroll_top().item_ix, 4);
+            view.navigate(Route::Liked, cx);
+        });
+        ui.frame().await;
+        ui.update(|_, win, _| win.resize(size(px(436.), px(480.))));
+        ui.frame().await;
+        ui.key("alt-left").await;
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.route, Route::Saved));
+            assert_eq!(
+                view.detail_list.state.logical_scroll_top().item_ix,
+                14,
+                "Back lost the first visible playlist"
+            );
+        });
+        for width in [560., 720., 940., 1240., 1470.] {
+            ui.update(|_, win, _| win.resize(size(px(width), wide.height)));
+            ui.frame().await;
+        }
+        ui.update(|view, _, _| {
+            assert_eq!(
+                view.detail_list.state.logical_scroll_top().item_ix,
+                4,
+                "resizing across several column counts lost the first playlist"
+            )
+        });
+    })
+}
+
 /// The Library's grid of cards and a plain list of songs are long pages too: Tab carries
 /// on past the cards and songs on screen, and Shift+Tab back.
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<()> {
-    use crate::{
-        app::sync::tests::page,
-        catalog::{Collection, PlaylistTarget},
-    };
     use gpui::{px, size};
-    use std::sync::Arc;
 
     check_cache_window(async |mut ui| {
         let window = ui.window;
         ui.update(|view, _, _| {
-            view.sidebar_collapsed = true;
-            view.account = None;
-            let mut saved: Vec<_> = (0..60)
-                .map(|index| Collection {
-                    id: format!("VLPLsaved{index}"),
-                    title: format!("Saved playlist {index}"),
-                    subtitle: "Playlist".into(),
-                    thumbnail: None,
-                    details: Default::default(),
-                })
-                .collect();
-            saved[1].details.play = PlaylistTarget::from_navigation(&serde_json::json!({
-                "watchPlaylistEndpoint": {"playlistId": "PLsaved1"}
-            }))
-            .map(Arc::new);
-            view.library.saved = saved.into_iter().map(Arc::new).collect::<Vec<_>>().into();
-            view.library.liked = page(60, false).tracks().into();
+            populate_guest_library(view);
         });
         for (route, last, dimensions) in [
             (Route::Saved, None, size(px(436.), px(480.))),
