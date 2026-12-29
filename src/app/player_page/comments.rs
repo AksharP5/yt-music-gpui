@@ -298,6 +298,7 @@ pub(super) struct State {
     sorts: Vec<Sort>,
     sort_bounds: Rc<Cell<Bounds<Pixels>>>,
     image_timer_fired: Rc<Cell<bool>>,
+    image_count: usize,
     entries: Vec<Entry>,
     measured_width: Option<Pixels>,
     measured_count: usize,
@@ -330,6 +331,7 @@ impl State {
             sorts: Vec::new(),
             sort_bounds: Rc::new(Cell::new(Bounds::default())),
             image_timer_fired: Rc::new(Cell::new(false)),
+            image_count: 0,
             entries: Vec::new(),
             measured_width: None,
             measured_count: 0,
@@ -437,6 +439,7 @@ impl State {
         let mut top = self.list.logical_scroll_top();
         let anchor = self.rows.get(top.item_ix).copied();
         let old_rows = std::mem::take(&mut self.rows);
+        self.image_count = 0;
         self.rows.reserve(old_rows.len());
         self.rows.push(Row::Header);
         let mut pending = self
@@ -449,6 +452,7 @@ impl State {
             self.rows.push(row);
             if let Row::Comment(index) = row {
                 let entry = &self.entries[index];
+                self.image_count += usize::from(entry.thread.comment.image.is_some());
                 if entry.replies_open {
                     if entry.has_replies() {
                         pending.push(Row::Toggle(index));
@@ -2264,7 +2268,7 @@ impl Music {
         );
         let image = comment
             .image
-            .map(|image| self.comment_image(image, comment.id, animation.clone()));
+            .map(|image| self.comment_image(image, comment.id, animation.clone(), cx));
         div()
             .relative()
             .w_full()
@@ -2501,11 +2505,19 @@ impl Music {
         image: CommentImage,
         id: String,
         animation: Rc<CommentAnimationPaint>,
+        cx: &Context<Self>,
     ) -> gpui::Div {
         let width = (128. * image.aspect_ratio).min(228.).round().max(1.);
         let height = (width / image.aspect_ratio).round().clamp(1., 128.);
         let dimensions = gpui::size(px(width), px(height));
-        let image = self.artwork.get_comment_image(&image.url, dimensions);
+        let animation_count = if cx.reduce_motion() {
+            0
+        } else {
+            self.player_page.comments.image_count
+        };
+        let image = self
+            .artwork
+            .get_comment_image(&image.url, dimensions, animation_count);
         div().mt(px(6.)).child(
             canvas(
                 |_, _, _| (),

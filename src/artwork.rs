@@ -66,13 +66,11 @@ const LISTED_COVER_WIDTH: u32 = 226;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Resolution {
     /// Enough device pixels to cover this box; a zero side is unconstrained.
-    Cover {
-        width: u32,
-        height: u32,
-    },
+    Cover { width: u32, height: u32 },
     Comment {
         width: u32,
         height: u32,
+        animation_bytes: usize,
     },
     /// A small, heavily blurred copy that GPUI stretches into a page wash.
     Wash,
@@ -96,6 +94,24 @@ impl Resolution {
         }
     }
 
+    fn comment(size: Size<Pixels>, scale: f32, animation_count: usize) -> Self {
+        let device_pixels = |length: Pixels| (f32::from(length) * scale).ceil() as u32;
+        // Reserve a fifth of the cache for the player and avatars. Bucket the count so
+        // appending replies rarely invalidates the clips already playing. A 4K panel can
+        // show about ten full-height attachments, including the list's overdraw.
+        let animation_bytes = if animation_count == 0 {
+            0
+        } else {
+            let slots = animation_count.min(16).next_power_of_two();
+            (cache_budget(scale) * 4 / 5 / slots).min(ANIMATION_BYTES)
+        };
+        Self::Comment {
+            width: device_pixels(size.width),
+            height: device_pixels(size.height),
+            animation_bytes,
+        }
+    }
+
     fn needs_larger_still(self) -> bool {
         let (width, height) = self.box_size();
         width.max(height * 16 / 9) > LISTED_STILL_WIDTH
@@ -103,7 +119,7 @@ impl Resolution {
 
     fn box_size(self) -> (u32, u32) {
         match self {
-            Self::Cover { width, height } | Self::Comment { width, height } => (width, height),
+            Self::Cover { width, height } | Self::Comment { width, height, .. } => (width, height),
             Self::Wash => (WASH, WASH),
         }
     }
@@ -308,6 +324,10 @@ impl CachedArtwork {
     }
 }
 
+fn cache_budget(scale: f32) -> usize {
+    (CACHE_BYTES as f32 * scale.max(1.).powi(2)) as usize
+}
+
 impl Artwork {
     #[cfg(test)]
     #[cfg(unix)]
@@ -425,15 +445,23 @@ impl Artwork {
         self.get_resolution(url, Resolution::Wash)
     }
 
-    pub fn get_comment_image(&mut self, url: &str, size: Size<Pixels>) -> Option<Arc<RenderImage>> {
-        let device_pixels = |length: Pixels| (f32::from(length) * self.scale).ceil() as u32;
-        self.get_resolution(
-            url,
-            Resolution::Comment {
-                width: device_pixels(size.width),
-                height: device_pixels(size.height),
-            },
-        )
+    pub fn get_comment_image(
+        &mut self,
+        url: &str,
+        size: Size<Pixels>,
+        animation_count: usize,
+    ) -> Option<Arc<RenderImage>> {
+        let resolution = Resolution::comment(size, self.scale, animation_count);
+        self.get_resolution(url, resolution).or_else(|| {
+            // Opening replies can change how much memory each clip gets. Keep the old
+            // frames on screen until the worker finishes the new size.
+            self.cache.get(url)?.iter().find_map(|entry| match entry {
+                (Resolution::Comment { .. }, CachedArtwork::Loaded { image, .. }) => {
+                    Some(image.clone())
+                }
+                _ => None,
+            })
+        })
     }
 
     /// Decode adjacent covers only from disk, without starting workers or downloads.
@@ -588,7 +616,7 @@ impl Artwork {
             Some(CachedArtwork::Failed { .. }) => {}
             None => self.cache_entries += 1,
         }
-        let budget = (CACHE_BYTES as f32 * self.scale.max(1.).powi(2)) as usize;
+        let budget = cache_budget(self.scale);
         while self.cache_entries > CACHE_ENTRIES || self.cache_bytes > budget {
             let Some((oldest_url, oldest_resolution)) = self
                 .cache
@@ -1284,7 +1312,13 @@ fn decode(bytes: &[u8], resolution: Resolution, still: bool) -> anyhow::Result<R
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    if matches!(resolution, Resolution::Comment { .. }) {
+    if matches!(
+        resolution,
+        Resolution::Comment {
+            animation_bytes: 1..,
+            ..
+        }
+    ) {
         match reader.format() {
             Some(image::ImageFormat::WebP) => {
                 let mut decoder = image::codecs::webp::WebPDecoder::new(source)?;
@@ -1314,8 +1348,18 @@ fn decode(bytes: &[u8], resolution: Resolution, still: bool) -> anyhow::Result<R
 
 fn decode_animation(
     frames: image::Frames<'_>,
-    mut resolution: Resolution,
+    resolution: Resolution,
 ) -> anyhow::Result<RenderImage> {
+    let shrink_frames = |frames: &mut [image::Frame], width, height| {
+        let mut total = 0;
+        for frame in frames {
+            let pixels = image::imageops::thumbnail(frame.buffer(), width, height);
+            total += pixels.as_raw().len();
+            *frame = image::Frame::from_parts(pixels, 0, 0, frame.delay());
+        }
+        total
+    };
+    let mut target = resolution;
     let mut decoded: Vec<image::Frame> = Vec::new();
     let mut bytes = 0;
     for frame in frames {
@@ -1325,29 +1369,36 @@ fn decode_animation(
         }
         let frame = frame?;
         let delay = frame.delay();
-        let mut pixels = render_pixels(frame.into_buffer().into(), resolution);
+        let mut pixels = render_pixels(frame.into_buffer().into(), target);
         while bytes + pixels.as_raw().len() > ANIMATION_BYTES {
             let width = (pixels.width() / 2).max(1);
             let height = (pixels.height() / 2).max(1);
-            resolution = Resolution::Comment { width, height };
+            target = Resolution::Cover { width, height };
             pixels = image::imageops::thumbnail(&pixels, width, height);
-            bytes = 0;
-            for frame in &mut decoded {
-                let smaller = image::imageops::thumbnail(frame.buffer(), width, height);
-                bytes += smaller.as_raw().len();
-                *frame = image::Frame::from_parts(smaller, 0, 0, frame.delay());
-            }
+            bytes = shrink_frames(&mut decoded, width, height);
         }
         bytes += pixels.as_raw().len();
         decoded.push(image::Frame::from_parts(pixels, 0, 0, delay));
     }
     anyhow::ensure!(!decoded.is_empty(), "Comment animation has no frames");
+    if let Resolution::Comment {
+        animation_bytes, ..
+    } = resolution
+        && decoded.len() > 1
+        && bytes > animation_bytes
+    {
+        // The frame count is known now. Fit the clip to its share without dropping frames.
+        let scale = (animation_bytes as f64 / bytes as f64).sqrt();
+        let shrink = |side| ((side as f64 * scale) as u32).max(1);
+        let (width, height) = decoded[0].buffer().dimensions();
+        shrink_frames(&mut decoded, shrink(width), shrink(height));
+    }
     Ok(RenderImage::new(decoded))
 }
 
 fn render_pixels(image: image::DynamicImage, resolution: Resolution) -> image::RgbaImage {
     let mut pixels = match resolution {
-        Resolution::Cover { width, height } | Resolution::Comment { width, height } => {
+        Resolution::Cover { width, height } | Resolution::Comment { width, height, .. } => {
             let scale =
                 (width as f32 / image.width() as f32).max(height as f32 / image.height() as f32);
             if scale < 1. {
@@ -1437,15 +1488,10 @@ mod tests {
                     .unwrap();
             }
         }
-        let image = decode(
-            &bytes,
-            Resolution::Comment {
-                width: 2,
-                height: 2,
-            },
-            false,
-        )
-        .unwrap();
+        let still = decode(&bytes, Resolution::comment(edge(2.), 1., 0), false).unwrap();
+        assert_eq!(still.frame_count(), 1);
+        let image = decode(&bytes, Resolution::comment(edge(2.), 1., 1), false).unwrap();
+        assert_eq!(still.as_bytes(0), image.as_bytes(0));
         assert_eq!(image.frame_count(), 2);
         assert_eq!(&image.as_bytes(0).unwrap()[..4], [0, 0, 255, 255]);
         assert_eq!(&image.as_bytes(1).unwrap()[..4], [255, 0, 0, 255]);
@@ -1454,18 +1500,43 @@ mod tests {
     }
 
     #[test]
+    fn three_large_comment_animations_stay_loaded_together() {
+        let (mut artwork, queue) = fixture();
+        let size = size(px(226.), px(128.));
+        let clips = ["first", "second", "third"];
+        let resolution = Resolution::comment(size, 1., clips.len());
+        let frames = image::Frames::new(Box::new((0..135).map(|_| {
+            Ok(image::Frame::from_parts(
+                image::RgbaImage::new(226, 128),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(90, 1),
+            ))
+        })));
+        let image = Arc::new(decode_animation(frames, resolution).unwrap());
+        assert_eq!(image.frame_count(), 135);
+        assert_eq!(Duration::from(image.delay(134)), Duration::from_millis(90));
+        for url in clips {
+            artwork.insert(LoadedArtwork {
+                request: request(url, resolution),
+                image: Some(image.clone()),
+            });
+        }
+        for url in clips {
+            assert!(artwork.get_comment_image(url, size, clips.len()).is_some());
+        }
+        assert!(queue.is_empty());
+        // Expanding replies changes the allocation while this comment stays on screen.
+        assert!(artwork.get_comment_image("first", size, 5).is_some());
+    }
+
+    #[test]
     fn long_comment_animations_keep_playing_at_a_smaller_decode_size() {
         let frames = image::Frames::new(Box::new(
             (0..207).map(|_| Ok(image::Frame::new(image::RgbaImage::new(226, 128)))),
         ));
-        let image = decode_animation(
-            frames,
-            Resolution::Comment {
-                width: 226,
-                height: 128,
-            },
-        )
-        .unwrap();
+        let image =
+            decode_animation(frames, Resolution::comment(size(px(226.), px(128.)), 1., 1)).unwrap();
         assert_eq!(image.frame_count(), 207);
         assert_eq!(image.size(0).width.0, 113);
         assert_eq!(image.size(206), image.size(0));
