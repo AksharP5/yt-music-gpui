@@ -5815,8 +5815,6 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
                             crate::account::start,
                             |_| crate::app::CatalogRequests::new(),
                         );
-                        let (jobs, pending) = async_channel::bounded(1);
-                        music.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
                         music.library.volume = 0.;
                         music.library.autoplay = false;
                         music

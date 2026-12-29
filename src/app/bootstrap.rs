@@ -67,7 +67,12 @@ impl Music {
             cx,
             Player::new,
             account::start_with_prefetch,
-            CatalogRequests::start,
+            |cx, home| {
+                (
+                    CatalogRequests::start(cx, home),
+                    PlaybackChannels::start(cx),
+                )
+            },
         )
     }
 
@@ -93,7 +98,17 @@ impl Music {
             cx,
             start_player,
             |session, _| start_account(session),
-            |cx, _| start_catalog(cx),
+            |cx, _| {
+                // A saved queue requests song details during construction, before the
+                // test can replace any workers on the returned view.
+                let (jobs, pending) = async_channel::bounded(1);
+                let playback = PlaybackChannels {
+                    playback_jobs: PlaybackJobs::capture(jobs, pending),
+                    playback_generation: Default::default(),
+                    radio_generation: Default::default(),
+                };
+                (start_catalog(cx), playback)
+            },
         )
     }
 
@@ -111,7 +126,10 @@ impl Music {
             async_channel::Receiver<account::Event>,
             account::Worker,
         ),
-        start_catalog: impl FnOnce(&mut Context<Self>, Option<CatalogPrefetch>) -> CatalogRequests,
+        start_requests: impl FnOnce(
+            &mut Context<Self>,
+            Option<CatalogPrefetch>,
+        ) -> (CatalogRequests, PlaybackChannels),
     ) -> Self {
         let search = Self::search_box(None, window, cx);
         let StartupData { home, library } = data.unwrap_or_else(|| StartupData {
@@ -229,12 +247,12 @@ impl Music {
         let (artwork, loaded) = Artwork::new();
         let catalog_prefetch = catalog_prefetch
             .and_then(|prefetch| prefetch.for_content(crate::catalog::content_settings()));
-        let catalog_requests = start_catalog(cx, catalog_prefetch);
+        let (catalog_requests, playback) = start_requests(cx, catalog_prefetch);
         let PlaybackChannels {
             playback_jobs,
             playback_generation,
             radio_generation,
-        } = PlaybackChannels::start(cx);
+        } = playback;
         let (queue_source, queue_events) = queue_source::Worker::start();
         cx.spawn(async move |view, cx| {
             while let Ok(event) = queue_events.recv().await {
