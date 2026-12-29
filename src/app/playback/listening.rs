@@ -137,17 +137,12 @@ impl ListeningState {
         let mut report = None;
         if let Some(mut active) = self.active.take() {
             had_active = true;
-            // Saved only when listening ends, including on quit, to keep periodic writes rare.
-            // Episodes also keep a per-account position; newer progress from another device
-            // still wins once the account's details load after Play.
             let duration = transport::track_duration(&active.track, measured_duration);
-            let seconds =
-                crate::listening::normalize(active.position, (duration > 0.).then_some(duration));
-            library.last_position = (!completed && seconds > 0.).then(|| LastPosition {
-                track_id: active.track.id.clone(),
-                seconds,
-                duration: (duration > 0.).then_some(duration),
-            });
+            library.last_position = if completed {
+                None
+            } else {
+                active.queue_position(duration)
+            };
             library.positions.set(
                 &active.scope,
                 &active.track,
@@ -187,6 +182,16 @@ struct ActiveListening {
 }
 
 impl ActiveListening {
+    fn queue_position(&self, duration: f64) -> Option<LastPosition> {
+        let duration = (duration > 0.).then_some(duration);
+        let seconds = crate::listening::normalize(self.position, duration);
+        (seconds > 0.).then(|| LastPosition {
+            track_id: self.track.id.clone(),
+            seconds,
+            duration,
+        })
+    }
+
     /// Takes the listening time to send now, discarding it when nothing will accept it.
     fn take_report(&mut self, final_report: bool) -> Option<(Arc<Session>, Watchtime)> {
         if matches!(self.reporting, Reporting::Starting(_)) {
@@ -293,6 +298,7 @@ impl Music {
     }
 
     pub(super) fn sample_listening(&mut self, checkpoint: Checkpoint) {
+        let live = self.plays_live();
         let Some(active) = &mut self.listening.active else {
             return;
         };
@@ -306,17 +312,28 @@ impl Music {
         if !matches!(checkpoint, Checkpoint::Periodic) || active.checkpoint.elapsed() >= CHECKPOINT
         {
             active.checkpoint = Instant::now();
-            let changed = self.library.positions.set(
+            let duration =
+                transport::track_duration(&active.track, self.measured_duration.as_ref());
+            if self.library.positions.set(
                 &active.scope,
                 &active.track,
                 active.position,
-                transport::track_duration(&active.track, self.measured_duration.as_ref()),
+                duration,
                 false,
-            );
-            if changed && let Some(store) = &self.store {
-                match checkpoint {
-                    Checkpoint::Seek => store.save_seek(&self.library),
-                    Checkpoint::Periodic | Checkpoint::Pause => store.save_positions(&self.library),
+            ) {
+                // A restart reads the queue position before it looks up the episode bookmark.
+                self.library.last_position = if live {
+                    None
+                } else {
+                    active.queue_position(duration)
+                };
+                if let Some(store) = &self.store {
+                    match checkpoint {
+                        Checkpoint::Seek => store.save_seek(&self.library),
+                        Checkpoint::Periodic | Checkpoint::Pause => {
+                            store.save_positions(&self.library)
+                        }
+                    }
                 }
             }
         }
