@@ -362,6 +362,7 @@ pub(in crate::app) struct ListViewportSnapshot {
 pub(in crate::app) struct DetailList {
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
+    pub(in crate::app) reveal_card: Option<FocusHandle>,
     pub(in crate::app) has_grid_shelf: bool,
     pub(in crate::app) roboto_share_cache: std::cell::RefCell<Option<(String, u32, f32)>>,
     pub(in crate::app) episode_focus: VirtualListFocus,
@@ -380,6 +381,7 @@ impl DetailList {
         Self {
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
+            reveal_card: None,
             has_grid_shelf: false,
             roboto_share_cache: std::cell::RefCell::new(None),
             episode_focus: VirtualListFocus::default(),
@@ -393,6 +395,7 @@ impl DetailList {
 
     pub(in crate::app) fn reset(&mut self, items: usize) {
         self.state.reset(items);
+        self.reveal_card = None;
         self.handles.clear();
         self.attached_focus = None;
         self.estimate.invalidate();

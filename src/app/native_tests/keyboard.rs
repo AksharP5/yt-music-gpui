@@ -4563,15 +4563,19 @@ fn guest_like_edits_keep_keyboard_focus_on_the_same_song() -> anyhow::Result<()>
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<()> {
-    use crate::{app::sync::tests::page, catalog::Collection};
+    use crate::{
+        app::sync::tests::page,
+        catalog::{Collection, PlaylistTarget},
+    };
+    use gpui::{px, size};
+    use std::sync::Arc;
 
     check_cache_window(async |mut ui| {
         let window = ui.window;
-        ui.update(|view, window, _| {
-            window.resize(gpui::size(gpui::px(1470.), gpui::px(760.)));
+        ui.update(|view, _, _| {
             view.sidebar_collapsed = true;
             view.account = None;
-            view.library.saved = (0..60)
+            let mut saved: Vec<_> = (0..60)
                 .map(|index| Collection {
                     id: format!("VLPLsaved{index}"),
                     title: format!("Saved playlist {index}"),
@@ -4579,13 +4583,22 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
                     thumbnail: None,
                     details: Default::default(),
                 })
-                .map(std::sync::Arc::new)
-                .collect::<Vec<_>>()
-                .into();
+                .collect();
+            saved[1].details.play = PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchPlaylistEndpoint": {"playlistId": "PLsaved1"}
+            }))
+            .map(Arc::new);
+            view.library.saved = saved.into_iter().map(Arc::new).collect::<Vec<_>>().into();
             view.library.liked = page(60, false).tracks().into();
         });
-        for (route, last) in [(Route::Saved, None), (Route::Liked, Some(30))] {
-            ui.update(|view, _, cx| view.navigate(route, cx));
+        for (route, last, dimensions) in [
+            (Route::Saved, None, size(px(436.), px(480.))),
+            (Route::Liked, Some(30), size(px(1470.), px(760.))),
+        ] {
+            ui.update(|view, window, cx| {
+                window.resize(dimensions);
+                view.navigate(route, cx)
+            });
             ui.frame().await;
             // Tab from the top of the page into its first row of cards or songs.
             let mut first = None;
@@ -4597,8 +4610,35 @@ fn tab_walks_library_cards_and_liked_songs_below_the_screen() -> anyhow::Result<
                 }
             }
             assert_eq!(first, Some(0), "Tab must reach the page's first row");
-            let last = last
-                .unwrap_or_else(|| ui.update(|view, _, _| view.detail_list.state.item_count() - 1));
+            let last = if let Some(last) = last {
+                last
+            } else {
+                // The second row already accepts Tab when only its top edge is on screen.
+                walk_rows(window, ui.cx, "tab", 1).await;
+                let check_ring = |ui: &mut super::NativeWindow<'_>, name| {
+                    ui.update(|view, window, cx| {
+                        assert_eq!(view.detail_list.focused_item(window, cx), Some(1));
+                    });
+                    let frame = super::render::capture_frame(window, ui.cx, name);
+                    assert!(
+                        frame.pixels().any(|p| p.0[..3] == [0x3e, 0xa6, 0xff]),
+                        "Missing {name} focus ring"
+                    );
+                };
+                check_ring(&mut ui, "play");
+                // The buttons at opposite ends of the card no longer fit together.
+                ui.update(|_, window, _| window.resize(size(px(436.), px(308.))));
+                ui.frame().await;
+                for (key, name) in [
+                    ("tab", "more"),
+                    ("tab", "title"),
+                    ("shift-tab", "back-to-more"),
+                ] {
+                    ui.key(key).await;
+                    check_ring(&mut ui, name);
+                }
+                ui.update(|view, _, _| view.detail_list.state.item_count() - 1)
+            };
             walk_rows(window, ui.cx, "tab", last).await;
             ui.update(|view, _, _| {
                 assert!(view.detail_list.shows(last), "the page must follow focus");
