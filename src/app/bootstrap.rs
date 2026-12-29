@@ -560,6 +560,7 @@ impl Music {
             autoplay_playlist_asked: false,
             pending_advance: None,
             queue_source,
+            shuffle_checkpoint: None,
             autoplay_tracks: VecDeque::new(),
             autoplay_chips: Vec::new(),
             go_chord: Default::default(),
@@ -917,6 +918,9 @@ impl Music {
 impl Drop for Music {
     fn drop(&mut self) {
         self.finish_listening(false);
+        if self.shuffle_checkpoint.is_some() {
+            self.save();
+        }
         if let Some(
             AccountOperation::Connecting(operation, _)
             | AccountOperation::Restoring(operation)

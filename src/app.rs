@@ -239,6 +239,7 @@ pub struct Music {
     autoplay_playlist_asked: bool,
     pending_advance: Option<PendingAdvance>,
     queue_source: queue_source::Worker,
+    shuffle_checkpoint: Option<Task<()>>,
     autoplay_tracks: VecDeque<Track>,
     /// Filters for the autoplay songs of a song played on its own.
     autoplay_chips: Vec<QueueChip>,

@@ -69,12 +69,14 @@ impl Music {
     }
 
     pub(in crate::app) fn save(&mut self) {
+        self.shuffle_checkpoint = None;
         if let Some(store) = &self.store {
             store.save(&self.library);
         }
     }
 
-    pub(in crate::app) fn save_after_input(&self) {
+    pub(in crate::app) fn save_after_input(&mut self) {
+        self.shuffle_checkpoint = None;
         if let Some(store) = &self.store {
             store.save_after_input(&self.library);
         }
