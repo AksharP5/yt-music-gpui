@@ -36,8 +36,6 @@ fn open(cx: &mut App, directory: &std::path::Path) -> WindowHandle<Music> {
             crate::account::start,
             |_| CatalogRequests::new(),
         );
-        let (jobs, pending) = async_channel::bounded(1);
-        view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
         view.track_state = crate::track_state::Worker::new();
         view.store = None;
         view.library.volume = 0.;

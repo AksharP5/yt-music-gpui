@@ -1,106 +1,110 @@
-//! Real process restarts that continue the last song where the previous process quit.
+//! Quit and restart the app twice with the same saved queue and a local silent track.
 
 use crate::{
-    app::{Music, Playback, Startup},
-    catalog::Track,
+    app::{CatalogRequests, Music, Playback, Startup},
+    player::{Player, PlayerOptions, tests::local_song_extractor},
 };
-use anyhow::{Context as _, Result, ensure};
-use gpui::{
-    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, point, px, size,
-};
-use std::time::{Duration, Instant};
+use anyhow::Result;
+use gpui::{AppContext, WindowOptions};
+use std::time::Duration;
 
 const TEST: &str = "app::native_tests::resume::the_last_song_continues_after_process_restart";
 const PHASES: &[&str] = &["play", "restore", "previous"];
-const SONG: &str = "dQw4w9WgXcQ";
+const SONG: &str = "aaaaaaaaaaa";
+const SECONDS: u32 = 30;
 
 #[test]
-#[ignore = "requires isolated desktop/D-Bus, network and yt-dlp; set YT_MUSIC_NATIVE_TESTS=1"]
+#[ignore = "requires an isolated native desktop and libmpv; local stream and null audio"]
 fn the_last_song_continues_after_process_restart() -> Result<()> {
     let Some(phase) = super::restart_phase(TEST, "YT_MUSIC_RESUME_PHASE", PHASES)? else {
         return Ok(());
     };
-    let (completed, result) = async_channel::bounded::<Result<()>>(1);
-    gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx| {
-        crate::assets::load_fonts(cx).unwrap();
-        crate::input::init(cx);
-        let window = cx.open_window(WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(2.), px(2.)), size(px(956.), px(700.))))),
-            titlebar: Some(TitlebarOptions { title: Some("Music resume integration test".into()), ..Default::default() }),
-            kind: WindowKind::PopUp,
-            focus: false,
-            ..Default::default()
-        }, |window, cx| cx.new(|cx| {
-            let mut music = Music::new(Startup::Guest, None, window, cx);
-            music.library.volume = 0.;
-            music.player.as_ref().unwrap().set_volume(0.).unwrap();
-            music
-        })).unwrap();
+    let directory = tempfile::tempdir()?;
+    let extractor = local_song_extractor(directory.path(), &[(SONG, SECONDS)]);
+    let start_player = move |mut options: PlayerOptions| {
+        options.volume = 0.;
+        options.audio_output = Some("null".into());
+        Player::with_extractor(options, extractor)
+    };
+    super::run_window_test("Resume", Some(Duration::from_secs(20)), move |cx| {
+        let window = cx
+            .open_window(WindowOptions::default(), |window, cx| {
+                cx.new(|cx| {
+                    let mut music = Music::new_with_workers(
+                        Startup::Guest,
+                        window,
+                        cx,
+                        start_player,
+                        crate::account::start,
+                        |_| CatalogRequests::new(),
+                    );
+                    music.library.autoplay = false;
+                    music.library.video = false;
+                    music
+                })
+            })
+            .unwrap();
         cx.spawn(async move |cx| {
-            let outcome: Result<()> = async {
-                super::render::wait_for_presented_frame(window, cx).await;
-                // Where the bar starts and where Play is expected to continue.
-                let expected = window.update(cx, |music, _, cx| -> Result<f64> {
+            super::render::wait_for_presented_frame(window, cx).await;
+            let expected = window
+                .update(cx, |music, _, cx| {
                     if phase == "play" {
-                        // Listed without a length, as search results list songs.
-                        let song: Track = serde_json::from_value(serde_json::json!({
-                            "id": SONG, "title": "Never Gonna Give You Up", "artist": "Rick Astley",
-                        }))?;
-                        music.library.queue.replace(vec![song], 0);
-                        music.toggle_play(cx);
-                        return Ok(0.);
+                        // No length in the queue. The player must save the duration it measures.
+                        music
+                            .library
+                            .queue
+                            .replace(vec![super::account::track(SONG)], 0);
+                    } else {
+                        let last = music
+                            .library
+                            .last_position
+                            .as_ref()
+                            .expect("Quit must save progress");
+                        assert_eq!(last.track_id, SONG);
+                        assert!(last.seconds >= 5.);
+                        assert!(music.playback == Playback::Stopped && music.active_id.is_none());
+                        assert_eq!(music.playback_position(), last.seconds);
+                        assert_eq!(music.transport().duration, f64::from(SECONDS));
+                        if phase == "previous" {
+                            music.previous(cx);
+                            assert_eq!(music.playback_position(), 0.);
+                        }
                     }
-                    let last = music.library.last_position.clone().context("Quit must save the last song position")?;
-                    ensure!(last.track_id == SONG && last.seconds >= 19., "Unexpected saved position {last:?}");
-                    ensure!(music.playback == Playback::Stopped && music.active_id.is_none(), "A restart must not autoplay");
-                    ensure!((music.playback_position() - last.seconds).abs() < 0.01 && (music.transport().duration - 213.).abs() < 1., "The player bar must show the saved position and length before Play");
-                    if phase == "previous" {
-                        music.previous(cx);
-                        ensure!(music.playback_position() == 0., "Previous before Play returns the bar to the start");
-                        music.toggle_play(cx);
-                        return Ok(0.);
-                    }
+                    let start = music.playback_position();
                     music.toggle_play(cx);
-                    Ok(last.seconds)
-                })??;
-                let deadline = Instant::now() + Duration::from_secs(60);
-                let started = loop {
-                    let (playing, position, error) = window.update(cx, |music, _, _| (
-                        music.position > 0. && matches!(music.playback, Playback::Loaded { paused: false, .. }),
-                        music.position, music.error.clone(),
-                    ))?;
-                    ensure!(error.is_none(), "Playback failed: {error:?}");
-                    if playing {
-                        break position;
-                    }
-                    ensure!(Instant::now() < deadline, "{phase}: Play did not start");
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                };
-                ensure!((started - expected).abs() < 3., "{phase}: Play started at {started:.1}s, expected {expected:.1}s");
-                // Leave enough listening for the next phase to resume from.
-                let until = expected + 20.;
-                loop {
-                    let position = window.update(cx, |music, _, _| music.position)?;
+                    start
+                })
+                .unwrap();
+            // Play past the Previous threshold, then verify that each restart advances.
+            let until = if phase == "play" { 5. } else { expected + 1. };
+            let mut started = None;
+            loop {
+                let (loaded, position) = window
+                    .update(cx, |music, _, _| {
+                        assert!(music.error.is_none(), "Playback failed: {:?}", music.error);
+                        (
+                            matches!(music.playback, Playback::Loaded { paused: false, .. }),
+                            music.position,
+                        )
+                    })
+                    .unwrap();
+                // Wait for a position from mpv, beyond the initial value drawn by the app.
+                if loaded && position > 0. && position != expected {
+                    let first = *started.get_or_insert(position);
+                    assert!(
+                        (first - expected).abs() < 3.,
+                        "{phase} started at {first}, expected {expected}"
+                    );
                     if position >= until {
-                        println!("RESUME phase={phase} started={started:.1} quit_at={position:.1}");
+                        println!("RESUME phase={phase} expected={expected:.2} started={first:.2} quit_at={position:.2}");
                         break;
                     }
-                    ensure!(Instant::now() < deadline, "{phase}: playback stalled at {position:.1}s");
-                    cx.background_executor().timer(Duration::from_millis(100)).await;
                 }
-                super::report_restart_phase(&phase)
-            }.await;
-            if let Err(error) = &outcome { eprintln!("Native resume check: {error:#}"); }
-            let _ = completed.send_blocking(outcome);
-            // Quitting drops the view, which saves the position the next phase reads.
-            cx.update(|cx| cx.quit());
-        }).detach();
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_secs(120)).await;
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
-    result
-        .try_recv()
-        .context("Native resume check did not finish")?
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            super::report_restart_phase(&phase).unwrap();
+        })
+    })
 }
