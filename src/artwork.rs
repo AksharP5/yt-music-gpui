@@ -96,6 +96,11 @@ impl Resolution {
         }
     }
 
+    fn needs_larger_still(self) -> bool {
+        let (width, height) = self.box_size();
+        width.max(height * 16 / 9) > LISTED_STILL_WIDTH
+    }
+
     fn box_size(self) -> (u32, u32) {
         match self {
             Self::Cover { width, height } | Self::Comment { width, height } => (width, height),
@@ -643,20 +648,61 @@ fn load_sources<'a, 'c>(
     disk: &DiskCache,
     sources: impl IntoIterator<Item = (&'a str, reqwest::Url)>,
 ) -> Option<RenderImage> {
-    let mut replay = None;
+    let (width, height) = resolution.box_size();
+    let fits = |image: &RenderImage| {
+        let size = image.size(0);
+        size.width.0 >= width as i32 && size.height.0 >= height as i32
+    };
+    let mut missing = Vec::new();
+    let mut fallback = None;
     for (url, parsed) in sources {
-        match load_source(client, url, &parsed, resolution, disk, None) {
-            Ok(image) => return Some(image),
-            Err(error) if replay.is_none() && temporary_failure(&error) => {
-                replay = Some((url, parsed))
+        let key = artwork_key(url);
+        let still = parsed.host_str() == Some("i.ytimg.com")
+            && !matches!(resolution, Resolution::Comment { .. });
+        if let Some(image) = cached_image(disk, &key, resolution, still) {
+            if missing.is_empty() || fits(&image) {
+                return Some(image);
             }
+            // This copy needs stretching. Try the larger sizes before using it.
+            fallback = Some(image);
+            break;
+        }
+        // A smaller window can reuse a still saved at a larger size.
+        // Keep a cold request small even if those files are missing.
+        if still
+            && !resolution.needs_larger_still()
+            && let Some([hd, sd]) = larger_stills(&parsed)
+        {
+            for other in [sd, hd] {
+                if other != url
+                    && let Some(image) = cached_image(disk, &artwork_key(&other), resolution, true)
+                    && fits(&image)
+                {
+                    return Some(image);
+                }
+            }
+        }
+        missing.push(ArtworkSource {
+            url: parsed,
+            key,
+            still,
+        });
+    }
+
+    let mut replay = None;
+    for source in missing {
+        match source.fetch(client, resolution, disk, None) {
+            Ok(image) => return Some(image),
+            Err(error) if replay.is_none() && temporary_failure(&error) => replay = Some(source),
             Err(_) => {}
         }
     }
-    // A successful fallback wins. Otherwise give the first transient failure
-    // one short attempt before the worker reports a final result.
-    let (url, parsed) = replay?;
-    load_source(client, url, &parsed, resolution, disk, Some(REPLAY_TIMEOUT)).ok()
+    if fallback.is_some() {
+        return fallback;
+    }
+    replay?
+        .fetch(client, resolution, disk, Some(REPLAY_TIMEOUT))
+        .ok()
 }
 
 /// The URLs to try for `url` at `resolution`, best first. Google's image
@@ -678,31 +724,35 @@ fn sources(url: &str, resolution: Resolution) -> Vec<String> {
     if let Some(sized) = google_sized(url, width, height) {
         return vec![sized];
     }
-    let still = reqwest::Url::parse(url)
-        .ok()
-        .filter(|parsed| parsed.host_str() == Some("i.ytimg.com"))
-        .and_then(
-            |parsed| match parsed.path_segments()?.collect::<Vec<_>>()[..] {
-                ["vi", id, file] => Some((id.to_owned(), file.to_owned())),
-                _ => None,
-            },
-        );
-    match still {
-        Some((id, file))
-            if width.max(height * 16 / 9) > LISTED_STILL_WIDTH
-                && ["default", "mqdefault", "hqdefault", "sddefault", "hq720"]
-                    .contains(&file.split('.').next().unwrap_or_default()) =>
-        {
-            let mut urls = vec![
-                format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"),
-                format!("https://i.ytimg.com/vi/{id}/sddefault.jpg"),
-                url.to_owned(),
-            ];
-            urls.dedup();
-            urls
-        }
-        _ => vec![url.to_owned()],
+    if resolution.needs_larger_still()
+        && let Ok(parsed) = reqwest::Url::parse(url)
+        && let Some([hd, sd]) = larger_stills(&parsed)
+    {
+        let mut urls = vec![hd, sd, url.to_owned()];
+        urls.dedup();
+        return urls;
     }
+    vec![url.to_owned()]
+}
+
+fn larger_stills(url: &reqwest::Url) -> Option<[String; 2]> {
+    if url.host_str() != Some("i.ytimg.com") {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    let ("vi", id, file, None) = (path.next()?, path.next()?, path.next()?, path.next()) else {
+        return None;
+    };
+    matches!(
+        file.split('.').next()?,
+        "default" | "mqdefault" | "hqdefault" | "sddefault" | "hq720"
+    )
+    .then(|| {
+        [
+            format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"),
+            format!("https://i.ytimg.com/vi/{id}/sddefault.jpg"),
+        ]
+    })
 }
 
 /// Rewrites a Google image URL's size options (`w`, `h` or `s`) to cover a
@@ -776,33 +826,51 @@ fn artwork_url(url: &str) -> anyhow::Result<reqwest::Url> {
     Ok(parsed)
 }
 
-fn load_source<'c>(
-    client: impl Fn() -> Option<&'c reqwest::blocking::Client>,
-    url: &str,
-    parsed: &reqwest::Url,
-    resolution: Resolution,
+fn artwork_key(url: &str) -> String {
+    format!("{:x}", Sha1::digest(url.as_bytes()))
+}
+
+fn cached_image(
     disk: &DiskCache,
-    timeout: Option<Duration>,
-) -> anyhow::Result<RenderImage> {
-    let still = parsed.host_str() == Some("i.ytimg.com")
-        && !matches!(resolution, Resolution::Comment { .. });
-    let key = format!("{:x}", Sha1::digest(url.as_bytes()));
-    if let Some(bytes) = disk.read(&key) {
-        if let Ok(image) = decode(&bytes, resolution, still) {
-            return Ok(image);
+    key: &str,
+    resolution: Resolution,
+    still: bool,
+) -> Option<RenderImage> {
+    let bytes = disk.read(key)?;
+    match decode(&bytes, resolution, still) {
+        Ok(image) => Some(image),
+        Err(_) => {
+            disk.remove(key);
+            None
         }
-        disk.remove(&key);
     }
-    let client = client().ok_or_else(|| anyhow::anyhow!("Artwork HTTP client unavailable"))?;
-    let request = client.get(parsed.clone());
-    let request = match timeout {
-        Some(timeout) => request.timeout(timeout),
-        None => request,
-    };
-    let bytes = download(request)?;
-    let image = decode(&bytes, resolution, still)?;
-    disk.write(&key, &bytes);
-    Ok(image)
+}
+
+struct ArtworkSource {
+    url: reqwest::Url,
+    key: String,
+    still: bool,
+}
+
+impl ArtworkSource {
+    fn fetch<'c>(
+        &self,
+        client: impl Fn() -> Option<&'c reqwest::blocking::Client>,
+        resolution: Resolution,
+        disk: &DiskCache,
+        timeout: Option<Duration>,
+    ) -> anyhow::Result<RenderImage> {
+        let client = client().ok_or_else(|| anyhow::anyhow!("Artwork HTTP client unavailable"))?;
+        let request = client.get(self.url.clone());
+        let request = match timeout {
+            Some(timeout) => request.timeout(timeout),
+            None => request,
+        };
+        let bytes = download(request)?;
+        let image = decode(&bytes, resolution, self.still)?;
+        disk.write(&self.key, &bytes);
+        Ok(image)
+    }
 }
 
 fn download(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<Vec<u8>> {
@@ -2511,6 +2579,46 @@ mod tests {
     }
 
     #[test]
+    fn cached_still_skips_larger_download_only_when_it_covers_the_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        let sd = "https://i.ytimg.com/vi/test/sddefault.jpg";
+        disk.write(&artwork_key(sd), &png(640, 480));
+        let url = "https://i.ytimg.com/vi/test/hqdefault.jpg";
+        let calls = std::cell::Cell::new(0);
+        let offline = || {
+            calls.set(calls.get() + 1);
+            None
+        };
+
+        let card = Resolution::Cover {
+            width: 512,
+            height: 256,
+        };
+        let image = load(offline, &request(url, card), &disk).unwrap();
+        assert_eq!(calls.get(), 0, "cached still covers this frame");
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (512, 288));
+
+        // Retiling to a smaller window should reuse the same file.
+        let small = Resolution::Cover {
+            width: 256,
+            height: 128,
+        };
+        let thumbnail = load(offline, &request(url, small), &disk);
+        assert_eq!(calls.get(), 0, "smaller card should reuse the cached still");
+        assert_eq!(thumbnail.unwrap().size(0).width.0, 256);
+
+        // The black bars on the 4:3 file leave only 360 usable pixels.
+        let taller = Resolution::Cover {
+            width: 512,
+            height: 384,
+        };
+        let fallback = load(offline, &request(url, taller), &disk).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(fallback.size(0).height.0, 360);
+    }
+
+    #[test]
     fn disk_cache_hit_skips_http_client_initialization() {
         let directory = tempfile::tempdir().unwrap();
         let disk = DiskCache::new(Some(directory.path().to_owned()));
@@ -2519,17 +2627,13 @@ mod tests {
         disk.write(&key, &png(48, 48));
 
         let client_calls = AtomicUsize::new(0);
-        let parsed = artwork_url(url).unwrap();
-        let image = load_source(
+        let image = load(
             || {
                 client_calls.fetch_add(1, Ordering::SeqCst);
                 None
             },
-            url,
-            &parsed,
-            ROW,
+            &request(url, ROW),
             &disk,
-            None,
         )
         .unwrap();
         assert_eq!(client_calls.load(Ordering::SeqCst), 0);
