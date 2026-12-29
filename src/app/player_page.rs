@@ -125,6 +125,7 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) queue_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Up next's Playing from and Autoplay header, measured on the last frame.
     pub(in crate::app) queue_header: Rc<Cell<Pixels>>,
+    pub(in crate::app) queue_header_focus: Option<FocusHandle>,
     pub(in crate::app) reorder: Option<Reorder>,
     /// The pointer while reordering Up next, kept for edge auto-scroll between moves.
     pub(in crate::app) drag_pointer: Point<Pixels>,
@@ -169,6 +170,14 @@ pub(in crate::app) struct PlayerPage {
 }
 
 impl PlayerPage {
+    fn reveal_in_stack(&self, top: Pixels, height: Pixels) {
+        let page = &self.page_scroll;
+        let bounds = page.bounds();
+        if self.stacked && (top < bounds.top() || top + height > bounds.bottom()) {
+            page.set_offset(point(px(0.), page.offset().y + (bounds.top() - top)));
+        }
+    }
+
     #[cfg(test)]
     #[cfg(unix)]
     pub(in crate::app) fn selected_tab(&self) -> PlayerTab {
@@ -224,6 +233,7 @@ impl PlayerPage {
             queue_row_height: px(0.),
             queue_bounds: Rc::new(Cell::new(Bounds::default())),
             queue_header: Rc::new(Cell::new(px(queue_panel::DEFAULT_HEADER))),
+            queue_header_focus: None,
             reorder: None,
             drag_pointer: Point::default(),
             press: None,
@@ -467,6 +477,18 @@ impl Music {
         let to = self.focused_player_tab(window);
         if to.is_some() || (reverse && from.is_some()) {
             self.player_page.tab_stop = to;
+        }
+        let player = &self.player_page;
+        if player.queue_header.get() > px(0.)
+            && player
+                .queue_header_focus
+                .as_ref()
+                .is_some_and(|header| header.contains_focused(window, cx))
+        {
+            // Save, Autoplay and the mix filters scroll with row zero.
+            let top = player.queue_scroll.0.borrow().base_handle.bounds().top();
+            player.queue_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            player.reveal_in_stack(top, player.queue_header.get());
         }
     }
 
@@ -1100,6 +1122,8 @@ impl Music {
                 .and_then(|index| scroll.bounds_for_item(index))
         {
             let strip = scroll.bounds();
+            self.player_page
+                .reveal_in_stack(strip.top(), strip.size.height);
             let shown = -scroll.offset().x;
             let left = tab.left() - strip.left();
             let right = tab.right() - strip.left();

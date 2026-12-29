@@ -2438,6 +2438,56 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn tabbing_through_the_stacked_queue_keeps_the_controls_visible() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            win.resize(size(px(700.), px(480.)));
+            super::isolate_playback(view);
+            view.library.queue.replace(page(6, false).tracks(), 0);
+            view.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|view, win, cx| view.queue_focus.focus(0, win, cx));
+        // The header can be clipped by either the artwork above it or the queue itself.
+        for offset in [0., -100.] {
+            ui.update(|view, _, cx| {
+                let list = view.player_page.queue_scroll.0.borrow();
+                list.base_handle.set_offset(point(px(0.), px(offset)));
+                cx.notify();
+            });
+            ui.frame().await;
+            // From the first song, Shift+Tab visits Autoplay, Save, then Up next.
+            ui.key("shift-tab").await;
+            ui.update(|view, _, _| {
+                let player = &view.player_page;
+                let list = player.queue_scroll.0.borrow();
+                let top = list.base_handle.bounds().top() + list.base_handle.offset().y;
+                let page = player.page_scroll.bounds();
+                assert!(top >= page.top() - px(1.));
+                assert!(top + player.queue_header.get() <= page.bottom() + px(1.));
+            });
+            ui.key("shift-tab").await;
+            ui.key("shift-tab").await;
+            ui.update(|view, win, _| {
+                let player = &view.player_page;
+                assert!(player.tab_focus.as_ref().unwrap()[0].is_focused(win));
+                let tabs = player.tabs_scroll.bounds();
+                let page = player.page_scroll.bounds();
+                assert!(
+                    tabs.top() >= page.top() - px(1.) && tabs.bottom() <= page.bottom() + px(1.)
+                );
+            });
+            for _ in 0..3 {
+                ui.key("tab").await;
+            }
+            ui.update(|view, win, _| assert_eq!(view.queue_focus.focused(win), Some(0)));
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn home_reaches_the_queue_controls_in_a_short_tile() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, win, cx| {
