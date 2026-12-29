@@ -508,7 +508,7 @@ fn removing_an_old_queue_row_keeps_the_start_of_a_loading_mix() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires an isolated desktop; no player, synthetic watch details"]
+#[ignore = "requires an isolated desktop; recorded player commands and synthetic watch details"]
 fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
     use crate::{
         app::PlaybackQuery,
@@ -585,6 +585,17 @@ fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
                     assert_eq!(view.autoplay_tracks.front(), songs.get(current + 1));
                     assert!(view.playback_jobs.captured().is_empty());
                 }
+
+                // Go back and press Play while the first song's details are still loading.
+                let (player, plays) = crate::player::record_play_requests();
+                view.player = Some(player);
+                view.previous(cx);
+                let loading = view.playback_jobs.captured().try_recv().unwrap();
+                view.toggle_play(cx);
+                assert_eq!(plays(), [(0., false)]);
+                view.playback_result(loading.watch_result(Ok(details(0))), cx);
+                assert!(view.current_watch().is_some(), "Play discarded the pending details");
+                assert!(view.playback_jobs.captured().is_empty());
             });
     })
 }
