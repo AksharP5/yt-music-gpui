@@ -4079,11 +4079,46 @@ fn shelf_card_play_and_title_are_separate_tab_stops() -> anyhow::Result<()> {
             job.query,
             PlaybackQuery::Collection(_) | PlaybackQuery::Playlist(_)
         ));
+        ui.update(|view, _, _| {
+            let scope = view.cache_scope();
+            view.disk_page_cache.ensure_scope(&scope);
+            view.disk_page_cache.save_page(
+                scope,
+                crate::page_cache::CacheKey::browse_id(&link.id),
+                &page(5, false),
+                None,
+            );
+            view.disk_page_cache.flush();
+        });
         for _ in 0..13 {
             ui.key("tab").await;
         }
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        ui.cx
+            .update_window(ui.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+            })
+            .unwrap();
+        ui.update(|view, _, _| {
+            assert!(destination(view) == &Route::Explore);
+            assert!(
+                view.pressed_playlist.is_some(),
+                "Enter should prepare the cached album before release"
+            );
+        });
+        ui.key("tab").await;
+        ui.dispatch([PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })]);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(destination(view) == &Route::Explore);
+            assert!(view.pressed_playlist.is_none());
+        });
+        ui.key("shift-tab").await;
         ui.key("enter").await;
-        ui.update(|view, _, _| assert!(destination(view) == &Route::Browse(link)));
+        ui.update(|view, _, _| {
+            assert!(view.route == Route::Browse(link));
+            assert_eq!(view.page.tracks().len(), 5);
+        });
     })
 }
 

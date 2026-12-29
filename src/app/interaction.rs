@@ -343,11 +343,17 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key != "enter"
-            || !self
-                .overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.prompt_enter)
+        if event.keystroke.key != "enter" {
+            return;
+        }
+        if self.pressed_playlist.is_some() {
+            // A change of focus cancels the click. Drop its read after dispatch.
+            cx.defer_in(window, |view, _, _| view.pressed_playlist = None);
+        }
+        if !self
+            .overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.prompt_enter)
         {
             return;
         }
