@@ -33,14 +33,15 @@ pub(in crate::app) fn cover_video(tooltip: Bounds<Pixels>, cx: &App) {
     }
 }
 
-pub fn launch(startup: Startup, home: Option<HomePrefetch>, cx: &mut App) -> anyhow::Result<()> {
-    // Parse the saved queue and library while the window and renderer are being created.
-    let library = cx.background_executor().spawn(async { Store::load() });
+pub fn launch(
+    startup: Startup,
+    data: thread::JoinHandle<StartupData>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
     open(cx, move |window, cx| {
-        let data = bootstrap::StartupData {
-            home,
-            library: gpui::block_on(library),
-        };
+        let data = data
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error));
         Music::new(startup, Some(data), window, cx)
     })
     .map(drop)

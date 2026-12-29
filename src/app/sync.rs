@@ -1236,6 +1236,8 @@ impl Music {
     /// choices that change what YouTube lists. The queue and playback stay as they are.
     pub(in crate::app) fn apply_content_settings(&mut self, cx: &mut Context<Self>) {
         crate::catalog::set_content_settings(self.library.content_settings());
+        self.catalog_requests.discard_prefetch();
+        self.startup_cache = None;
         self.page_cache.clear();
         self.disk_page_cache.wipe();
         self.forward.clear();

@@ -48,9 +48,26 @@ pub(in crate::app) fn coalesce_player_event(batch: &mut Vec<PlayerEvent>, event:
     batch.push(event);
 }
 
-pub(super) struct StartupData {
-    pub(super) home: Option<HomePrefetch>,
-    pub(super) library: anyhow::Result<(Store, Library)>,
+pub struct StartupData {
+    home: Option<HomePrefetch>,
+    library: anyhow::Result<(Store, Library)>,
+}
+
+impl StartupData {
+    pub fn start(startup: Startup) -> std::io::Result<thread::JoinHandle<Self>> {
+        thread::Builder::new()
+            .name("library-load".into())
+            .spawn(move || Self::load(|| HomePrefetch::start(startup)))
+    }
+
+    pub(super) fn load(fetch: impl FnOnce() -> Option<HomePrefetch>) -> Self {
+        let mut home = None;
+        let library = Store::load_with_settings(|settings| {
+            crate::catalog::set_content_settings(settings);
+            home = fetch();
+        });
+        Self { home, library }
+    }
 }
 
 impl Music {
@@ -132,10 +149,7 @@ impl Music {
         ) -> (CatalogRequests, PlaybackChannels),
     ) -> Self {
         let search = Self::search_box(None, window, cx);
-        let StartupData { home, library } = data.unwrap_or_else(|| StartupData {
-            home: None,
-            library: Store::load(),
-        });
+        let StartupData { home, library } = data.unwrap_or_else(|| StartupData::load(|| None));
         let (session_prefetch, catalog_prefetch, startup_cache) = match home {
             Some(prefetch) => {
                 let (session, catalog, startup_cache) = prefetch.split();
@@ -154,10 +168,16 @@ impl Music {
                     .map(|cause| cause.to_string())
                     .collect::<Vec<_>>()
                     .join("\n");
-                (None, Library::new(), Some(detail))
+                // Keep any readable content choices while the damaged library is read-only.
+                let content = crate::catalog::content_settings();
+                let temporary = Library {
+                    location: content.location,
+                    restricted_mode: content.restricted,
+                    ..Library::new()
+                };
+                (None, temporary, Some(detail))
             }
         };
-        crate::catalog::set_content_settings(library.content_settings());
         let current = library.queue.current();
         let restored = library.last_position.clone().filter(|last| {
             last.seconds > 0. && current.is_some_and(|track| track.id == last.track_id)
@@ -245,8 +265,6 @@ impl Music {
         };
         let mut error = player_startup_error.clone();
         let (artwork, loaded) = Artwork::new();
-        let catalog_prefetch = catalog_prefetch
-            .and_then(|prefetch| prefetch.for_content(crate::catalog::content_settings()));
         let (catalog_requests, playback) = start_requests(cx, catalog_prefetch);
         let PlaybackChannels {
             playback_jobs,

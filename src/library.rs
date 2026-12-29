@@ -734,15 +734,35 @@ pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct HomeSettings {
+    restricted_mode: bool,
+    #[serde(deserialize_with = "known_location")]
+    location: Option<Location>,
+}
+
 impl Store {
+    #[cfg(all(test, unix))]
     pub fn load() -> Result<(Self, Library)> {
-        let directory = crate::dirs::data().context("Could not find your user data directory")?;
-        Self::open(directory.join("library.json"))
+        Self::load_with_settings(|_| {})
     }
 
+    pub(crate) fn load_with_settings(
+        ready: impl FnOnce(ContentSettings),
+    ) -> Result<(Self, Library)> {
+        let directory = crate::dirs::data().context("Could not find your user data directory")?;
+        Self::read_library(directory.join("library.json"), ready)
+    }
+
+    #[cfg(test)]
     pub(crate) fn open(path: PathBuf) -> Result<(Self, Library)> {
+        Self::read_library(path, |_| {})
+    }
+
+    fn read_library(path: PathBuf, ready: impl FnOnce(ContentSettings)) -> Result<(Self, Library)> {
         let store = Self { path };
-        let mut library = store.read()?;
+        let mut library = store.read(ready)?;
         // Shuffling the queue or removing a like moves songs to different rows.
         // An ID finds a candidate, but the queue may have newer details.
         if !library.liked.tracks.is_empty() && !library.queue.tracks.is_empty() {
@@ -766,17 +786,27 @@ impl Store {
         Ok((store, library))
     }
 
-    fn read(&self) -> Result<Library> {
-        match fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
-                format!(
-                    "Could not read {}. The original file has been preserved.",
-                    self.path.display()
-                )
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Library::new()),
-            Err(e) => Err(e).context("Could not read your saved music"),
-        }
+    fn read(&self, ready: impl FnOnce(ContentSettings)) -> Result<Library> {
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                ready(ContentSettings::default());
+                return Ok(Library::new());
+            }
+            Err(e) => return Err(e).context("Could not read your saved music"),
+        };
+        // Start Home before decoding thousands of songs, using the same bytes for both.
+        let settings: HomeSettings = serde_json::from_slice(&bytes).unwrap_or_default();
+        ready(ContentSettings {
+            restricted: settings.restricted_mode,
+            location: settings.location,
+        });
+        serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "Could not read {}. The original file has been preserved.",
+                self.path.display()
+            )
+        })
     }
 
     /// Flushes the new file before it replaces the old one, so a power cut leaves one of
@@ -1029,7 +1059,7 @@ impl LibraryWriter {
                     }
                     let library = match &mut current {
                         Some(library) => library,
-                        None => match store.read() {
+                        None => match store.read(|_| {}) {
                             Ok(library) => current.insert(library),
                             Err(error) => {
                                 let _ = report.send_blocking(Some(format!("{error:#}")));

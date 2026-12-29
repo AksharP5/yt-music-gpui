@@ -260,8 +260,8 @@ fn main() {
     if let Err(error) = auth::remove_abandoned_snapshots() {
         eprintln!("Could not remove an interrupted sign-in's files: {error:#}");
     }
-    // Overlap guest Home or signed-in keyring/Home/sidebar prefetch with GPUI window creation.
-    let home = app::HomePrefetch::start(startup);
+    let data = app::StartupData::start(startup)
+        .unwrap_or_else(|error| exit_on_startup_error(&error.into()));
     let application = gpui_platform::application().with_assets(assets::Assets);
     #[cfg(target_os = "macos")]
     let application = application.with_restart_arguments(if startup == app::Startup::Guest {
@@ -292,7 +292,7 @@ fn main() {
             eprintln!("Could not install shutdown signal handlers: {error}");
             std::process::exit(1);
         }
-        if let Err(error) = app::launch(startup, home, cx) {
+        if let Err(error) = app::launch(startup, data, cx) {
             eprintln!("Could not open the window: {error:#}");
             cx.quit();
         }
