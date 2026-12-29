@@ -333,6 +333,7 @@ pub enum PlayerEvent {
     VideoError {
         message: String,
     },
+    #[cfg(test)]
     Speed(PlaybackSpeed),
     /// The outputs to choose from, now and whenever one comes or goes.
     AudioDevices(Vec<AudioDevice>),

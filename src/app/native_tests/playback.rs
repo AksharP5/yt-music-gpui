@@ -3737,7 +3737,7 @@ fn desktop_speed_and_repeat_survive_quitting_before_the_player_replies() -> Resu
     use crate::{
         library::{LibraryWriter, Repeat, Store},
         media_controls::Event,
-        player::PlaybackSpeed,
+        player::{PlaybackSpeed, PlayerEvent},
     };
 
     super::navigation::check_cache_window(async |mut ui| {
@@ -3747,18 +3747,24 @@ fn desktop_speed_and_repeat_survive_quitting_before_the_player_replies() -> Resu
             view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
             let (player, commands) = crate::player::record_mpv_commands();
             view.player = Some(player);
-            let speed = PlaybackSpeed::try_from(1.75).unwrap();
+            let speed = PlaybackSpeed::try_from(1.25).unwrap();
+            let faster = PlaybackSpeed::try_from(1.75).unwrap();
+            view.desktop_event(Event::Rate(speed), cx);
+            view.desktop_event(Event::Rate(faster), cx);
+            // Each mpv reply arrives one choice late.
+            view.player_event(PlayerEvent::Speed(speed), cx);
             for _ in 0..2 {
                 view.desktop_event(Event::Rate(speed), cx);
                 view.desktop_event(Event::LoopStatus(Repeat::One), cx);
             }
+            view.player_event(PlayerEvent::Speed(faster), cx);
             drop(view.store.take());
             let (_, saved) = Store::load().unwrap();
             assert_eq!(saved.speed, speed);
             assert_eq!(saved.repeat, Repeat::One);
             assert_eq!(
                 commands(),
-                [serde_json::json!(["set_property", "speed", 1.75])]
+                [1.25, 1.75, 1.25].map(|rate| serde_json::json!(["set_property", "speed", rate]))
             );
         });
     })
