@@ -43,11 +43,26 @@ fn open_guest_playlist(view: &mut Music, cx: &mut Context<Music>) -> Job {
         .unwrap()
 }
 
+fn guest_related() -> PlaylistSuggestions {
+    let response =
+        serde_json::from_str(include_str!("../../fixtures/playlists/related-shelf.json")).unwrap();
+    PlaylistSuggestions {
+        tracks: Vec::new(),
+        reload: None,
+        related: Some(
+            crate::catalog::parse_page(&response, "Related")
+                .unwrap()
+                .shelves,
+        ),
+        auto_reload_when_empty: false,
+    }
+}
+
 #[test]
 #[ignore = "requires an isolated native window"]
 fn playlist_find_filters_the_loaded_rows_without_rebuilding_them() -> Result<()> {
     check_cache_window(async |mut ui| {
-        ui.update(|view, _, cx| open_guest_playlist(view, cx));
+        let related = ui.update(|view, _, cx| open_guest_playlist(view, cx));
         ui.frame().await;
         ui.update(|view, window, cx| view.open_playlist_find(window, cx));
         ui.frame().await;
@@ -60,11 +75,23 @@ fn playlist_find_filters_the_loaded_rows_without_rebuilding_them() -> Result<()>
             assert!(matches!(view.list_rows.as_slice(), [ListRow::Item(98)]));
             assert_eq!(view.row_rebuilds, before);
         });
+        ui.key("z").await;
+        ui.update(|view, window, cx| deliver(view, related, Ok(guest_related()), window, cx));
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(
+                view.list_rows.as_slice(),
+                [ListRow::EmptyPlaylist]
+            ))
+        });
+        ui.key("backspace").await;
+        ui.update(|view, _, _| assert!(matches!(view.list_rows.as_slice(), [ListRow::Item(98)])));
         ui.key(crate::input::secondary!("a")).await;
         ui.key("backspace").await;
         ui.update(|view, _, _| {
             assert!(matches!(view.list_rows.first(), Some(ListRow::Heading(0))));
             assert_eq!(view.playlist_rows_end(), 101);
+            assert!(matches!(view.list_rows.last(), Some(ListRow::Related(0))));
         });
     })
 }
@@ -94,20 +121,7 @@ fn back_keeps_the_guest_playlist_at_its_related_shelf() -> Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, window, cx| {
             let job = open_guest_playlist(view, cx);
-            let response =
-                serde_json::from_str(include_str!("../../fixtures/playlists/related-shelf.json"))
-                    .unwrap();
-            let batch = PlaylistSuggestions {
-                tracks: Vec::new(),
-                reload: None,
-                related: Some(
-                    crate::catalog::parse_page(&response, "Related")
-                        .unwrap()
-                        .shelves,
-                ),
-                auto_reload_when_empty: false,
-            };
-            deliver(view, job, Ok(batch), window, cx);
+            deliver(view, job, Ok(guest_related()), window, cx);
             window.focus(&view.focus, cx);
         });
         ui.frame().await;
