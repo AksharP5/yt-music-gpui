@@ -51,6 +51,7 @@ pub(super) struct PlayerBar {
     pub(super) seek: SliderStop,
     pub(super) volume: SliderStop,
     volume_hovered: bool,
+    pub(super) volume_level_visible: bool,
     volume_fade: VolumeFade,
     #[cfg(test)]
     pub(super) renders: usize,
@@ -141,6 +142,7 @@ impl PlayerBar {
             seek: SliderStop::new(cx),
             volume: SliderStop::new(cx),
             volume_hovered: false,
+            volume_level_visible: false,
             volume_fade: VolumeFade {
                 start: Instant::now(),
                 from: 0.,
@@ -184,6 +186,8 @@ impl Render for PlayerBar {
             volume: self.volume.clone(),
             volume_opacity: self.volume_fade.opacity(),
         };
+        self.volume_level_visible =
+            expanded || shown > 0. || sliders.volume_opacity > 0. || window.is_a11y_active();
         self.music
             .update(cx, |music, cx| {
                 music.player_bar(window, expanded, focus, hover, sliders, cx)
@@ -529,7 +533,8 @@ impl Music {
     }
 
     pub(in crate::app) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
-        if self.library.effective_volume() == 0. {
+        let previous = self.library.effective_volume();
+        if previous == 0. {
             self.library.muted = false;
             if self.library.volume == 0. {
                 // YouTube Music unmutes to 20% when the slider was at zero.
@@ -538,7 +543,7 @@ impl Music {
         } else {
             self.library.muted = true;
         }
-        self.apply_volume_change(cx);
+        self.apply_volume_change(previous, cx);
         self.save_preferences();
     }
 

@@ -1666,7 +1666,7 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn apply_volume_change(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn apply_volume_change(&mut self, previous: f64, cx: &mut Context<Self>) {
         let volume = self.library.effective_volume();
         let failed = if let Some(player) = &self.player
             && let Err(error) = player.set_volume(volume)
@@ -1683,7 +1683,12 @@ impl Music {
             !self.player_open && !self.player_bar_shown && self.library.queue.current().is_some();
         if failed || needs_bar {
             cx.notify();
-        } else if self.player_bar_shown && !self.volume_bounds.get().is_empty() {
+        } else if self.player_bar_shown
+            && !self.volume_bounds.get().is_empty()
+            && ((previous == 0.) != (volume == 0.)
+                || self.drag == Some(Drag::Volume)
+                || self.player_bar.read(cx).volume_level_visible)
+        {
             self.player_bar.update(cx, |_, cx| cx.notify());
         }
     }
@@ -1693,9 +1698,10 @@ impl Music {
         if self.library.volume == volume && !self.library.muted {
             return;
         }
+        let previous = self.library.effective_volume();
         self.library.volume = volume;
         self.library.muted = false;
-        self.apply_volume_change(cx);
+        self.apply_volume_change(previous, cx);
         self.save_preferences_after_input();
     }
 
