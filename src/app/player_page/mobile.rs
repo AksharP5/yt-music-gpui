@@ -364,9 +364,6 @@ impl Music {
             .menu_trigger("player-page-menu", hover_fill(), cx, |view, window, cx| {
                 view.open_player_menu(window, cx)
             })
-            .absolute()
-            .top(px(inset.max(6.)))
-            .left(px(width - 44.))
             .size(px(36.));
         div()
             .absolute()
@@ -389,7 +386,17 @@ impl Music {
                 )
             })
             .child(collapse)
-            .child(menu)
+            .child(
+                div()
+                    .absolute()
+                    .right(px(8.))
+                    .top(px(inset + 6.))
+                    .flex()
+                    .when(self.has_captions(), |row| {
+                        row.child(self.caption_control(cx))
+                    })
+                    .child(menu),
+            )
     }
 
     /// The title, artists, seek bar, times and the five transport buttons.

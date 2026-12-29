@@ -2043,23 +2043,30 @@ fn a_quick_click_on_more_player_controls_shows_no_late_tooltip() -> anyhow::Resu
 #[ignore = "requires a native window and isolated guest data"]
 fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
+        ui.update(|view, _, _| {
+            super::isolate_playback(view);
+            let mut tracks = page(1, false).tracks();
+            tracks[0].details.wide_thumbnail = true;
+            view.library.queue.replace(tracks, 0);
+            view.library.video = true;
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.active_id = Some(1);
+            view.captions_track = Some(1);
+        });
         for (width, right, bottom) in [
             (935., 126., 32.),
             (936., 174., 36.),
             (1149., 174., 36.),
             (1150., 218., 36.),
+            (615., 126., 32.),
+            (360., 126., 32.),
         ] {
             ui.update(|view, win, cx| {
                 win.resize(size(px(width), px(700.)));
-                view.library.queue.replace(page(1, false).tracks(), 0);
-                view.library.video = true;
                 view.library.captions = false;
-                view.playback = Playback::Loaded {
-                    paused: true,
-                    buffering: false,
-                };
-                view.active_id = Some(1);
-                view.captions_track = Some(1);
                 cx.notify();
             });
             ui.frame().await;
@@ -2069,8 +2076,30 @@ fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Resul
             ui.frame().await;
             ui.update(|view, _, _| {
                 assert!(view.library.captions, "Captions not toggled at {width}px");
+                assert!(!view.player_open);
             });
         }
+
+        ui.key("q").await;
+        // From the timeline, Shift+Tab visits More, then Captions.
+        let seek = ui.update(|view, _, _| view.seek_bounds.get().center());
+        ui.click(seek, MouseButton::Left);
+        ui.frame().await;
+        ui.key("shift-tab").await;
+        ui.key("shift-tab").await;
+        ui.key("enter").await;
+        ui.update(|view, _, _| {
+            assert!(view.player_open);
+            assert!(!view.library.captions, "Enter should hide captions");
+        });
+        ui.click(point(px(40.), px(656.)), MouseButton::Left);
+        ui.frame().await;
+        ui.click(point(px(234.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(view.library.captions, "Captions above Up next");
+            assert!(view.player_page.sheet_open);
+        });
     })
 }
 

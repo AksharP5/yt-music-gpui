@@ -474,7 +474,7 @@ impl Music {
     }
 
     /// The web shows its CC button only for a video with caption tracks.
-    fn has_captions(&self) -> bool {
+    pub(in crate::app) fn has_captions(&self) -> bool {
         self.library.video && self.captions_track.is_some() && self.captions_track == self.active_id
     }
 
@@ -1046,7 +1046,7 @@ impl Music {
         }
     }
 
-    /// The web's bar below 616px: the art, the title over the artist, Play and Next, and a
+    /// The web's bar below 616px: the art, title and artist, CC when available, Play, Next and a
     /// 1px progress line along the top. The whole bar opens the player page.
     ///
     /// With `sheet` it is the bar over the player page's tabs sheet instead: on the page's
@@ -1151,6 +1151,9 @@ impl Music {
                                     .child(ClampedText::single_line(byline)),
                             ),
                     )
+                    .when(self.has_captions(), |bar| {
+                        bar.child(self.caption_control(cx))
+                    })
                     .child(
                         div()
                             .id("play-pause")
@@ -1189,7 +1192,7 @@ impl Music {
             .into_any_element()
     }
 
-    fn caption_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(in crate::app) fn caption_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         tinted_control(
             "captions",
             if self.library.captions {
