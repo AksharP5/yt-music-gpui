@@ -359,7 +359,13 @@ pub(in crate::app) struct ListViewportSnapshot {
     pub(in crate::app) item_bounds: Vec<(usize, Bounds<Pixels>)>,
 }
 
+struct GridAnchor {
+    columns: usize,
+    card: usize,
+}
+
 pub(in crate::app) struct DetailList {
+    grid_anchor: Option<GridAnchor>,
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
     pub(in crate::app) reveal_card: Option<FocusHandle>,
@@ -379,6 +385,7 @@ pub(in crate::app) struct DetailList {
 impl DetailList {
     pub(in crate::app) fn new() -> Self {
         Self {
+            grid_anchor: None,
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
             reveal_card: None,
@@ -554,6 +561,32 @@ impl DetailList {
         } else if wanted < count {
             self.reset_rows(rows);
         }
+    }
+    fn set_grid(&mut self, cards: usize, columns: usize, inline_header: bool) -> usize {
+        self.set_inline_header(inline_header);
+        let rows = cards.div_ceil(columns);
+        let anchor = self
+            .grid_anchor
+            .get_or_insert(GridAnchor { columns, card: 0 });
+        let previous = std::mem::replace(&mut anchor.columns, columns);
+        if previous == columns {
+            self.set_rows(rows);
+            return rows;
+        }
+
+        let header = usize::from(inline_header);
+        let mut top = self.state.logical_scroll_top();
+        if let Some(row) = top.item_ix.checked_sub(header) {
+            // Rounding to the first card at every breakpoint would drift toward
+            // the start of the grid. Pick a new anchor only after scrolling.
+            if anchor.card / previous != row || anchor.card >= cards {
+                anchor.card = row * previous;
+            }
+            top.item_ix = header + anchor.card / columns;
+        }
+        self.set_rows(rows);
+        self.state.scroll_to(top);
+        rows
     }
     pub(in crate::app) fn replace_tail(&mut self, start: usize, rows: usize) {
         let top = self.state.logical_scroll_top();
@@ -1939,9 +1972,7 @@ impl Music {
                     layout,
                     shelf: ShelfLayout::Cards,
                 };
-                let rows = self.rows.len().div_ceil(columns);
-                self.detail_list.set_inline_header(false);
-                self.detail_list.set_rows(rows);
+                let rows = self.detail_list.set_grid(self.rows.len(), columns, false);
                 self.page_list(window, cx, move |view, row: usize, window, cx| {
                     view.prefetch_page(row + 1, rows, 2, cx);
                     view.card_row(row, grid, window, cx)
@@ -1978,9 +2009,7 @@ impl Music {
                     layout: cards,
                     shelf,
                 };
-                let rows = self.rows.len().div_ceil(columns);
-                self.detail_list.set_inline_header(true);
-                self.detail_list.set_rows(rows);
+                let rows = self.detail_list.set_grid(self.rows.len(), columns, true);
                 self.page_list(window, cx, move |view, index: usize, window, cx| {
                     let Some(row) = index.checked_sub(1) else {
                         let header = div()
