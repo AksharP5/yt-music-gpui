@@ -255,11 +255,19 @@ impl WorkerPool {
     }
 }
 
+pub enum PinnedCover {
+    Player,
+    Avatar,
+}
+
 pub struct Artwork {
     queue: Arc<RequestQueue>,
     pool: Option<WorkerPool>,
     pending: HashMap<ArtworkRequest, Pending>,
     cache: HashMap<String, HashMap<Resolution, CachedArtwork>>,
+    // GPUI can replay the player and header without looking up their images
+    // again. Reusing either atlas slot would paint an unrelated cover there.
+    pinned: [Option<gpui::ImageId>; 2],
     cache_entries: usize,
     cache_bytes: usize,
     next_use: u64,
@@ -316,6 +324,7 @@ impl Artwork {
                 }),
                 pending: HashMap::new(),
                 cache: HashMap::new(),
+                pinned: [None; 2],
                 cache_entries: 0,
                 cache_bytes: 0,
                 next_use: 0,
@@ -365,6 +374,17 @@ impl Artwork {
     /// The window's device pixels per logical pixel, used to size every image.
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
+    }
+
+    pub fn get_pinned(
+        &mut self,
+        slot: PinnedCover,
+        url: Option<&str>,
+        size: Size<Pixels>,
+    ) -> Option<Arc<RenderImage>> {
+        let image = url.and_then(|url| self.get(url, size));
+        self.pinned[slot as usize] = image.as_ref().map(|image| image.id);
+        image
     }
 
     /// Artwork with enough pixels to cover `size` (logical pixels) on this
@@ -507,6 +527,7 @@ impl Artwork {
     pub fn clear(&mut self) {
         self.cancel_pending();
         self.cache.clear();
+        self.pinned.fill(None);
         self.cache_entries = 0;
         self.cache_bytes = 0;
     }
@@ -570,10 +591,14 @@ impl Artwork {
                 .flat_map(|(url, sizes)| {
                     sizes
                         .iter()
-                        .map(move |(&resolution, cached)| (cached.last_used(), url, resolution))
+                        .map(move |(&resolution, cached)| (url, resolution, cached))
                 })
-                .min_by_key(|(used, _, _)| *used)
-                .map(|(_, url, resolution)| (url.clone(), resolution))
+                .min_by_key(|(_, _, cached)| {
+                    let pinned = matches!(cached, CachedArtwork::Loaded { image, .. }
+                        if self.pinned.contains(&Some(image.id)));
+                    (pinned, cached.last_used())
+                })
+                .map(|(url, resolution, _)| (url.clone(), resolution))
             else {
                 break;
             };
@@ -1305,6 +1330,7 @@ mod tests {
                 pool: None,
                 pending: HashMap::new(),
                 cache: HashMap::new(),
+                pinned: [None; 2],
                 cache_entries: 0,
                 cache_bytes: 0,
                 next_use: 0,
@@ -1654,6 +1680,33 @@ mod tests {
         assert!(Arc::ptr_eq(&evicted[0], &image));
         assert_eq!(artwork.cache.len(), CACHE_ENTRIES);
         assert_eq!(artwork.cache_bytes, 0);
+    }
+
+    #[test]
+    fn scrolling_keeps_the_displayed_cover_and_releases_it_on_track_change() {
+        let (mut artwork, _) = fixture();
+        let first = image(48, 48);
+        let avatar = image(48, 48);
+        let add = |art: &mut Artwork, url: &str, image| {
+            art.insert(LoadedArtwork {
+                request: request(url, ROW),
+                image: Some(image),
+            })
+        };
+        add(&mut artwork, "playing", first.clone());
+        artwork.get_pinned(PinnedCover::Player, Some("playing"), edge(40.));
+        add(&mut artwork, "account", avatar.clone());
+        artwork.get_pinned(PinnedCover::Avatar, Some("account"), edge(40.));
+        for index in 0..CACHE_ENTRIES {
+            let dropped = add(&mut artwork, &index.to_string(), image(1, 1));
+            assert!(!dropped.contains(&first), "evicted the player cover");
+            assert!(!dropped.contains(&avatar), "evicted the account avatar");
+        }
+        assert_eq!(artwork.cache_entries, CACHE_ENTRIES);
+        add(&mut artwork, "next", image(48, 48));
+        artwork.get_pinned(PinnedCover::Player, Some("next"), edge(40.));
+        let dropped = add(&mut artwork, "another row", image(1, 1));
+        assert_eq!(dropped, [first]);
     }
 
     #[test]

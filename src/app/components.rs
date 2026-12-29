@@ -768,16 +768,17 @@ impl Music {
         edge: f32,
         shape: ArtworkShape,
     ) -> AnyElement {
-        self.cover_art(url, size(px(edge), px(edge)), shape.radius(edge))
+        let bounds = size(px(edge), px(edge));
+        let image = url.and_then(|url| self.artwork.get(url, bounds));
+        self.cover_art(image, bounds, shape.radius(edge))
     }
 
     pub(in crate::app) fn cover_art(
-        &mut self,
-        url: Option<&str>,
+        &self,
+        image: Option<Arc<RenderImage>>,
         bounds: Size<Pixels>,
         radius: f32,
     ) -> AnyElement {
-        let image = url.and_then(|url| self.artwork.get(url, bounds));
         div()
             .w(bounds.width)
             .h(bounds.height)

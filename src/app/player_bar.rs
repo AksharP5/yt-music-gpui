@@ -2,6 +2,7 @@
 
 use super::window::player_bar_height;
 use super::*;
+use crate::artwork::PinnedCover;
 use crate::library::RadioShuffle;
 use gpui::SharedString;
 
@@ -611,7 +612,11 @@ impl Music {
             let url = url.map(str::to_owned);
             // A video's frame keeps its 16:9 shape, 71 × 40 on the web.
             let width = if wide { 40. * 16. / 9. } else { 40. };
-            details = details.child(self.cover_art(url.as_deref(), size(px(width), px(40.)), 2.));
+            let bounds = size(px(width), px(40.));
+            let image = self
+                .artwork
+                .get_pinned(PinnedCover::Player, url.as_deref(), bounds);
+            details = details.child(self.cover_art(image, bounds, 2.));
         }
         if let Some(track) = self.library.queue.current_shared() {
             let mut explicit = false;
@@ -1003,8 +1008,12 @@ impl Music {
     /// The current song's art, filling a square.
     pub(super) fn square_art(&mut self, edge: f32) -> Option<Img> {
         let (url, wide) = self.player_bar_thumbnail();
-        let url = url?.to_owned();
-        let image = self.artwork.get(&url, size(px(edge), px(edge)))?;
+        let url = url.map(str::to_owned);
+        let image = self.artwork.get_pinned(
+            PinnedCover::Player,
+            url.as_deref(),
+            size(px(edge), px(edge)),
+        )?;
         // A video's frame keeps its shape inside the square, as the web's video does.
         Some(img(image).size_full().object_fit(if wide {
             ObjectFit::Contain
