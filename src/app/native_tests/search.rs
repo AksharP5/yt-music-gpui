@@ -2316,6 +2316,34 @@ fn a_song_suggestions_byline_link_opens_its_page() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_late_reply_does_not_open_a_different_suggestion_on_release() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        let shown = ui.update(|music, _, _| destination(music).clone());
+        for repaint in [false, true] {
+            type_with_suggestions(window, ui.cx).await;
+            mouse(window, ui.cx, 420., 90., true);
+            ui.update(|music, _, cx| {
+                music.search.update(cx, |search, cx| {
+                    search.show_suggestions(&["replacement"], cx)
+                });
+            });
+            if repaint {
+                ui.frame().await;
+            }
+            mouse(window, ui.cx, 420., 90., false);
+            ui.frame().await;
+            assert_eq!(field(window, ui.cx), "typed query");
+            ui.update(|music, _, _| {
+                assert!(*destination(music) == shown);
+                assert!(music.pending_navigation.is_none());
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn pressing_a_suggestion_loads_its_results_and_only_its_click_opens_them() -> anyhow::Result<()> {
     use super::navigation::take_page_request;
     use crate::app::Query;
@@ -2339,6 +2367,13 @@ fn pressing_a_suggestion_loads_its_results_and_only_its_click_opens_them() -> an
             assert_eq!(search.query, "first suggestion");
             assert!(*destination(music) == shown);
         });
+        // A change to another row leaves this press intact.
+        ui.update(|music, _, cx| {
+            music.search.update(cx, |search, cx| {
+                search.show_suggestions(&["first suggestion", "replacement"], cx)
+            });
+        });
+        ui.frame().await;
         mouse(window, ui.cx, 420., 90., false);
         ui.frame().await;
         assert_eq!(searched(window, ui.cx), "first suggestion");
