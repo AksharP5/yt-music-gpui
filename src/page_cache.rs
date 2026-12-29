@@ -908,6 +908,23 @@ struct SharedCache {
     io_lock: Mutex<()>,
 }
 
+impl SharedCache {
+    fn read(&self, scope: &CacheScope, key: CacheKey) -> (Option<u64>, RawEntry) {
+        // The writer publishes whole files by rename. While it owns the lock,
+        // read the last complete file without changing its index or removing it.
+        let Ok(_io) = self.io_lock.try_lock() else {
+            return (None, read_entry_bytes(&self.directory, scope, key, |_| {}));
+        };
+        let generation = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .generation;
+        let raw = read_entry_bytes(&self.directory, scope, key, remove_regular_file);
+        (Some(generation), raw)
+    }
+}
+
 pub(crate) struct PlaylistPress(Arc<OnceLock<Option<Page>>>);
 
 impl PlaylistPress {
@@ -1037,18 +1054,7 @@ impl PageCache {
         if let Some(cached) = self.pending_page(shared, scope, key) {
             return cached;
         }
-        let generation = shared
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .generation;
-        let raw = {
-            let _io = shared
-                .io_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            read_entry_bytes(&shared.directory, scope, key, remove_regular_file)
-        };
+        let (generation, raw) = shared.read(scope, key);
         // Always recheck the file and its scope. A previous visit can save the JSON
         // decode only while its source is still valid and the contents match.
         let raw = match raw {
@@ -1118,23 +1124,7 @@ impl PageCache {
         if let Some(cached) = self.pending_sidebar(shared, scope) {
             return cached;
         }
-        let generation = shared
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .generation;
-        let raw = {
-            let _io = shared
-                .io_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            read_entry_bytes(
-                &shared.directory,
-                scope,
-                CacheKey::Sidebar,
-                remove_regular_file,
-            )
-        };
+        let (generation, raw) = shared.read(scope, CacheKey::Sidebar);
         let outcome = decode_entry::<CachedSidebarData>(
             &shared.directory,
             Some(&shared.io_lock),
@@ -1381,11 +1371,14 @@ enum WorkerTask {
 
 fn record_read_outcome<T>(
     shared: &SharedCache,
-    generation: u64,
+    generation: Option<u64>,
     scope: &CacheScope,
     key: CacheKey,
     outcome: &ReadOutcome<T>,
 ) {
+    let Some(generation) = generation else {
+        return;
+    };
     let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
     if state.generation != generation || state.latest_op(key).is_some() {
         return;
@@ -1789,7 +1782,7 @@ fn decode_entry<T: for<'de> Deserialize<'de>>(
     // A refresh can finish during decoding. Only the cache owner may evict
     // the original file. Startup has no writer lock and stays read-only.
     let current = {
-        let guard = io_lock.map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
+        let guard = io_lock.and_then(|lock| lock.try_lock().ok());
         let current = read_entry_bytes(directory, scope, key, |_| {});
         if matches!(&current, RawEntry::Bytes(bytes) if bytes == &invalid) {
             if guard.is_some() {
@@ -2484,6 +2477,7 @@ mod tests {
         write_private_file(&pages_dir, SCOPE_MARKER, scope.as_str().as_bytes()).unwrap();
 
         let cache = PageCache::open_in(pages_dir.clone());
+        cache.flush();
 
         // 1. Corrupt JSON
         let home_path = pages_dir.join(&*CacheKey::Home.filename());
@@ -2879,6 +2873,48 @@ mod tests {
             chart_country: country.map(Into::into),
             ..BrowseLink::new(id, "Ignored title")
         }
+    }
+
+    #[test]
+    fn opening_cached_pages_does_not_wait_for_an_unrelated_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = dir.path().join("pages");
+        let cache = PageCache::open_in(pages.clone());
+        let scope = CacheScope::for_identity("listener");
+        let key = CacheKey::browse_id("VLPLsaved");
+        cache.save_page(scope.clone(), key, &playlist_page("Saved"), None);
+        cache.save_sidebar(
+            scope.clone(),
+            &[sample_collection("VLPLsaved", "Saved")],
+            false,
+        );
+        cache.flush();
+        let corrupt = pages.join(&*CacheKey::Explore.filename());
+        write_private_file(&pages, &CacheKey::Explore.filename(), b"{incomplete").unwrap();
+
+        let (done, finished) = std::sync::mpsc::channel();
+        thread::scope(|threads| {
+            let lock = cache.shared.as_ref().unwrap().io_lock.lock().unwrap();
+            threads.spawn(|| {
+                assert!(cache.load_page(&CacheScope::guest(), key).is_none());
+                assert_eq!(cache.load_page(&scope, key).unwrap().title, "Saved");
+                assert_eq!(
+                    cache.load_sidebar(&scope).unwrap().playlists[0].title,
+                    "Saved"
+                );
+                assert!(cache.load_page(&scope, CacheKey::Explore).is_none());
+                done.send(()).unwrap();
+            });
+            let read = finished.recv_timeout(Duration::from_secs(3));
+            drop(lock);
+            read.expect("cache reads waited for the writer");
+        });
+        assert!(
+            corrupt.exists(),
+            "a concurrent read must not evict the file"
+        );
+        assert!(cache.load_page(&scope, CacheKey::Explore).is_none());
+        assert!(!corrupt.exists());
     }
 
     #[test]
