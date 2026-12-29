@@ -3171,6 +3171,37 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
 
 #[test]
 #[ignore = "requires an isolated native window and synthetic queue"]
+fn quitting_mid_skip_restores_the_last_song_without_adding_it_to_history() -> Result<()> {
+    use crate::library::{LibraryWriter, Store};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("library.json");
+        let (player, _requests) = crate::player::record_play_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            view.library
+                .queue
+                .replace(continuation_page(0..4, None).tracks(), 0);
+            let (store, _) = Store::open(file.clone()).unwrap();
+            view.store = Some(LibraryWriter::new(store).0);
+            view.play_current(cx);
+            view.skip_next(cx);
+            view.skip_next(cx);
+            view.previous(cx);
+            assert!(matches!(view.playback, Playback::Loading { .. }));
+            drop(view.store.take());
+        });
+        let (_, saved) = Store::open(file).unwrap();
+        assert_eq!(saved.queue.index, Some(1));
+        assert!(saved.recent.is_empty());
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window and synthetic queue"]
 fn restored_likes_only_save_when_the_queue_changes() -> Result<()> {
     use crate::library::{LibraryWriter, Store};
     super::navigation::check_cache_window(async |mut ui| {
