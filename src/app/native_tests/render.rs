@@ -5499,30 +5499,65 @@ fn show_all_top_songs_keeps_sort_and_selects_songs_by_row() -> Result<()> {
     })
 }
 
+fn open_sortable_playlist(music: &mut Music, cx: &mut Context<Music>) {
+    use crate::catalog::{BrowseLink, Continuation, SortChoice};
+    use serde_json::{Value, json};
+    music.navigate(Route::Browse(BrowseLink::new("VLPLsort", "Sort songs")), cx);
+    let mut page = crate::app::sync::tests::response(&[("Songs", (0..180).collect())], None, false);
+    let header = json!({"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Sort songs"}}});
+    page.header =
+        crate::catalog::parse_page(&json!({"header": header, "contents": []}), "Sort songs")
+            .unwrap()
+            .header;
+    page.playlist_sort = [
+        "Top voted",
+        "Default ordering",
+        "Newest first",
+        "Oldest first",
+        "Title",
+        "Artist",
+        "Album",
+    ]
+    .into_iter()
+    .map(|label| SortChoice {
+        label: label.into(),
+        selected: label == "Default ordering",
+        reload: Continuation::from_response(label, &Value::Null, None).ok(),
+    })
+    .collect();
+    super::navigation::reply(music, page, cx);
+}
+
+#[test]
+#[ignore = "requires a native window with isolated playlist data"]
+fn the_last_playlist_sort_option_fits_in_a_short_window() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            window.resize(size(px(640.), px(480.)));
+            open_sortable_playlist(music, cx);
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| window.focus(&music.sort_focus, cx));
+        ui.key("enter").await;
+        // Album is the last of seven choices, below the window if the menu only opens down.
+        ui.click(point(px(170.), px(440.)), gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                super::navigation::take_page_request(music).query,
+                crate::app::Query::Reload(choice) if choice.token() == "Album"
+            ));
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires X11, ImageMagick, private D-Bus and isolated runtime/data"]
 fn scrolling_past_the_playlist_sort_button_restores_keyboard_controls() -> Result<()> {
-    use crate::catalog::{BrowseLink, Continuation, SortChoice};
-    use serde_json::{Value, json};
-
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|music, window, cx| {
             window.resize(size(px(1280.), px(800.)));
-            music.navigate(Route::Browse(BrowseLink::new("VLPLsort", "Sort songs")), cx);
-            let mut page = crate::app::sync::tests::response(
-                &[("Songs", (0..180).collect())], None, false,
-            );
-            page.header = crate::catalog::parse_page(
-                &json!({"header":{"musicResponsiveHeaderRenderer":{"title":{"simpleText":"Sort songs"}}},"contents":[]}),
-                "Sort songs",
-            ).unwrap().header;
-            assert!(page.header.is_some());
-            page.playlist_sort = ["Default", "Newest"].into_iter().map(|label| SortChoice {
-                label: label.into(),
-                selected: label == "Default",
-                reload: Continuation::from_response(label, &Value::Null, None).ok(),
-            }).collect();
-            super::navigation::reply(music, page, cx);
+            open_sortable_playlist(music, cx);
         });
         ui.frame().await;
         ui.update(|music, window, cx| {
