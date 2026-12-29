@@ -5922,11 +5922,10 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
                 wait_for_presented_frame(window, cx).await;
             };
             settle(cx).await;
-            let (paused, video, scale) = window
+            let (video, scale) = window
                 .update(cx, |music, window, _| {
                     assert!(music.playback.is_paused());
                     (
-                        capture(window, "video-paused"),
                         music.player_page.video_bounds.get().unwrap(),
                         window.scale_factor(),
                     )
@@ -5941,17 +5940,30 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
             let close = |a: image::Rgba<u8>, b: image::Rgba<u8>| {
                 a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) <= 8)
             };
+            let red = image::Rgba([255, 0, 0, 255]);
             let menu_color = image::Rgba([0x21, 0x21, 0x21, 0xff]);
             // The menu opens over the right half of the frame and leaves its left half clear.
             let beside = point(video.center().x - px(60.), video.center().y);
             let under = point(video.center().x + px(60.), video.center().y);
-            for at in [beside, under] {
-                let color = pixel(&paused, at);
+            // The renderer is ready before the first frame is decoded, which a busy machine
+            // can finish after the pause.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let paused = loop {
+                let frame = capture_frame(window, cx, "video-paused");
+                if [beside, under]
+                    .iter()
+                    .all(|at| close(pixel(&frame, *at), red))
+                {
+                    break frame;
+                }
                 assert!(
-                    close(color, image::Rgba([255, 0, 0, 255])),
-                    "Expected a red video frame at {at:?}, got {color:?}"
+                    Instant::now() < deadline,
+                    "Expected a red video frame, got {:?} and {:?}",
+                    pixel(&frame, beside),
+                    pixel(&frame, under)
                 );
-            }
+                settle(cx).await;
+            };
             window
                 .update(cx, |music, window, cx| {
                     let track = music.library.queue.current().unwrap().clone();
