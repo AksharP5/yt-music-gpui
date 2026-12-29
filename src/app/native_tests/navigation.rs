@@ -3828,6 +3828,68 @@ fn playlist_choices_keep_fallback_rows_and_never_toggle_an_existing_like() -> Re
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts and artwork only"]
+fn promoting_a_playlist_does_not_redirect_a_held_sidebar_click() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let (jobs, pending) = async_channel::unbounded();
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+            view.sidebar_playlists = picker_playlists("recent");
+            cx.notify();
+        });
+        ui.frame().await;
+        let (play, title) = ui.update(|view, _, _| {
+            let scroll = view.sidebar_scroll.0.borrow();
+            let bounds = scroll.base_handle.bounds();
+            let height = scroll.last_item_size.unwrap().contents.height
+                / view.sidebar_playlists.len() as f32;
+            let y = bounds.top() + height / 2.;
+            (
+                point(bounds.right() - px(28.), y),
+                point(bounds.center().x, y),
+            )
+        });
+
+        for (position, id) in [(play, "VLrecent2"), (title, "VLrecent0")] {
+            ui.hover(position).await;
+            ui.press(position).await;
+            ui.update(|view, _, cx| {
+                view.record_recent_playlist(id);
+                assert_eq!(view.sidebar_playlists[0].id, id);
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.release(position);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(
+                    view.playback_jobs.captured().is_empty(),
+                    "release played the replacement"
+                );
+                assert!(
+                    view.pending_navigation.is_none() && view.route == Route::Explore,
+                    "release opened the replacement"
+                );
+            });
+
+            ui.click(position, gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                if position == play {
+                    let job = view.playback_jobs.captured().try_recv().unwrap();
+                    assert!(matches!(job.query, crate::app::PlaybackQuery::Collection(c) if c.id() == id));
+                } else {
+                    assert!(matches!(
+                        &view.pending_navigation,
+                        Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == id
+                    ));
+                }
+            });
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts and artwork only"]
 fn save_to_playlist_recent_shelf_promotes_saved_playlist_and_saves_on_click() -> Result<()> {
     use crate::playlist_choices::{Choice, Choices, Destination};
 

@@ -528,9 +528,9 @@ impl Music {
                             } else {
                                 local.next()?
                             };
-                            Some((index, focus, playlist))
+                            Some((focus, playlist))
                         })
-                        .map(|(index, focus, playlist)| {
+                        .map(|(focus, playlist)| {
                             let route = Route::Browse(BrowseLink::new(
                                 playlist.id.clone(),
                                 playlist.title.clone(),
@@ -538,7 +538,8 @@ impl Music {
                             let focused = focus.is_focused(window).then(|| route.clone());
                             let entry = view
                                 .guide_entry(
-                                    ("sidebar-playlist", index),
+                                    // A save can move a playlist between press and release.
+                                    playlist.id.clone(),
                                     playlist.title.clone(),
                                     sidebar_subtitle(&playlist.subtitle).to_owned(),
                                     playlist.details.pinned,
@@ -559,7 +560,7 @@ impl Music {
                             let playlist_id = playlist.details.playlist_id.as_deref();
                             entry
                                 .child(view.guide_play_button(
-                                    ("sidebar-play", index),
+                                    "sidebar-play",
                                     &playlist.title,
                                     play,
                                     view.guide_playing(&playlist.id, playlist_id),
