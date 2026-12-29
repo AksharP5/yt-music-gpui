@@ -498,7 +498,8 @@ impl Music {
                                 let paused = self.playback.is_paused();
                                 self.listening.restored = None;
                                 if swap_media {
-                                    self.swap_current_media_for_replace();
+                                    self.video_error = None;
+                                    self.switch_current_media_alternative();
                                 }
                                 self.play_current_resuming(paused, WatchMode::Details, cx);
                             }
