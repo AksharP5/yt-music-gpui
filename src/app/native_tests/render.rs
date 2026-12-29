@@ -3130,6 +3130,16 @@ fn position_samples_only_render_the_player_bar() -> Result<()> {
                 );
                 // Off the cover, whose buttons hide once a key is pressed.
                 ui.hover(point(px(5.), px(400.))).await;
+                // Keep the artwork and tabs in the same frame. Tabbing to an
+                // offscreen control would scroll the pixels we compare.
+                ui.update(|music, _, _| {
+                    let player = &music.player_page;
+                    let page = &player.page_scroll;
+                    page.set_offset(point(
+                        px(0.),
+                        page.bounds().center().y - player.tabs_scroll.bounds().top(),
+                    ));
+                });
                 for tab in [PlayerTab::Lyrics, PlayerTab::Comments, PlayerTab::Related] {
                     ui.update(|music, window, cx| {
                         if tab == PlayerTab::Comments {

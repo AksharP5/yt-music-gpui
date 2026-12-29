@@ -423,7 +423,12 @@ impl Music {
         let theme = self.theme;
         let save_bounds = HintAnchor::default();
         let measured = save_bounds.clone();
+        let focus = self
+            .player_page
+            .queue_header_focus
+            .get_or_insert_with(|| cx.focus_handle());
         div()
+            .track_focus(focus)
             .relative()
             .flex()
             .flex_col()
