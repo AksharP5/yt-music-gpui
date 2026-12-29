@@ -10,6 +10,16 @@ use unicode_segmentation::UnicodeSegmentation;
 const LEFT_TO_RIGHT_MARK: &str = "\u{200E}";
 const RIGHT_TO_LEFT_MARK: &str = "\u{200F}";
 
+pub(crate) fn direction_mark(text: &str, rtl: bool) -> &'static str {
+    if (get_base_direction(text) == Direction::Rtl) == rtl {
+        ""
+    } else if rtl {
+        RIGHT_TO_LEFT_MARK
+    } else {
+        LEFT_TO_RIGHT_MARK
+    }
+}
+
 /// The style text will have at `size`, for measuring it before it is laid out.
 pub(in crate::app) fn sized_style(size: f32, window: &Window) -> TextStyle {
     TextStyle {
@@ -49,7 +59,7 @@ impl BrokenText {
             return Self::unbroken(text);
         }
         // GPUI must not wrap these lines again, and it may measure them a little wider.
-        let rows = rows(&text, style, width - px(0.5), window);
+        let rows = break_rows(&text, style, width - px(0.5), window, false);
         Self::join(&text, rows, false, |_, row| row.into())
     }
 
@@ -69,7 +79,7 @@ impl BrokenText {
         lines: usize,
         window: &Window,
     ) -> Self {
-        let mut rows = rows(text, style, width, window);
+        let mut rows = break_rows(text, style, width, window, false);
         let cut = rows.len() > lines;
         rows.truncate(lines);
         Self::join(text, rows, cut, |index, row| {
@@ -98,13 +108,7 @@ impl BrokenText {
                     joined.push('\n');
                 }
                 let row = draw(index, text.get(source.clone()).unwrap_or_default());
-                if (get_base_direction(row.as_str()) == Direction::Rtl) != right_to_left {
-                    joined.push_str(if right_to_left {
-                        RIGHT_TO_LEFT_MARK
-                    } else {
-                        LEFT_TO_RIGHT_MARK
-                    });
-                }
+                joined.push_str(direction_mark(&row, right_to_left));
                 let start = joined.len();
                 joined.push_str(&row);
                 Row { source, start }
@@ -198,25 +202,41 @@ impl ReadingWidths {
     }
 }
 
-fn rows(text: &str, style: &TextStyle, width: Pixels, window: &Window) -> Vec<Range<usize>> {
+/// GPUI can wrap left-to-right text directly. For editing, each byte except LF
+/// must belong to one row so caret positions still index the original string.
+pub(crate) fn editor_rows(
+    text: &str,
+    style: &TextStyle,
+    width: Pixels,
+    window: &Window,
+) -> Option<Vec<Range<usize>>> {
+    (!text.is_ascii() && reads_right_to_left(text))
+        .then(|| break_rows(text, style, width, window, true))
+}
+
+fn break_rows(
+    text: &str,
+    style: &TextStyle,
+    width: Pixels,
+    window: &Window,
+    keep_spaces: bool,
+) -> Vec<Range<usize>> {
     let mut rows = Vec::new();
     let mut offset = 0;
     for paragraph in text.split('\n') {
         let widths = ReadingWidths::new(paragraph, style, window);
         let words: Vec<_> = paragraph
             .match_indices(' ')
-            .map(|(end, _)| end)
+            .map(|(end, _)| end + usize::from(keep_spaces))
             .chain([paragraph.len()])
             .collect();
         let mut start = 0;
         loop {
-            let fits = |end: &usize| widths.before(*end) - widths.before(start) <= width;
+            let left = widths.before(start);
+            let fits = |end: &usize| widths.before(*end) - left <= width;
             let end = words
-                .iter()
-                .copied()
-                .filter(|end| *end > start)
-                .take_while(fits)
-                .last()
+                .get(words.partition_point(|end| *end <= start)..)
+                .and_then(|rest| rest.iter().copied().take_while(fits).last())
                 .or_else(|| {
                     // A word longer than a line breaks at its letters.
                     let word = paragraph.get(start..)?;
@@ -227,10 +247,21 @@ fn rows(text: &str, style: &TextStyle, width: Pixels, window: &Window) -> Vec<Ra
                     Some(ends.take_while(fits).last().unwrap_or(first))
                 })
                 .unwrap_or(start);
-            let row = paragraph.get(start..end).unwrap_or_default();
-            rows.push(offset + start..offset + start + row.trim_end().len());
-            let rest = paragraph.get(end..).unwrap_or_default();
-            start = paragraph.len() - rest.trim_start_matches(' ').len();
+            if keep_spaces {
+                // The space replacing CR in a CRLF belongs to the preceding row.
+                let end = if paragraph.get(end..) == Some(" ") {
+                    paragraph.len()
+                } else {
+                    end
+                };
+                rows.push(offset + start..offset + end);
+                start = end;
+            } else {
+                let row = paragraph.get(start..end).unwrap_or_default();
+                rows.push(offset + start..offset + start + row.trim_end().len());
+                let rest = paragraph.get(end..).unwrap_or_default();
+                start = paragraph.len() - rest.trim_start_matches(' ').len();
+            }
             if start >= paragraph.len() {
                 break;
             }
