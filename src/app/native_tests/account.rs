@@ -1505,6 +1505,58 @@ fn guest_startup(startup: Startup) -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated guest window and library"]
+fn guest_home_keeps_the_prefetch_with_saved_content_settings() -> Result<()> {
+    use crate::app::{HomePrefetch, StartupData};
+    use crate::catalog::{Location, content_settings};
+    use std::sync::mpsc;
+    super::run_window_test("Guest Home with Restricted Mode", None, |cx| {
+        let (store, mut library) = Store::load().unwrap();
+        library.restricted_mode = true;
+        library.location = Location::from_code("CA");
+        library.volume = 0.;
+        store.save(&library).unwrap();
+        let (fetched, home) = mpsc::channel();
+        let (disk, cached) = mpsc::channel();
+        fetched
+            .send(Ok(crate::app::sync::tests::page(3, false)))
+            .unwrap();
+        disk.send(None).unwrap();
+        let prefetch = HomePrefetch::Guest {
+            session: None,
+            home,
+            cached,
+        };
+        let data = StartupData::load(|| {
+            let settings = content_settings();
+            assert!(settings.restricted);
+            assert_eq!(settings.location.unwrap().code, "CA");
+            Some(prefetch)
+        });
+        let window = cx
+            .open_window(
+                super::popup(
+                    point(px(40.), px(40.)),
+                    size(px(1000.), px(640.)),
+                    true,
+                    None,
+                ),
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let view = Music::new(Startup::Guest, Some(data), window, cx);
+                        assert_eq!(content_settings(), view.library.content_settings());
+                        assert_eq!(view.rows.len(), 3, "Home discarded the ready guest page");
+                        assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+                        view
+                    })
+                },
+            )
+            .unwrap();
+        cx.spawn(async move |cx| super::render::wait_for_presented_frame(window, cx).await)
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn guest_startup_skips_saved_account_reads() -> Result<()> {
     guest_startup(Startup::Guest)

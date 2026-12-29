@@ -394,6 +394,10 @@ impl CatalogRequests {
         }
     }
 
+    pub(super) fn discard_prefetch(&self) {
+        *self.prefetch.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub(super) fn try_take_ready_guest_home(&self) -> Option<anyhow::Result<Page>> {
         let mut guard = self.prefetch.lock().unwrap_or_else(PoisonError::into_inner);
         let CatalogPrefetch::Guest(receiver) = guard.as_ref()? else {
@@ -2773,7 +2777,7 @@ impl StartupPageCache {
 }
 
 /// Home and the saved session, if any, requested while GPUI opens the window.
-pub enum HomePrefetch {
+pub(super) enum HomePrefetch {
     Guest {
         session: Option<account::SessionPrefetch>,
         home: mpsc::Receiver<anyhow::Result<Page>>,
@@ -2795,31 +2799,13 @@ pub(super) enum CatalogPrefetch {
     },
 }
 
-impl CatalogPrefetch {
-    /// Startup Home is read before the library loads, so with the default content settings.
-    pub(super) fn for_content(self, content: ContentSettings) -> Option<Self> {
-        if content == ContentSettings::default() {
-            return Some(self);
-        }
-        match self {
-            Self::Guest(_) => None,
-            Self::Account { sidebar, .. } => Some(Self::Account {
-                home: None,
-                sidebar,
-            }),
-        }
-    }
-}
-
 enum PrefetchedHome {
     Guest(mpsc::Receiver<anyhow::Result<Page>>),
     Account(mpsc::Receiver<(Arc<Session>, anyhow::Result<Page>)>),
 }
 
 impl HomePrefetch {
-    /// Start loading startup data now so it overlaps opening the window instead
-    /// of waiting for GPUI and worker startup to finish.
-    pub fn start(startup: Startup) -> Option<Self> {
+    pub(super) fn start(startup: Startup) -> Option<Self> {
         let restoring = startup == Startup::Restore && auth::ACCOUNT_LOGIN_ENABLED;
         if restoring && Session::has_saved_account() {
             let (home_tx, home_rx) = mpsc::channel();

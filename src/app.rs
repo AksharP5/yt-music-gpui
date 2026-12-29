@@ -1,4 +1,4 @@
-//! Shared Music state and module wiring; public startup API stays unchanged.
+//! Shared Music state and module wiring.
 
 use crate::{
     account::{self, Connection, Effect, Mutation, Privacy, Section},
@@ -6,9 +6,9 @@ use crate::{
     assets::roboto,
     auth::{self, Operation, Session, SharedSession},
     catalog::{
-        BrowseLink, Catalog, Collection, ContentSettings, Continuation, HeaderArtist, Item,
-        LOCATIONS, Location, Page, PastedLink, PlaylistTarget, Rating, Row, Shelf, ShelfLayout,
-        ShelfMore, Track, WatchTarget,
+        BrowseLink, Catalog, Collection, Continuation, HeaderArtist, Item, LOCATIONS, Location,
+        Page, PastedLink, PlaylistTarget, Rating, Row, Shelf, ShelfLayout, ShelfMore, Track,
+        WatchTarget,
     },
     country_picker::{CountryPicker, CountryPickerEvent, PICKER_WIDTH},
     library::{LastPosition, Library, LibraryWriter, Queue, QueuePlace, Repeat, Store},
@@ -69,6 +69,7 @@ mod video;
 mod window;
 
 use account_state::*;
+pub use bootstrap::StartupData;
 use components::*;
 pub(crate) use components::{Hinted, KeyboardControl, icon, left_to_right};
 use dialogs::settings::{SettingMenu, SettingsSection};
@@ -81,7 +82,6 @@ pub use lifecycle::launch;
 #[cfg(target_os = "macos")]
 pub use lifecycle::{MenuCommand, menu_command, reopen};
 use lifecycle::{show_window, window_should_close};
-pub use navigation::HomePrefetch;
 use navigation::*;
 pub(crate) use pages::is_offline;
 #[cfg(test)]
