@@ -453,6 +453,7 @@ impl Music {
 
     /// Focus the search field, first opening it from its button in a narrow window.
     pub(in crate::app) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide_drawer = false;
         let narrow = f32::from(window.viewport_size().width) < 936.
             && !matches!(self.route, Route::Search(_));
         self.search_open = narrow;
