@@ -368,15 +368,16 @@ impl MpvCore {
         connection
             .socket
             .set_write_timeout(Some(Duration::from_secs(2)))?;
-        // UI and MPRIS own volume. Delayed mpv acknowledgments must not
-        // replace the retained level with an earlier mute's zero.
+        // Settings and desktop controls own volume and speed. A delayed
+        // notification from mpv could overwrite a newer choice.
         for (id, name) in [
             "time-pos",
             "duration",
             "pause",
             "paused-for-cache",
-            "speed",
             "demuxer-cache-time",
+            #[cfg(test)]
+            "speed",
         ]
         .iter()
         .enumerate()
@@ -1417,6 +1418,7 @@ impl PlaybackState {
             Self::seek_finished(seek.request, result, events);
             return;
         }
+        #[cfg(test)]
         if value["name"] == "speed" {
             if let Some(speed) = value["data"]
                 .as_f64()

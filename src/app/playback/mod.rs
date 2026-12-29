@@ -1013,10 +1013,6 @@ impl Music {
             return;
         }
         self.player_command(|player| player.set_speed(speed));
-        self.playback_speed_changed(speed, cx);
-    }
-
-    fn playback_speed_changed(&mut self, speed: PlaybackSpeed, cx: &mut Context<Self>) {
         self.library.speed = speed;
         self.save_preferences_after_input();
         self.publish_desktop();
@@ -1403,10 +1399,6 @@ impl Music {
                 } else {
                     changed = false;
                 }
-            }
-            PlayerEvent::Speed(speed) if self.library.speed != speed => {
-                self.playback_speed_changed(speed, cx);
-                return;
             }
             PlayerEvent::AudioDevices(devices) => {
                 self.audio_devices = devices;
