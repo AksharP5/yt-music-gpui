@@ -943,7 +943,6 @@ impl Music {
             .track_focus(&self.overlay_focus)
             .tab_group()
             .tab_stop(false)
-            .absolute()
             .shadow_lg()
             .occlude()
             .on_mouse_down_out(
@@ -954,16 +953,12 @@ impl Music {
                 }),
             );
         let menu = if playlist {
-            menu.top(px(36.))
-                .left_0()
-                .py(px(8.))
+            menu.py(px(8.))
                 .rounded(px(12.))
                 .bg(surface)
                 .children(options)
         } else {
-            menu.top(px(46.))
-                .right_0()
-                .w(px(307.))
+            menu.w(px(307.))
                 .rounded(px(2.))
                 .bg(surface)
                 .border_1()
@@ -981,7 +976,16 @@ impl Music {
                 )
                 .child(div().py(px(8.)).children(options))
         };
-        anchor.child(deferred(menu).with_priority(1))
+        let (origin, corner) = if playlist {
+            (div().absolute().left_0().top(px(36.)), Anchor::TopLeft)
+        } else {
+            (div().absolute().right_0().top(px(46.)), Anchor::TopRight)
+        };
+        let popup = anchored()
+            .anchor(corner)
+            .snap_to_window_with_margin(px(8.))
+            .child(menu);
+        anchor.child(deferred(origin.child(popup)).with_priority(1))
     }
 
     pub(in crate::app) fn page_layout(&self, window: &Window) -> PageLayout {
