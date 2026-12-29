@@ -4788,6 +4788,43 @@ fn scrolling_up_next_moves_the_drop_slot_under_a_stationary_pointer() -> Result<
 }
 
 #[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn choosing_another_copy_in_up_next_starts_that_row() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let (player, requests) = crate::player::record_play_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            let mut song = view.page.tracks().remove(0);
+            song.duration = Some(180);
+            view.library.queue.replace(vec![song; 2], 0);
+            view.library.autoplay = false;
+            view.player_open = true;
+            view.seek_current(60., cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        let queue = ui.update(|view, _, _| view.player_page.queue_bounds.get());
+        let second = point(queue.left() + px(80.), queue.top() + px(85.));
+        ui.hover(second).await;
+        ui.click(second, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.queue.index, Some(1));
+            assert_eq!(
+                requests(),
+                [(0., false)],
+                "a new row inherited the first copy's seek"
+            );
+            assert!(
+                view.library.last_position.is_none(),
+                "quitting during load must not restore the first row"
+            );
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
     use super::NativeWindow;

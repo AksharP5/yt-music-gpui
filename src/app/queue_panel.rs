@@ -829,11 +829,11 @@ impl Music {
         Some(deferred(anchored().position(origin).snap_to_window().child(row)).into_any_element())
     }
 
-    fn play_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn play_queue_row(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.library.queue.index == Some(index) {
             self.toggle_play(cx);
-        } else {
-            self.library.queue.select(index);
+        } else if self.library.queue.select(index) {
+            self.listening.restored = None;
             self.play_current(cx);
         }
     }
