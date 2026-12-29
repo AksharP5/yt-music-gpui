@@ -52,8 +52,6 @@ pub(super) struct PendingSongRead<T> {
     pub request: T,
     library_edits: HashMap<String, (Track, bool)>,
     protected_ratings: HashSet<String>,
-    /// Songs added to the queue that this read replaces, for the new one to take over.
-    pub added: Vec<(QueuePlace, Vec<Arc<Track>>)>,
 }
 
 impl<T> PendingSongRead<T> {
@@ -62,7 +60,6 @@ impl<T> PendingSongRead<T> {
             request,
             library_edits: HashMap::new(),
             protected_ratings: HashSet::new(),
-            added: Vec::new(),
         }
     }
 
@@ -133,7 +130,7 @@ impl Music {
             self.toast = None;
         }
         self.playback_generation.fetch_add(1, Ordering::Relaxed);
-        self.watch_pending = None;
+        self.discard_pending_watch();
         if let Some(collection) = &mut self.library.queue.collection {
             collection.clear_actions();
         }
@@ -299,7 +296,7 @@ impl Music {
             expected: account.session.clone(),
         };
         let advance = self.pending_advance.take().map(PendingAdvance::intent);
-        let pending_query = self.watch_pending.take().map(|pending| pending.request);
+        let pending_query = self.discard_pending_watch();
         if pending_query.is_some() {
             self.playback_generation.fetch_add(1, Ordering::Relaxed);
             self.discard_pending_playback();
