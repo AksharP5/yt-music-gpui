@@ -686,6 +686,9 @@ impl Music {
         }
         self.search_open = false;
         self.bind_window(window, cx);
+        if self.stats_open {
+            self.sync_stats(cx);
+        }
     }
 
     /// The search box listens to its window, so each window gets its own.

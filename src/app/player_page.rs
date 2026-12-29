@@ -161,8 +161,8 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) pulse: Option<(Instant, &'static str)>,
     /// Whether the last frame stacked the media over the tabs, below 936 px.
     pub(in crate::app) stacked: bool,
-    /// Whether the last frame of the page drew timed lyrics.
-    lyrics_shown: bool,
+    /// Whether the current window is showing timed lyrics.
+    pub(in crate::app) lyrics_shown: bool,
     /// Measured labels without padding, cached separately for desktop and mobile.
     tab_label_widths: [Option<[Pixels; PlayerTab::ALL.len()]>; 2],
     /// How far the stacked page has scrolled its media and tabs away.
