@@ -3170,6 +3170,58 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
 }
 
 #[test]
+#[ignore = "requires an isolated native window and synthetic queue"]
+fn restored_likes_only_save_when_the_queue_changes() -> Result<()> {
+    use crate::library::{LibraryWriter, Store};
+    super::navigation::check_cache_window(async |mut ui| {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("library.json");
+        let mut pages = [
+            continuation_page(0..2, Some("next")),
+            continuation_page(2..3, None),
+        ]
+        .into_iter();
+        let (source, events) =
+            crate::queue_source::Worker::with_page_loader(move || Ok(pages.next().unwrap()));
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.queue_source = source;
+            let mut page = continuation_page(0..2, None);
+            page.saved_without_rest = true;
+            view.queue_source.replace_queue(
+                &mut view.library.queue,
+                &page,
+                1,
+                PageRequest::for_page("VLLM"),
+                None,
+            );
+            view.playback = Playback::Stopped;
+            view.next(true, cx);
+        });
+        for first in [true, false] {
+            let event = events.recv().await.unwrap();
+            ui.update(|view, _, cx| {
+                let (store, _) = Store::open(file.clone()).unwrap();
+                view.store = Some(LibraryWriter::new(store).0);
+                view.queue_source_result(event, cx);
+                drop(view.store.take());
+            });
+            if first {
+                assert!(
+                    !file.exists(),
+                    "replaying existing likes rewrote the library"
+                );
+            }
+        }
+        let (_, saved) = Store::open(file).unwrap();
+        assert_eq!(saved.queue.tracks.len(), 3);
+        assert_eq!(saved.queue.index, Some(2));
+        assert!(!saved.queue.incomplete);
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic queue and local connection failures only"]
 fn queue_retry_keeps_the_next_intent_and_a_stopped_retry_cannot_play() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
