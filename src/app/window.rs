@@ -1094,6 +1094,12 @@ impl Render for Music {
                         }
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             let dragging = event.pressed_button == Some(MouseButton::Left);
+                            // Content paints over this canvas, so its links see the move first,
+                            // even in menus and dialogs that cover the window.
+                            if phase == DispatchPhase::Bubble {
+                                let _ = drag_view
+                                    .update(cx, |view, cx| view.pointer_moved(dragging, cx));
+                            }
                             if phase == DispatchPhase::Capture && (fullscreen || dragging) {
                                 let _ = drag_view.update(cx, |view, cx| {
                                     view.player_page.pointer_out = false;

@@ -1248,6 +1248,8 @@ impl Music {
         self.clear_suggestions();
         self.catalog_requests.cancel(CatalogTarget::Page);
         self.catalog_requests.cancel(CatalogTarget::HistoryPrefetch);
+        self.catalog_requests.cancel(CatalogTarget::ReadAhead);
+        self.read_ahead.clear();
         match self.pending_navigation.take() {
             Some(PendingNavigation::Opening(route)) => self.navigate(route, cx),
             _ => self.reload_current_page(cx),

@@ -58,6 +58,7 @@ mod playback;
 mod player_bar;
 mod player_page;
 mod queue_panel;
+mod read_ahead;
 mod right_to_left;
 mod scrolling;
 mod selection;
@@ -92,6 +93,7 @@ use playback::queue::adopt_watch_queue;
 use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
+use read_ahead::ReadAhead;
 use right_to_left::*;
 pub(crate) use right_to_left::{direction_mark, editor_rows};
 pub(crate) use scrolling::keep_menu_focus;
@@ -210,6 +212,7 @@ pub struct Music {
     back: Vec<NavigationState>,
     forward: Vec<NavigationState>,
     page_cache: VecDeque<CachedPage>,
+    read_ahead: ReadAhead,
     disk_page_cache: PageCache,
     pressed_playlist: Option<page_cache::PlaylistPress>,
     startup_cache: Option<StartupPageCache>,

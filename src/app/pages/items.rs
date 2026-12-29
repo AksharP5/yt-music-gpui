@@ -202,6 +202,7 @@ impl RenderOnce for CardSubtitle {
         let view = self.view;
         let (pressed_view, pressed_links) = (view.clone(), links.clone());
         let pressed = hover.clone();
+        let (rested_view, rested_links, rested) = (view.clone(), links.clone(), hover.clone());
         let follow = move |link: &BrowseLink, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
             let _ = view.update(cx, |view, cx| {
@@ -252,6 +253,12 @@ impl RenderOnce for CardSubtitle {
                 cx.stop_propagation();
                 let _ =
                     pressed_view.update(cx, |view, cx| view.press_link(Route::Browse(link), cx));
+            })
+            .on_mouse_move(move |_, _, cx| {
+                let link = rested.read(cx).and_then(|index| rested_links.get(index));
+                if let Some(link) = link.cloned() {
+                    let _ = rested_view.update(cx, |view, _| view.touch_link(&Route::Browse(link)));
+                }
             })
             .on_hover(move |inside, _, cx| {
                 if !inside && hover.read(cx).is_some() {
