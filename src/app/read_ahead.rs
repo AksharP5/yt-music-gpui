@@ -1,0 +1,205 @@
+//! Reads the page behind a link while the pointer rests on it, so a click opens it sooner.
+
+use super::*;
+use crate::app::navigation::PendingNavigation;
+
+/// Long enough that sweeping across a page of links reads none of them.
+/// Tests say when the pointer has rested instead of racing a clock.
+const REST: Duration = if cfg!(test) {
+    Duration::from_secs(3600)
+} else {
+    Duration::from_millis(80)
+};
+/// A page read longer ago than this is read again on the click.
+const KEEP: Duration = Duration::from_secs(60);
+const LIMIT: usize = 6;
+
+#[derive(Default)]
+pub(super) struct ReadAhead {
+    /// The innermost link the current mouse move is over, before the window sees that move.
+    touched: Option<Route>,
+    over: Option<Route>,
+    resting: Option<Task<()>>,
+    /// The link the pointer rested on, until its read starts.
+    wanted: Option<Route>,
+    reading: Option<Reading>,
+    ready: VecDeque<Ready>,
+}
+
+struct Reading {
+    route: Route,
+    account_generation: u64,
+    /// The page request this read answers, once its link was followed.
+    page_request: Option<u64>,
+}
+
+struct Ready {
+    route: Route,
+    read_at: Instant,
+    result: Box<CatalogResult>,
+}
+
+impl ReadAhead {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl Music {
+    /// Links report each move over them, innermost first.
+    pub(super) fn touch_link(&mut self, route: &Route) {
+        if self.read_ahead.touched.is_none() {
+            self.read_ahead.touched = Some(route.clone());
+        }
+    }
+
+    /// Runs after every link under the pointer has seen the move.
+    pub(super) fn pointer_moved(&mut self, dragging: bool, cx: &mut Context<Self>) {
+        let touched = self.read_ahead.touched.take().filter(|_| !dragging);
+        if touched == self.read_ahead.over {
+            return;
+        }
+        self.read_ahead.wanted = None;
+        self.read_ahead.resting = touched.is_some().then(|| {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(REST).await;
+                let _ = view.update(cx, |view, _| view.pointer_rested());
+            })
+        });
+        self.read_ahead.over = touched;
+    }
+
+    pub(super) fn pointer_rested(&mut self) {
+        self.read_ahead.wanted = self.read_ahead.over.clone();
+        self.start_read_ahead();
+    }
+
+    /// One read at a time. The next starts from the link the pointer rests on by then.
+    fn start_read_ahead(&mut self) {
+        if self.catalog_requests.is_loading(CatalogTarget::ReadAhead)
+            || self.pending_navigation.is_some()
+            || matches!(self.network, Network::Offline(_))
+        {
+            return;
+        }
+        let Some(route) = self.read_ahead.wanted.take() else {
+            return;
+        };
+        let route = self.destination(route);
+        let Route::Browse(link) = &route else {
+            return;
+        };
+        if self.route.same_page(&route) || !self.reads_live(&route) || self.has_read_ahead(&route) {
+            return;
+        }
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        let started = self.catalog_requests.request(
+            Query::ReadAhead(link.clone()),
+            self.account_revision,
+            self.account_generation,
+            self.history_generation,
+            session,
+        );
+        if started.is_ok() {
+            self.read_ahead.reading = Some(Reading {
+                route,
+                account_generation: self.account_generation,
+                page_request: None,
+            });
+        }
+    }
+
+    fn is_ready(&self, ready: &Ready, route: &Route) -> bool {
+        let job = &ready.result.job;
+        ready.route == *route
+            && ready.read_at.elapsed() < KEEP
+            && job.account_revision == self.account_revision
+            && job.account_generation == self.account_generation
+    }
+
+    fn is_reading(&self, route: &Route) -> bool {
+        self.catalog_requests.is_loading(CatalogTarget::ReadAhead)
+            && self.read_ahead.reading.as_ref().is_some_and(|reading| {
+                reading.route == *route && reading.account_generation == self.account_generation
+            })
+    }
+
+    pub(super) fn has_read_ahead(&self, route: &Route) -> bool {
+        self.is_reading(route)
+            || self
+                .read_ahead
+                .ready
+                .iter()
+                .any(|ready| self.is_ready(ready, route))
+    }
+
+    /// Opens `route` from the read its link started under the pointer, if there is one.
+    pub(super) fn open_read_ahead(&mut self, route: &Route, cx: &mut Context<Self>) -> bool {
+        if !self.has_read_ahead(route) {
+            return false;
+        }
+        let ready = self
+            .read_ahead
+            .ready
+            .iter()
+            .position(|ready| self.is_ready(ready, route))
+            .and_then(|index| self.read_ahead.ready.remove(index));
+        let request = self.catalog_requests.replace_page_read();
+        self.sync.page_changes.clear();
+        self.sync.page_reload = None;
+        self.pending_navigation = Some(PendingNavigation::Opening(route.clone()));
+        if let Some(ready) = ready {
+            self.deliver_read_ahead(*ready.result, request, cx);
+        } else if let Some(reading) = &mut self.read_ahead.reading {
+            reading.page_request = Some(request);
+        }
+        cx.notify();
+        true
+    }
+
+    fn deliver_read_ahead(
+        &mut self,
+        mut result: CatalogResult,
+        request: u64,
+        cx: &mut Context<Self>,
+    ) {
+        result.job.id = request;
+        if let Query::ReadAhead(link) = result.job.query {
+            result.job.query = Query::Browse(link);
+        }
+        self.catalog_result(result, cx);
+    }
+
+    pub(super) fn read_ahead_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
+        if !self
+            .catalog_requests
+            .finish(CatalogTarget::ReadAhead, result.job.id)
+        {
+            return;
+        }
+        let Some(reading) = self.read_ahead.reading.take() else {
+            return;
+        };
+        let followed = reading.page_request.filter(|request| {
+            self.catalog_requests
+                .is_current(CatalogTarget::Page, *request)
+        });
+        if let Some(request) = followed {
+            self.deliver_read_ahead(result, request, cx);
+        } else if result.result.is_ok() {
+            // Nobody asked for this page yet, so a failure is only reported by the click's own read.
+            self.read_ahead
+                .ready
+                .retain(|ready| ready.route != reading.route);
+            if self.read_ahead.ready.len() == LIMIT {
+                self.read_ahead.ready.pop_front();
+            }
+            self.read_ahead.ready.push_back(Ready {
+                route: reading.route,
+                read_at: Instant::now(),
+                result: Box::new(result),
+            });
+        }
+        self.start_read_ahead();
+    }
+}

@@ -230,6 +230,8 @@ pub(in crate::app) enum Query {
     },
     Library(Section),
     PrefetchHistory,
+    /// The page behind a link the pointer rests on.
+    ReadAhead(BrowseLink),
     SidebarPlaylists,
     SidebarMore(Continuation),
     PlaylistChoices(crate::library::SharedTracks),
@@ -247,6 +249,7 @@ impl Query {
         match self {
             Self::SidebarPlaylists | Self::SidebarMore(_) => CatalogTarget::Sidebar,
             Self::PrefetchHistory => CatalogTarget::HistoryPrefetch,
+            Self::ReadAhead(_) => CatalogTarget::ReadAhead,
             Self::PlaylistChoices(_) => CatalogTarget::PlaylistChoices,
             Self::PlaylistMetadata(_) => CatalogTarget::PlaylistMetadata,
             Self::PlaylistSuggestions { .. } => CatalogTarget::Suggestions,
@@ -303,15 +306,17 @@ pub(in crate::app) enum CatalogTarget {
     PlaylistMetadata,
     Suggestions,
     HistoryPrefetch,
+    ReadAhead,
 }
 impl CatalogTarget {
-    pub(in crate::app) const ALL: [Self; 6] = [
+    pub(in crate::app) const ALL: [Self; 7] = [
         Self::Page,
         Self::Sidebar,
         Self::PlaylistChoices,
         Self::PlaylistMetadata,
         Self::Suggestions,
         Self::HistoryPrefetch,
+        Self::ReadAhead,
     ];
 }
 struct RestoringRequest {
@@ -657,6 +662,14 @@ impl CatalogRequests {
             self.playlist_choices = None;
             self.playlist_choices_error = None;
         }
+    }
+
+    /// Drops the page's current read for one already on its way, and returns the
+    /// request that one now answers.
+    pub(super) fn replace_page_read(&mut self) -> u64 {
+        self.cancel(CatalogTarget::Page);
+        self.loading[CatalogTarget::Page as usize] = true;
+        self.generations[CatalogTarget::Page as usize].load(Ordering::Relaxed)
     }
 
     pub(in crate::app) fn is_current(&self, target: CatalogTarget, id: u64) -> bool {
@@ -1223,6 +1236,9 @@ impl Music {
                 cx.notify();
                 return;
             }
+            if !reopening && self.open_read_ahead(&route, cx) {
+                return;
+            }
             // The read is for the next page. The page on screen keeps its own error,
             // so Back still refetches a page that failed.
             let page_error = self.sync.page_error.clone();
@@ -1316,7 +1332,7 @@ impl Music {
     /// Where a link to `route` goes. Liked Music and signed-in Episodes for Later
     /// normalize to their canonical library routes so sidebar and Library links share
     /// state, active highlight, and cache.
-    fn destination(&self, route: Route) -> Route {
+    pub(super) fn destination(&self, route: Route) -> Route {
         match route {
             Route::Browse(link)
                 if link.id == LIKED_MUSIC_ID
@@ -1336,6 +1352,10 @@ impl Music {
             }
             route => route,
         }
+    }
+
+    pub(super) fn reads_live(&self, route: &Route) -> bool {
+        matches!(self.page_read(route), PageRead::Live)
     }
 
     fn page_read(&self, route: &Route) -> PageRead {
@@ -1402,6 +1422,9 @@ impl Music {
         // A local read can run alongside a refresh. A live request would replace it.
         if self.catalog_requests.is_loading(CatalogTarget::Page) || self.sync.page_reload.is_some()
         {
+            return;
+        }
+        if self.has_read_ahead(&route) {
             return;
         }
         let Some(query) = route.first_query(self.account.is_some()) else {
@@ -2102,6 +2125,10 @@ impl Music {
 
     pub(in crate::app) fn catalog_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
         let target = result.job.query.target();
+        if target == CatalogTarget::ReadAhead {
+            self.read_ahead_result(result, cx);
+            return;
+        }
         if let Some(PendingNavigation::Pressed { reply, .. }) = &mut self.pending_navigation
             && target == CatalogTarget::Page
             && self.catalog_requests.is_current(target, result.job.id)
@@ -3133,7 +3160,9 @@ impl CatalogRequests {
                                     };
                                     result
                                 }
-                                Query::Browse(link) => catalog.browse(link),
+                                Query::Browse(link) | Query::ReadAhead(link) => {
+                                    catalog.browse(link)
+                                }
                                 Query::More {
                                     token,
                                     search: Some(search),

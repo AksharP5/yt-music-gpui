@@ -1736,6 +1736,125 @@ fn pressing_a_link_reads_its_page_but_only_a_click_opens_it() -> Result<()> {
     })
 }
 
+fn take_read_ahead(view: &Music) -> Option<super::super::Job> {
+    std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+        .find(|job| job.query.target() == CatalogTarget::ReadAhead)
+}
+
+fn requested_page(view: &Music) -> bool {
+    std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok())
+        .any(|job| job.query.target() == CatalogTarget::Page)
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let shown = Route::Search(Search::new("Song", SearchScope::Catalog));
+        let on_link = async |ui: &mut super::NativeWindow<'_>, id: &str| {
+            let link = BrowseLink::new(id, "Rested playlist");
+            ui.update(|view, _, cx| {
+                view.route = shown.clone();
+                view.page = page("Explore", "tail");
+                view.page.shelves[0].items[0] = crate::catalog::Item::from(link);
+                view.page.continuation = None;
+                view.page_cache.clear();
+                while view.catalog_requests.pending.try_recv().is_ok() {}
+                view.catalog_requests.cancel(CatalogTarget::Page);
+                view.rebuild_rows();
+                view.error = None;
+                cx.notify();
+            });
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                let ix = view
+                    .list_rows
+                    .iter()
+                    .position(|row| matches!(row, crate::app::ListRow::Item(0)))
+                    .unwrap()
+                    + usize::from(view.detail_list.inline_header);
+                view.detail_list.state.bounds_for_item(ix).unwrap().center()
+            })
+        };
+        let opened = |view: &Music, id: &str| {
+            assert!(matches!(&view.route, Route::Browse(opened) if opened.id == id));
+            assert_eq!(view.page.title, "Rested playlist");
+            assert!(view.pending_navigation.is_none());
+            assert!(!view.catalog_requests.is_loading(CatalogTarget::Page));
+        };
+
+        // The page arrives before the click, which opens it at once.
+        let position = on_link(&mut ui, "VLPLready").await;
+        ui.hover(position).await;
+        ui.update(|view, _, cx| {
+            view.pointer_rested();
+            let job = take_read_ahead(view).expect("a read for the link under the pointer");
+            deliver_page(view, job, Ok(page("Rested playlist", "rested-tail")), cx);
+            assert!(view.route == shown);
+            assert!(view.pending_navigation.is_none());
+        });
+        ui.press(position).await;
+        ui.release(position);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            opened(view, "VLPLready");
+            assert!(!requested_page(view));
+        });
+
+        // The click comes while the page is on its way, and waits for that read.
+        let position = on_link(&mut ui, "VLPLcoming").await;
+        ui.hover(position + point(px(0.), px(200.))).await;
+        ui.hover(position).await;
+        let job = ui.update(|view, _, _| {
+            view.pointer_rested();
+            take_read_ahead(view).expect("a read for the link under the pointer")
+        });
+        ui.press(position).await;
+        ui.release(position);
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            assert!(!requested_page(view));
+            assert!(matches!(
+                view.pending_navigation,
+                Some(PendingNavigation::Opening(_))
+            ));
+            deliver_page(view, job, Ok(page("Rested playlist", "rested-tail")), cx);
+            opened(view, "VLPLcoming");
+        });
+
+        // An edit made after the read could have changed the page, so the click reads it again.
+        let position = on_link(&mut ui, "VLPLedited").await;
+        ui.hover(position + point(px(0.), px(200.))).await;
+        ui.hover(position).await;
+        ui.update(|view, _, cx| {
+            view.pointer_rested();
+            let job = take_read_ahead(view).expect("a read for the link under the pointer");
+            deliver_page(view, job, Ok(page("Before the edit", "rested-tail")), cx);
+            view.account_generation += 1;
+        });
+        ui.press(position).await;
+        let job = ui.update(|view, _, _| take_page_request(view));
+        ui.release(position);
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            deliver_page(view, job, Ok(page("Rested playlist", "rested-tail")), cx);
+            opened(view, "VLPLedited");
+        });
+
+        // Nobody asked for this page yet, so its failure says nothing.
+        let position = on_link(&mut ui, "VLPLfailed").await;
+        ui.hover(position + point(px(0.), px(200.))).await;
+        ui.hover(position).await;
+        ui.update(|view, _, cx| {
+            view.pointer_rested();
+            let job = take_read_ahead(view).expect("a read for the link under the pointer");
+            deliver_page(view, job, Err("YouTube Music returned 500".into()), cx);
+            assert!(view.route == shown);
+            assert!(view.error.is_none());
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires an isolated native window"]
 fn a_late_page_keeps_keyboard_focus_in_the_guide() -> Result<()> {

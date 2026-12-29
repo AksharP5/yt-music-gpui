@@ -74,17 +74,19 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
 }
 
 pub(in crate::app) trait PageLink: InteractiveElement + Sized {
-    /// Starts reading `route` when the left button goes down on this link, so the
-    /// page arrives sooner. The link's click still opens it, and a release
-    /// anywhere else drops the read.
+    /// Starts reading `route` when the pointer rests on this link, or at the latest
+    /// when the left button goes down on it, so the page arrives sooner. The link's
+    /// click still opens it, and a release anywhere else drops the press's read.
     fn page_link(self, route: impl Into<Option<Route>>, cx: &Context<Music>) -> Self {
         let Some(route) = route.into() else {
             return self;
         };
-        self.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, cx| view.press_link(route.clone(), cx)),
-        )
+        let rested = route.clone();
+        self.on_mouse_move(cx.listener(move |view, _, _, _| view.touch_link(&rested)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, cx| view.press_link(route.clone(), cx)),
+            )
     }
 
     /// GPUI clicks on release. Only attach to the link itself, since keys
