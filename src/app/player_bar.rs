@@ -596,7 +596,7 @@ impl Music {
         let seek_position = self.seek_drag_position();
         // A drag previews its time above the bar; the time beside the
         // controls keeps showing where playback is, as on the web.
-        let position = self.playback_position();
+        let position = self.seek_position();
         let transport = self.transport();
         let progress = transport.fraction(seek_position.unwrap_or(position));
         let buffered = transport.fraction(
@@ -1060,7 +1060,7 @@ impl Music {
         let theme = self.theme;
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
-        let progress = transport.fraction(self.playback_position());
+        let progress = transport.fraction(self.seek_position());
         let buffered = transport.fraction(
             self.buffered
                 .filter(|(id, _)| Some(*id) == self.active_id)

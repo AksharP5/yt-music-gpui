@@ -898,6 +898,11 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
             view.library.queue.replace(songs, 1);
 
             view.account_operation = Some(AccountOperation::Restoring(auth::Operation::default()));
+            assert_eq!(
+                view.seek_position(),
+                0.,
+                "hide guest progress during account restore"
+            );
             view.seek_by(10., cx);
             assert_eq!(
                 view.position, 0.,
@@ -928,7 +933,10 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
             view.pending_advance = None;
 
             view.stop_playback(cx);
+            assert_eq!(view.seek_position(), 34.);
+            assert!(view.library.last_position.is_none());
             view.seek_current(0., cx);
+            assert_eq!(view.seek_position(), 0.);
             view.seek_by(10., cx);
             assert_eq!(
                 view.position, 10.,
@@ -2148,6 +2156,12 @@ fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
             tracks[0].duration = Some(232);
             tracks[1].duration = Some(83);
             tracks[2].duration = None;
+            view.account = None;
+            view.account_operation = None;
+            tracks[1].details.episode = Some(Default::default());
+            view.library
+                .positions
+                .set("guest", &tracks[1], 24., 83., false);
             view.library.queue.replace(tracks, 0);
             view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 232.));
             view.publish_desktop();
@@ -2165,7 +2179,7 @@ fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .unwrap();
-        let expect_track = |title, duration| {
+        let expect_track = |title, duration, position| {
             let metadata: std::collections::HashMap<String, zbus::zvariant::OwnedValue> =
                 player.get_property("Metadata").unwrap();
             assert_eq!(<&str>::try_from(&metadata["xesam:title"]).unwrap(), title);
@@ -2179,21 +2193,25 @@ fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
                 player.get_property::<String>("PlaybackStatus").unwrap(),
                 "Stopped"
             );
-            assert_eq!(player.get_property::<i64>("Position").unwrap(), 0);
+            assert_eq!(
+                player.get_property::<i64>("Position").unwrap(),
+                position,
+                "stopped position for {title}"
+            );
         };
-        for (key, title, duration) in [
-            ("j", "Song 2", Some(83_000_000)),
-            ("j", "Song 3", None),
-            ("k", "Song 2", Some(83_000_000)),
-            ("k", "Song 1", Some(232_000_000)),
+        for (key, title, duration, position) in [
+            ("j", "Song 2", Some(83_000_000), 24_000_000),
+            ("j", "Song 3", None, 0),
+            ("k", "Song 2", Some(83_000_000), 24_000_000),
+            ("k", "Song 1", Some(232_000_000), 0),
         ] {
             ui.key(key).await;
-            expect_track(title, duration);
+            expect_track(title, duration, position);
         }
 
         ui.update(|view, _, _| {
             let song = view.library.queue.current().unwrap().clone();
-            let mut video = continuation_page(1..2, None).tracks().remove(0);
+            let mut video = continuation_page(3..4, None).tracks().remove(0);
             video.title = "Matching video".into();
             video.duration = Some(191);
             view.library.video = false;
@@ -2204,7 +2222,7 @@ fn desktop_metadata_follows_stopped_queue_selection() -> Result<()> {
             (false, "Song 1", 232_000_000),
         ] {
             ui.update(|view, _, cx| view.set_video_mode(video, cx));
-            expect_track(title, Some(duration));
+            expect_track(title, Some(duration), 0);
         }
     })
 }

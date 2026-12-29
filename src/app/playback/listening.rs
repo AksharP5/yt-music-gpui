@@ -403,7 +403,7 @@ impl Music {
         }
     }
 
-    /// Stop means forget: Play after Stop, or after a restart, starts from the beginning.
+    /// Stop clears the queue position. Episodes retain their account or guest bookmark.
     pub(in crate::app) fn forget_last_position(&mut self) {
         self.listening.restored = None;
         if self.library.last_position.take().is_some() {
@@ -426,11 +426,10 @@ impl Music {
         self.library.last_position = last_position;
     }
 
-    /// Moves the restored position while nothing is loaded, so a seek before Play sticks.
-    pub(in crate::app) fn seek_restored(&mut self, seconds: f64) -> bool {
-        if self.playback != Playback::Stopped
-            || self.pending_advance.is_some()
-            || matches!(
+    fn can_seek_restored(&self) -> bool {
+        self.playback == Playback::Stopped
+            && self.pending_advance.is_none()
+            && !matches!(
                 self.account_operation,
                 Some(
                     AccountOperation::Restoring(_)
@@ -442,7 +441,25 @@ impl Music {
                         | AccountOperation::RefreshFailed { resume: Some(_) }
                 )
             )
+    }
+
+    /// Before Play, the seek bar starts at the episode bookmark unless a queue
+    /// position or an explicit rewind to zero takes precedence.
+    pub(in crate::app) fn seek_position(&self) -> f64 {
+        let position = self.playback_position();
+        if position == 0.
+            && self.can_seek_restored()
+            && let Some(track) = self.library.queue.current()
+            && self.listening.restored_position(Some(track)).is_none()
         {
+            return self.library.positions.get(&self.listening_scope(), track);
+        }
+        position
+    }
+
+    /// Moves the restored position while nothing is loaded, so a seek before Play sticks.
+    pub(in crate::app) fn seek_restored(&mut self, seconds: f64) -> bool {
+        if !self.can_seek_restored() {
             return false;
         }
         let Some(track) = self.library.queue.current() else {

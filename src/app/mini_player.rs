@@ -254,7 +254,7 @@ impl Music {
         let theme = self.theme;
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
-        let progress = transport.fraction(self.playback_position());
+        let progress = transport.fraction(self.seek_position());
         let art = self.square_art(HEIGHT);
         let has_art = art.is_some();
         let title = self
