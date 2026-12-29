@@ -485,6 +485,10 @@ pub struct Event {
     session: Option<Arc<Session>>,
 }
 impl Event {
+    pub fn order_changed(&self) -> bool {
+        self.result.as_ref().is_ok_and(|page| page.reordered)
+    }
+
     pub fn rejected_for(&self, session: Option<&Arc<Session>>) -> bool {
         self.session_rejected && same_session(self.session.as_ref(), session)
     }
@@ -772,13 +776,20 @@ impl Worker {
             saved.reordered |= page.reordered;
             // Until a source starts over, a repeated song is one the playlist lists twice.
             if saved.target.is_generated() || source.reacquired && saved.is_unordered() {
-                let mut seen: HashSet<_> = saved
+                // Keep the set bounded by the page size even on large restored queues.
+                let mut new_ids: HashSet<_> =
+                    page.tracks.iter().map(|track| track.id.clone()).collect();
+                for id in saved
                     .loaded
                     .iter()
                     .chain(queue.tracks.iter().map(|track| &track.id))
-                    .cloned()
-                    .collect();
-                page.tracks.retain(|track| seen.insert(track.id.clone()));
+                {
+                    new_ids.remove(id);
+                    if new_ids.is_empty() {
+                        break;
+                    }
+                }
+                page.tracks.retain(|track| new_ids.remove(&track.id));
             }
             if !page.tracks.is_empty() {
                 Arc::make_mut(&mut saved.loaded)

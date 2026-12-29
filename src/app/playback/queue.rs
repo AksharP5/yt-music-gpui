@@ -691,12 +691,25 @@ impl Music {
     ) {
         let session = self.account.as_ref().map(|account| &account.session);
         let session_rejected = event.rejected_for(session);
+        let order_changed = event.order_changed();
         let previous_len = self.library.queue.tracks.len();
-        let result = self
+        let mut result = self
             .queue_source
             .apply(event, &mut self.library.queue, session);
+        let grew = self.library.queue.tracks.len() > previous_len;
+        if matches!(result, Ok(true)) && !grew && !order_changed && self.library.queue.incomplete {
+            // Only the in-memory cursor advanced. Keep loading without saving the same
+            // library or restarting the pending Next action.
+            result = prefetch_queue_source(
+                &mut self.library.queue,
+                &mut self.queue_source,
+                &self.ratings,
+                session,
+            )
+            .map(|()| false);
+        }
         // Shuffled continuations can insert songs ahead of existing drag indices.
-        if self.library.queue.shuffled && self.library.queue.tracks.len() > previous_len {
+        if self.library.queue.shuffled && grew {
             self.cancel_queue_drag();
         }
         match result {
