@@ -932,6 +932,18 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
             );
             view.pending_advance = None;
 
+            view.previous(cx);
+            assert!(requests().is_empty(), "Previous must stay silent");
+            assert_eq!(view.library.queue.index, Some(1));
+            view.toggle_play(cx);
+            assert_eq!(
+                requests(),
+                [(0., false)],
+                "Previous must rewind the episode"
+            );
+
+            view.stop_playback(cx);
+            view.seek_current(34., cx);
             view.stop_playback(cx);
             assert_eq!(view.seek_position(), 34.);
             assert!(view.library.last_position.is_none());
