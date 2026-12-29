@@ -785,10 +785,16 @@ impl Music {
         }
         self.extend_autoplay(cx);
         self.prefetch_queue(cx);
-        // Wait for rapid skips to settle only when the previous song never
-        // started. History, explicit queue edits and checkpoints keep their priority.
-        if replacing_load && self.active_id.is_some() {
+        if self.active_id.is_some() && replacing_load {
             self.save_after_input();
+        } else if self.active_id.is_some() && self.account.is_none() && !self.library.pause_history
+        {
+            // A prepared song can start within the previous song's last checkpoint.
+            // Keep that deadline so Started can save the selection and history together.
+            self.shuffle_checkpoint = None;
+            if let Some(store) = &self.store {
+                store.save_with_checkpoint(&self.library);
+            }
         } else {
             self.save();
         }

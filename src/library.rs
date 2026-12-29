@@ -1208,6 +1208,10 @@ impl LibraryWriter {
         self.write_snapshot(library, SaveWhen::Now);
     }
 
+    pub fn save_with_checkpoint(&self, library: &Library) {
+        self.write_snapshot(library, SaveWhen::Checkpoint(Instant::now()));
+    }
+
     pub fn save_after_input(&self, library: &Library) {
         self.write_snapshot(library, SaveWhen::AfterInput(Instant::now()));
     }
@@ -1603,7 +1607,15 @@ mod tests {
             matches!(pending_save(), SaveWhen::Checkpoint(_)),
             "input must not postpone a checkpoint"
         );
+        let deadline = pending_save().deadline();
         library.queue.select(1);
+        writer.save_with_checkpoint(&library);
+        assert_eq!(
+            pending_save().deadline(),
+            deadline,
+            "selecting the next song must leave the checkpoint open for history"
+        );
+        library.record_play(&track("next"));
         writer.save(&library);
         writer.save_after_input(&library);
         library.volume = 55.;
@@ -1617,7 +1629,9 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert_eq!(index, Some(1), "the pending changes must be one write");
-        assert_eq!(Store::open(path.clone()).unwrap().1.volume, 55.);
+        let (_, saved) = Store::open(path.clone()).unwrap();
+        assert_eq!(saved.volume, 55.);
+        assert_eq!(saved.recent.first().unwrap().id, "next");
         assert_eq!(last_position.as_ref().map(|p| p.seconds), Some(125.));
 
         // The final stopped selection must survive a quit before input settles.
