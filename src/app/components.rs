@@ -281,7 +281,7 @@ impl ChipRow {
 impl RenderOnce for ChipRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, _| ChipRowFocus::default());
-        let (scroll, ringed, chips) = focus.update(cx, |focus, cx| {
+        let (scroll, focused, chips) = focus.update(cx, |focus, cx| {
             if let Some(handles) = self.handles {
                 focus.controls = handles;
             }
@@ -321,9 +321,9 @@ impl RenderOnce for ChipRow {
             if self.id == ElementId::from("home-filters") {
                 super::native_tests::layout::observe_home_chips(&focus.scroll, &focus.controls, cx);
             }
-            let ringed = focused.is_some() && window.last_input_was_keyboard();
-            (focus.scroll.clone(), ringed, chips)
+            (focus.scroll.clone(), focused, chips)
         });
+        let ringed = focused.is_some() && window.last_input_was_keyboard();
         let row = div()
             .id("chips")
             .flex_1()
@@ -337,7 +337,34 @@ impl RenderOnce for ChipRow {
             // first chip still lines up with the page.
             .when(ringed, |row| row.p(FOCUS_RING).m(-FOCUS_RING))
             .children(chips);
-        let mut container = div().id(self.id).min_w_0().flex().items_center().child(row);
+        let mut container = div()
+            .id(self.id)
+            .min_w_0()
+            .flex()
+            .items_center()
+            .when_some(focused, |container, index| {
+                // Before the row prepaints, its parent has the new width and
+                // the scroll handle still knows which chips were visible.
+                let inset = if ringed { FOCUS_RING } else { px(0.) };
+                container.child(
+                    canvas(
+                        move |bounds, window, _| {
+                            scrolling::keep_scroll_focus(
+                                window,
+                                &scroll,
+                                Axis::Horizontal,
+                                bounds.size.width + inset * 2.,
+                                inset,
+                                || Some(index),
+                            );
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .child(row);
         container.style().refine(&self.style);
         container
     }

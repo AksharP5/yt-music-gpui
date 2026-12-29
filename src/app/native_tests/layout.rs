@@ -1033,6 +1033,22 @@ fn tab_reveals_the_entire_chip_and_its_ring_without_spending_layout_space_on_it(
                         text.width
                     );
                 });
+                if width == 960. && index == 11 {
+                    ui.update(|_, win, _| win.resize(size(px(436.), px(560.))));
+                    ui.frame().await;
+                    ui.update(|_, win, cx| {
+                        let chips = cx.global::<HomeChips>();
+                        assert!(chips.handles[index].is_focused(win));
+                        let item =
+                            chips.scroll.bounds_for_item(index).unwrap() + chips.scroll.offset();
+                        assert!(
+                            item.right() + px(4.) <= chips.scroll.bounds().right() + px(0.5),
+                            "Tiling the window hid the focused chip"
+                        );
+                        win.resize(size(px(width), px(560.)));
+                    });
+                    ui.frame().await;
+                }
             }
             key(ui.window, ui.cx, "enter").await;
             ui.update(|view, _, _| {
