@@ -449,9 +449,11 @@ impl Music {
                 .bg(fill)
         };
         // A 2px line with a 12px knob, inside a 32px strip that takes the press.
+        let stop = self.player_bar.update(cx, |bar, _| bar.seek_stop(window));
         let seek = self
             .seek_slider(
-                div().id("mobile-seek"),
+                "mobile-seek",
+                &stop,
                 position,
                 transport.duration,
                 window,
@@ -463,14 +465,6 @@ impl Music {
             .w(px(column))
             .h(px(32.))
             .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.start_seek_drag(event.position, cx);
-                    cx.notify();
-                }),
-            )
             .child(
                 canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
                     .absolute()
@@ -487,6 +481,9 @@ impl Music {
                     .child(line(gpui::white().opacity(0.5), buffered))
                     .child(line(gpui::white(), progress)),
             )
+            .when(stop.focus == SliderFocus::Keyboard, |slider| {
+                slider.child(slider_ring(20., progress))
+            })
             .child(
                 div()
                     .absolute()

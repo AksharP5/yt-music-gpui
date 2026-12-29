@@ -1864,10 +1864,8 @@ pub(in crate::app) enum SliderFocus {
     Keyboard,
 }
 
-/// The web's keyboard focus for a slider: a circle of `rgb(144, 144, 144)` at 25%
-/// centered on the knob, 34px on the seek bar and 32px on the volume slider. Both
-/// sliders center their knob 16px down their 32px boxes.
-fn slider_ring(diameter: f32, ratio: f32) -> Div {
+/// All slider knobs sit 16px down their 32px hit area.
+pub(in crate::app) fn slider_ring(diameter: f32, ratio: f32) -> Div {
     div()
         .absolute()
         .top(px(16. - diameter / 2.))

@@ -118,6 +118,11 @@ impl SliderStop {
 }
 
 impl PlayerBar {
+    pub(super) fn seek_stop(&mut self, window: &Window) -> SliderStop {
+        self.seek.refresh(window);
+        self.seek.clone()
+    }
+
     pub(super) fn holds_fullscreen_open(&self, window: &Window, root: &FocusHandle) -> bool {
         if self.controls_expanded && window.viewport_size().width < px(COMPACT_BELOW) {
             return true;
@@ -167,7 +172,6 @@ impl Render for PlayerBar {
         let expanded = self.controls_expanded && width < COMPACT_BELOW;
         let focus = self.controls_focus.clone();
         let hover = self.seek_hover.map(|hover| hover.at);
-        self.seek.refresh(window);
         self.volume.refresh(window);
         // Like the web's, the volume slider stays shown while it has focus.
         let shown = if self.volume_hovered || self.volume.focus != SliderFocus::None {
@@ -182,7 +186,7 @@ impl Render for PlayerBar {
             window.request_animation_frame();
         }
         let sliders = Sliders {
-            seek: self.seek.clone(),
+            seek: self.seek_stop(window),
             volume: self.volume.clone(),
             volume_opacity: self.volume_fade.opacity(),
         };
@@ -474,17 +478,35 @@ impl Music {
         self.library.video && self.captions_track.is_some() && self.captions_track == self.active_id
     }
 
-    /// A seek bar as assistive technology meets it: a slider over the song's seconds that
-    /// reads its time and steps as the arrow keys do.
     pub(in crate::app) fn seek_slider(
         &self,
-        slider: Stateful<Div>,
+        id: &'static str,
+        stop: &SliderStop,
         position: f64,
         duration: f64,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        slider
+        let seek_focus = stop.handle.clone();
+        div()
+            .id(id)
+            .track_focus(&stop.handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    // A click focuses the slider on the web too, so the arrows then step it.
+                    window.focus(&seek_focus, cx);
+                    view.start_seek_drag(event.position, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                let Some(key) = SliderKey::parse(event) else {
+                    return;
+                };
+                cx.stop_propagation();
+                view.seek_key(key, cx);
+            }))
             .role(Role::Slider)
             .aria_label("Seek")
             .aria_min_numeric_value(0.)
@@ -755,7 +777,6 @@ impl Music {
                 );
         }
         let seek_bounds = self.seek_bounds.clone();
-        let seek_focus = sliders.seek.handle.clone();
         div()
             .id("player-bar")
             .group("player-bar")
@@ -771,13 +792,13 @@ impl Music {
             }))
             .child(
                 self.seek_slider(
-                    div().id("seek-track"),
+                    "seek-track",
+                    &sliders.seek,
                     position,
                     transport.duration,
                     window,
                     cx,
                 )
-                .track_focus(&sliders.seek.handle)
                 .absolute()
                 .top(px(-SEEK_OVERHANG))
                 .left_0()
@@ -785,22 +806,6 @@ impl Music {
                 .h(px(32.))
                 // Like the web's slider, the strip above the bar takes hover from the page under it.
                 .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        // A click focuses the slider on the web too, so the arrows then step it.
-                        window.focus(&seek_focus, cx);
-                        view.start_seek_drag(event.position, cx);
-                    }),
-                )
-                .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                    let Some(key) = SliderKey::parse(event) else {
-                        return;
-                    };
-                    cx.stop_propagation();
-                    view.seek_key(key, cx);
-                }))
                 .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                     let bounds = view.seek_bounds.get();
                     let next = SeekHover::at(
