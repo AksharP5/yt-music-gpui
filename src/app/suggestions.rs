@@ -65,15 +65,16 @@ impl Music {
     }
 
     fn refresh_suggestion_rows(&mut self) {
-        let start = self.playlist_rows_end();
-        self.list_rows.truncate(start);
-        if !self
+        if self
             .playlist_find
             .as_ref()
             .is_some_and(|find| find.filtering())
         {
-            self.append_suggestion_rows();
+            return;
         }
+        let start = self.playlist_rows_end();
+        self.list_rows.truncate(start);
+        self.append_suggestion_rows();
         self.detail_list
             .replace_tail(start, self.list_rows.len() - start);
     }
