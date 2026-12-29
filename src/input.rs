@@ -3,6 +3,7 @@
 
 use std::ops::{Range, RangeInclusive};
 
+use crate::app::{direction_mark, editor_rows};
 use crate::theme::Theme;
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
@@ -996,9 +997,71 @@ struct Row {
 impl Rows {
     fn single(line: ShapedLine, line_height: Pixels) -> Self {
         Self {
-            carets: vec![Carets::new(&line, &line.text)],
+            carets: vec![Carets::new(&line, &line.text, 0)],
             text: Lines::Single(line),
             line_height,
+        }
+    }
+
+    /// Shape logical rows separately. Asking GPUI to wrap a right-to-left
+    /// paragraph gives breaks in visual order, which can run backwards.
+    fn from_ranges(
+        text: &str,
+        ranges: Vec<Range<usize>>,
+        font_size: Pixels,
+        mut run: TextRun,
+        window: &Window,
+    ) -> Self {
+        let mut lines = Vec::with_capacity(ranges.len());
+        let mut rows = Vec::with_capacity(ranges.len());
+        let mut carets = Vec::with_capacity(ranges.len());
+        let mut directions = text
+            .split('\n')
+            .map(|p| unicode_bidi::get_base_direction(p) == unicode_bidi::Direction::Rtl);
+        let mut rtl = directions.next().unwrap_or_default();
+        for range in ranges {
+            let content = text.get(range.clone()).unwrap_or_default();
+            let mark = if content.is_empty() {
+                ""
+            } else {
+                direction_mark(content, rtl)
+            };
+            let line_text = if mark.is_empty() {
+                SharedString::new(content)
+            } else {
+                format!("{mark}{content}").into()
+            };
+            run.len = line_text.len();
+            let Some(line) = window
+                .text_system()
+                .shape_text(line_text, font_size, std::slice::from_ref(&run), None, None)
+                .ok()
+                .and_then(|mut lines| lines.pop())
+            else {
+                return Self::single(ShapedLine::default(), window.line_height());
+            };
+            let wrapped = text
+                .as_bytes()
+                .get(range.end)
+                .is_some_and(|&byte| byte != b'\n');
+            if !wrapped {
+                rtl = directions.next().unwrap_or_default();
+            }
+            carets.push(Carets::new(&line.unwrapped_layout, &line.text, mark.len()));
+            rows.push(Row {
+                line: lines.len(),
+                line_start: range.start,
+                start: range.start,
+                end: range.end,
+                start_x: px(0.),
+                wrapped,
+            });
+            lines.push(line);
+        }
+        Self {
+            text: Lines::Wrapped { lines, rows },
+            carets,
+            line_height: window.line_height(),
         }
     }
 
@@ -1037,7 +1100,7 @@ impl Rows {
         Self {
             carets: lines
                 .iter()
-                .map(|line| Carets::new(&line.unwrapped_layout, &line.text))
+                .map(|line| Carets::new(&line.unwrapped_layout, &line.text, 0))
                 .collect(),
             text: Lines::Wrapped { lines, rows },
             line_height,
@@ -1115,8 +1178,9 @@ impl Rows {
         let end = content.floor_char_boundary(row.end);
         if row.wrapped {
             content
-                .floor_char_boundary(end.saturating_sub(1))
-                .max(start)
+                .get(start..end)
+                .and_then(|line| line.grapheme_indices(true).next_back())
+                .map_or(start, |(index, _)| start + index)
         } else if content
             .as_bytes()
             .get(..=end)
@@ -1228,7 +1292,11 @@ impl Cluster {
 }
 
 impl Carets {
-    fn new(layout: &LineLayout, text: &str) -> Self {
+    fn new(layout: &LineLayout, text: &str, prefix: usize) -> Self {
+        let rtl = unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl;
+        // Direction marks added for display never become caret stops.
+        let text = text.get(prefix..).unwrap_or_default();
+        let len = layout.len - prefix;
         let starts: Vec<usize> = text
             .grapheme_indices(true)
             .map(|(start, _)| start)
@@ -1239,7 +1307,10 @@ impl Carets {
         };
         let mut clusters: Vec<Cluster> = Vec::new();
         for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
-            let start = grapheme(glyph.index);
+            let Some(offset) = glyph.index.checked_sub(prefix) else {
+                continue;
+            };
+            let start = grapheme(offset);
             clusters.push(Cluster {
                 range: start..start,
                 left: glyph.position.x,
@@ -1252,11 +1323,8 @@ impl Carets {
         clusters.sort_by_key(|cluster| (cluster.range.start, cluster.left));
         clusters.dedup_by_key(|cluster| cluster.range.start);
         for i in 0..clusters.len() {
-            clusters[i].range.end = clusters
-                .get(i + 1)
-                .map_or(layout.len, |next| next.range.start);
+            clusters[i].range.end = clusters.get(i + 1).map_or(len, |next| next.range.start);
         }
-        let rtl = unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl;
         let mut visual: Vec<_> = (0..clusters.len()).collect();
         visual.sort_by_key(|&i| clusters[i].left);
         for (slot, &i) in visual.iter().enumerate() {
@@ -1291,7 +1359,7 @@ impl Carets {
             clusters,
             rtl,
             width: layout.width,
-            len: layout.len,
+            len,
         }
     }
 
@@ -1396,6 +1464,11 @@ impl Element for TextElement {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
+            if let Some(width) = width
+                && let Some(rows) = editor_rows(&text, &text_style, width, window)
+            {
+                return size(width, line_height * rows.len().clamp(1, MAX_ROWS) as f32);
+            }
             let run = TextRun {
                 len: text.len(),
                 font: font.clone(),
@@ -1446,7 +1519,11 @@ impl Element for TextElement {
         };
         let run = text_run(display_text.len());
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let rows = if input.multiline {
+        let rows = if input.multiline
+            && let Some(ranges) = editor_rows(&display_text, &style, bounds.size.width, window)
+        {
+            Rows::from_ranges(&display_text, ranges, font_size, run, window)
+        } else if input.multiline {
             let lines = window
                 .text_system()
                 .shape_text(
@@ -2034,6 +2111,11 @@ mod tests {
     /// Ten-pixel glyphs in their screen positions, returned in text order as
     /// GPUI can do for a right-to-left line on Linux.
     fn shaped(text: &str, screen_order: &[usize]) -> super::Carets {
+        shaped_after_mark("", text, screen_order)
+    }
+
+    /// The same, for a line drawn after a direction mark that the text doesn't contain.
+    fn shaped_after_mark(mark: &str, text: &str, screen_order: &[usize]) -> super::Carets {
         use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
         let mut glyphs: Vec<_> = screen_order
             .iter()
@@ -2041,7 +2123,7 @@ mod tests {
             .map(|(slot, &index)| ShapedGlyph {
                 id: GlyphId(0),
                 position: point(px(10. * slot as f32), px(0.)),
-                index,
+                index: mark.len() + index,
                 is_emoji: false,
             })
             .collect();
@@ -2052,10 +2134,10 @@ mod tests {
                 font_id: FontId(0),
                 glyphs,
             }],
-            len: text.len(),
+            len: mark.len() + text.len(),
             ..Default::default()
         };
-        super::Carets::new(&layout, text)
+        super::Carets::new(&layout, &format!("{mark}{text}"), mark.len())
     }
 
     #[test]
@@ -2095,6 +2177,21 @@ mod tests {
         assert_eq!(carets.x(0), px(50.), "The start is on the right");
         assert_eq!(carets.x(7), px(0.), "The end is on the left");
         assert_eq!(carets.x(6), px(10.), "Latin letters keep their own order");
+
+        // "ab אב cd" in a right-to-left paragraph: c d, the space, ב א, the space, a b.
+        let carets = shaped_after_mark("\u{200F}", "ab אב cd", &[8, 9, 7, 5, 3, 2, 0, 1]);
+        assert_eq!(carets.x(10), px(0.), "The mark doesn't hide the line's end");
+    }
+
+    #[test]
+    fn caret_beside_a_letter_drawn_with_two_glyphs_clears_both() {
+        use gpui::px;
+        // "שׁל": ל, then the dot of שׁ, then its letter.
+        let carets = shaped("שׁל", &[4, 2, 0]);
+        assert_eq!(
+            [0, 4, 6].map(|index| carets.x(index)),
+            [30., 10., 0.].map(px)
+        );
     }
 
     #[cfg(target_os = "macos")]

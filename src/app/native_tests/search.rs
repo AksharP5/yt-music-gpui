@@ -901,16 +901,17 @@ fn a_multi_line_field_wraps_and_moves_by_row() -> anyhow::Result<()> {
 fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()> {
     use crate::account::{Command, Mutation};
     use crate::catalog::BrowseLink;
-    const DESCRIPTION: &str = "First line\nSecond line, long enough to wrap in the dialog's description box in a café\r\n\nLast line";
+    const REST: &str = "\nSecond line, long enough to wrap in the dialog's description box in a café\r\n\nLast line";
 
     check_cache_window(async |mut ui| {
+        let first = "יום חדש על חוף הים.  הדרך עוברת לצד הגבעות. ".repeat(12);
         let (sender, commands) = async_channel::unbounded();
         ui.update(|view, window, cx| {
             view.account_commands = sender;
             view.route = Route::Browse(BrowseLink::new("VLlines", "Lines"));
             view.page = crate::app::sync::tests::page(0, false);
             view.page.title = "Lines".into();
-            view.page.description = DESCRIPTION.into();
+            view.page.description = format!("{first}{REST}");
             view.page.editable = true;
             view.page.privacy = Some("PRIVATE".into());
             view.rebuild_rows();
@@ -921,6 +922,17 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
         for keystroke in [
             "tab", "home", "up", "up", "end", "x", "down", "down", "end", "enter", "o", "k",
             "enter",
+        ] {
+            ui.key(keystroke).await;
+        }
+        // Move to the start of the third wrapped row of the Hebrew paragraph.
+        for keystroke in [
+            crate::input::secondary!("a"),
+            "left",
+            "down",
+            "down",
+            "home",
+            "y",
         ] {
             ui.key(keystroke).await;
         }
@@ -935,9 +947,15 @@ fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()
         let Mutation::EditPlaylist { description, .. } = *mutation else {
             panic!("Expected a playlist edit")
         };
+        assert!(
+            description.find('y').is_some_and(|at| at > 0
+                && at < first.len()
+                && description.as_bytes()[at - 1] == b' '),
+            "The third row must start inside the Hebrew paragraph, at a word boundary"
+        );
         assert_eq!(
-            description,
-            format!("{}\nok\n", DESCRIPTION.replace("\r\n", "x\r\n")),
+            description.replacen('y', "", 1),
+            format!("{first}{}\nok\n", REST.replace("\r\n", "x\r\n")),
             "End and insertion must keep the existing CRLF break intact"
         );
     })
