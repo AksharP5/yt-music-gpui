@@ -1755,8 +1755,14 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                 },
                 cx,
             );
-            view.seek_current(300., cx);
             requests();
+            view.seek_current(300., cx);
+            view.seek_current(300., cx);
+            assert_eq!(
+                requests(),
+                [(300., false)],
+                "the same seek must not restart a pending load"
+            );
             let track_id = started(view, cx);
             view.player_event(
                 PlayerEvent::StreamInterrupted {

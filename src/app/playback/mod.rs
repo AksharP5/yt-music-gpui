@@ -618,6 +618,10 @@ impl Music {
             return;
         };
         if matches!(self.playback, Playback::Loading { .. }) {
+            // Key repeat at 0:00 must not keep replacing the same in-flight load.
+            if seconds == displayed {
+                return;
+            }
             let previous = self.position;
             let pending = self.pending_seek.take();
             self.position = seconds;
