@@ -708,7 +708,20 @@ impl Music {
             self.reset_radio();
         }
         self.notice = None;
-        self.cancel_playback_lookup();
+        // The restored queue can already be fetching this recording. A second
+        // request would wait behind the first and discard its response.
+        let keep_details = self.account.is_none()
+            && watch_mode == WatchMode::Details
+            && matches!(
+                self.watch_pending.as_ref().map(|pending| &pending.request),
+                Some(PlaybackQuery::Watch { track: pending, mode: WatchMode::Details })
+                    if pending.as_ref() == &track
+            );
+        if keep_details {
+            self.drop_song_link();
+        } else {
+            self.cancel_playback_lookup();
+        }
         let replacing_load = matches!(self.playback, Playback::Loading { .. })
             && self.active_id.is_some()
             && self.active_id != self.history_track;
@@ -740,12 +753,7 @@ impl Music {
                 self.playback = Playback::loading(paused);
                 self.position = start;
                 self.error = None;
-                let same_song = watch_mode == WatchMode::Details
-                    && self
-                        .now_playing
-                        .as_ref()
-                        .and_then(|watch| watch.current.as_ref())
-                        .is_some_and(|current| current.id == track.id);
+                let same_song = watch_mode == WatchMode::Details && self.current_watch().is_some();
                 if !same_song {
                     self.now_playing = None;
                     self.autoplay_seeded = false;
@@ -755,7 +763,7 @@ impl Music {
                     }
                 }
                 // An account's rating and saved position can change between plays.
-                if !same_song || self.account.is_some() {
+                if !keep_details && (!same_song || self.account.is_some()) {
                     self.playback_request(
                         PlaybackQuery::Watch {
                             track: Box::new(track),
