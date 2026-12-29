@@ -1033,28 +1033,38 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
             );
             view.desktop_event(crate::media_controls::Event::Pause, cx);
 
-            // Quitting before the save delay expires keeps the last confirmed seek.
-            let (store, _) = Store::load().unwrap();
-            store.save(&view.library).unwrap();
-            view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
-            for seconds in [28., 30.] {
-                view.seek_current(seconds, cx);
-                let seek = view.pending_seek.unwrap();
-                view.player_event(
-                    PlayerEvent::SeekFinished {
-                        track_id: seek.track_id,
-                        revision: seek.revision,
-                        result: Ok(seconds),
-                    },
-                    cx,
+            // Check the actual checkpoint before a clean shutdown can replace it.
+            for (seeks, expected) in [([28., 30.], Some(30.)), ([12., 0.], None)] {
+                let (store, _) = Store::load().unwrap();
+                store.save(&view.library).unwrap();
+                view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
+                for seconds in seeks {
+                    view.seek_current(seconds, cx);
+                    let seek = view.pending_seek.unwrap();
+                    view.player_event(
+                        PlayerEvent::SeekFinished {
+                            track_id: seek.track_id,
+                            revision: seek.revision,
+                            result: Ok(seconds),
+                        },
+                        cx,
+                    );
+                }
+                drop(view.store.take());
+                let (_, saved) = Store::load().unwrap();
+                let episode = saved.queue.current().unwrap();
+                assert_eq!(
+                    saved.positions.get("guest", episode),
+                    expected.unwrap_or(0.)
+                );
+                assert_eq!(
+                    saved
+                        .last_position
+                        .map(|last| (last.track_id, last.seconds)),
+                    expected.map(|seconds| (episode.id.clone(), seconds)),
+                    "queue and episode must resume together"
                 );
             }
-            drop(view.store.take());
-            let (_, saved) = Store::load().unwrap();
-            assert_eq!(
-                saved.positions.get("guest", saved.queue.current().unwrap()),
-                30.
-            );
 
             view.seek_current(32., cx);
             view.set_audio_quality(AudioQuality::Low, cx);
