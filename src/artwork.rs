@@ -120,17 +120,43 @@ impl LoadedArtwork {
         &self.request.url
     }
 
-    pub fn is_loaded(&self) -> bool {
-        self.image.is_some()
-    }
-
     pub fn is_wash(&self) -> bool {
         matches!(self.request.resolution, Resolution::Wash)
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Visible,
+    Nearby,
+    // The row came into view during its disk lookup.
+    Promoted,
+}
+
+struct Job {
+    request: ArtworkRequest,
+    disk_only: bool,
+}
+
+impl Job {
+    fn load(self, disk: &DiskCache) -> LoadedArtwork {
+        let client = || {
+            if self.disk_only {
+                None
+            } else {
+                CLIENT.as_ref()
+            }
+        };
+        let image = load(client, &self.request, disk).map(Arc::new);
+        LoadedArtwork {
+            request: self.request,
+            image,
+        }
+    }
+}
+
 struct RequestQueueState {
-    items: VecDeque<ArtworkRequest>,
+    items: VecDeque<Job>,
     closed: bool,
 }
 
@@ -158,23 +184,23 @@ impl RequestQueue {
     }
 
     /// Returns the request it dropped to make room.
-    fn push(&self, request: ArtworkRequest) -> Option<ArtworkRequest> {
+    fn push(&self, job: Job) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let evicted = if state.items.len() >= REQUEST_QUEUE_CAPACITY {
             state.items.pop_front()
         } else {
             None
         };
-        state.items.push_back(request);
+        state.items.push_back(job);
         self.available.notify_one();
-        evicted
+        evicted.map(|job| job.request)
     }
 
-    fn pop_blocking(&self, idle: &AtomicUsize) -> Option<ArtworkRequest> {
+    fn pop_blocking(&self, idle: &AtomicUsize) -> Option<Job> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(request) = state.items.pop_back() {
-                return Some(request);
+            if let Some(job) = state.items.pop_back() {
+                return Some(job);
             }
             if state.closed {
                 return None;
@@ -190,7 +216,7 @@ impl RequestQueue {
 
     fn clear(&self) -> Vec<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.items.drain(..).collect()
+        state.items.drain(..).map(|job| job.request).collect()
     }
 
     fn close(&self) {
@@ -207,6 +233,7 @@ impl RequestQueue {
             .unwrap_or_else(PoisonError::into_inner)
             .items
             .pop_back()
+            .map(|job| job.request)
     }
 
     #[cfg(test)]
@@ -222,10 +249,16 @@ struct WorkerPool {
     idle: Arc<AtomicUsize>,
 }
 
+impl WorkerPool {
+    fn has_idle_worker(&self, queue: &RequestQueue) -> bool {
+        self.idle.load(Ordering::Acquire) > queue.len()
+    }
+}
+
 pub struct Artwork {
     queue: Arc<RequestQueue>,
     pool: Option<WorkerPool>,
-    pending: HashSet<ArtworkRequest>,
+    pending: HashMap<ArtworkRequest, Pending>,
     cache: HashMap<String, HashMap<Resolution, CachedArtwork>>,
     cache_entries: usize,
     cache_bytes: usize,
@@ -281,7 +314,7 @@ impl Artwork {
                     spawned: 0,
                     idle: Arc::new(AtomicUsize::new(0)),
                 }),
-                pending: HashSet::new(),
+                pending: HashMap::new(),
                 cache: HashMap::new(),
                 cache_entries: 0,
                 cache_bytes: 0,
@@ -302,7 +335,7 @@ impl Artwork {
         if pool.spawned >= WORKERS {
             return true;
         }
-        if pool.idle.load(Ordering::Acquire) > self.queue.len() {
+        if pool.has_idle_worker(&self.queue) {
             return true;
         }
         let worker_index = pool.spawned;
@@ -313,19 +346,11 @@ impl Artwork {
         if thread::Builder::new()
             .name(format!("artwork-{worker_index}"))
             .spawn(move || {
-                while let Some(request) = queue.pop_blocking(&idle) {
-                    let image = load(
-                        || CLIENT.as_ref(),
-                        &request,
-                        disk.get_or_init(|| {
-                            DiskCache::new(crate::dirs::cache().map(|cache| cache.join("artwork")))
-                        }),
-                    )
-                    .map(Arc::new);
-                    if results
-                        .send_blocking(LoadedArtwork { request, image })
-                        .is_err()
-                    {
+                while let Some(job) = queue.pop_blocking(&idle) {
+                    let disk = disk.get_or_init(|| {
+                        DiskCache::new(crate::dirs::cache().map(|cache| cache.join("artwork")))
+                    });
+                    if results.send_blocking(job.load(disk)).is_err() {
                         break;
                     }
                 }
@@ -386,6 +411,41 @@ impl Artwork {
         )
     }
 
+    /// Decode adjacent covers only from disk, without starting workers or downloads.
+    pub fn preload(&mut self, url: &str, size: Size<Pixels>) {
+        let resolution = Resolution::cover(size, self.scale);
+        if self.cache_bytes == 0
+            || self
+                .cache
+                .get(url)
+                .is_some_and(|sizes| sizes.contains_key(&resolution))
+            || self
+                .pool
+                .as_ref()
+                .is_none_or(|pool| !pool.has_idle_worker(&self.queue))
+        {
+            return;
+        }
+        let request = ArtworkRequest {
+            url: url.to_owned(),
+            resolution,
+        };
+        if !self.pending.contains_key(&request) {
+            self.enqueue(request, Pending::Nearby);
+        }
+    }
+
+    fn enqueue(&mut self, request: ArtworkRequest, kind: Pending) {
+        let job = Job {
+            request: request.clone(),
+            disk_only: kind == Pending::Nearby,
+        };
+        if let Some(evicted) = self.queue.push(job) {
+            self.pending.remove(&evicted);
+        }
+        self.pending.insert(request, kind);
+    }
+
     fn get_resolution(&mut self, url: &str, resolution: Resolution) -> Option<Arc<RenderImage>> {
         let mut expired = false;
         if let Some(cached) = self
@@ -421,11 +481,12 @@ impl Artwork {
             url: url.to_owned(),
             resolution,
         };
-        if !self.pending.contains(&request) && self.ensure_worker() {
-            if let Some(evicted) = self.queue.push(request.clone()) {
-                self.pending.remove(&evicted);
+        if let Some(pending) = self.pending.get_mut(&request) {
+            if *pending == Pending::Nearby {
+                *pending = Pending::Promoted;
             }
-            self.pending.insert(request);
+        } else if self.ensure_worker() {
+            self.enqueue(request, Pending::Visible);
         }
         None
     }
@@ -433,6 +494,12 @@ impl Artwork {
     pub fn cancel_pending(&mut self) {
         for request in self.queue.clear() {
             self.pending.remove(&request);
+        }
+        // A disk read in flight can finish, but a page we left no longer needs a download.
+        for kind in self.pending.values_mut() {
+            if *kind == Pending::Promoted {
+                *kind = Pending::Nearby;
+            }
         }
     }
 
@@ -444,9 +511,18 @@ impl Artwork {
         self.cache_bytes = 0;
     }
 
+    pub fn needs_redraw(&self, loaded: &LoadedArtwork) -> bool {
+        loaded.image.is_some()
+            && !matches!(self.pending.get(&loaded.request), Some(Pending::Nearby))
+    }
+
     pub fn insert(&mut self, loaded: LoadedArtwork) -> Vec<Arc<RenderImage>> {
         let mut evicted = Vec::new();
-        self.pending.remove(&loaded.request);
+        let pending = self.pending.remove(&loaded.request);
+        if pending == Some(Pending::Promoted) && loaded.image.is_none() {
+            self.enqueue(loaded.request, Pending::Visible);
+            return evicted;
+        }
         let bytes = loaded.image.as_ref().map_or(0, |image| {
             (0..image.frame_count())
                 .filter_map(|frame| image.as_bytes(frame))
@@ -467,7 +543,13 @@ impl Artwork {
                     }
                 }
                 None => CachedArtwork::Failed {
-                    retry_at: Instant::now() + Duration::from_secs(30),
+                    // Remember disk misses across repaints, but let a visible row
+                    // request a download immediately.
+                    retry_at: if pending == Some(Pending::Nearby) {
+                        Instant::now()
+                    } else {
+                        Instant::now() + Duration::from_secs(30)
+                    },
                     last_used,
                 },
             },
@@ -1221,7 +1303,7 @@ mod tests {
             Artwork {
                 queue: queue.clone(),
                 pool: None,
-                pending: HashSet::new(),
+                pending: HashMap::new(),
                 cache: HashMap::new(),
                 cache_entries: 0,
                 cache_bytes: 0,
@@ -1379,8 +1461,8 @@ mod tests {
         }
         artwork.get("new-page", edge(48.));
         assert_eq!(queued.len(), 64);
-        assert!(artwork.pending.contains(&request("new-page", ROW)));
-        assert!(!artwork.pending.contains(&request("old-page-0", ROW)));
+        assert!(artwork.pending.contains_key(&request("new-page", ROW)));
+        assert!(!artwork.pending.contains_key(&request("old-page-0", ROW)));
 
         artwork.cancel_pending();
         assert!(queued.is_empty());
@@ -1399,7 +1481,7 @@ mod tests {
             request: in_flight[0].clone(),
             image: None,
         });
-        assert!(!artwork.pending.contains(&in_flight[0]));
+        assert!(!artwork.pending.contains_key(&in_flight[0]));
         artwork.get("old-page-0", edge(48.));
         assert_eq!(queued.try_pop().unwrap().url, "old-page-0");
     }
@@ -1421,9 +1503,9 @@ mod tests {
         artwork.get("visible-latest-a", edge(48.));
         artwork.get("visible-latest-b", edge(48.));
         assert_eq!(queued.len(), REQUEST_QUEUE_CAPACITY);
-        assert!(!artwork.pending.contains(&request("row-0", ROW)));
-        assert!(!artwork.pending.contains(&request("row-1", ROW)));
-        assert!(artwork.pending.contains(&request("row-2", ROW)));
+        assert!(!artwork.pending.contains_key(&request("row-0", ROW)));
+        assert!(!artwork.pending.contains_key(&request("row-1", ROW)));
+        assert!(artwork.pending.contains_key(&request("row-2", ROW)));
         assert_eq!(queued.try_pop().unwrap().url, "visible-latest-b");
         assert_eq!(queued.try_pop().unwrap().url, "visible-latest-a");
         assert_eq!(
@@ -1433,7 +1515,7 @@ mod tests {
 
         // An evicted oldest row can be requested again once it scrolls back into view.
         artwork.get("row-0", edge(48.));
-        assert!(artwork.pending.contains(&request("row-0", ROW)));
+        assert!(artwork.pending.contains_key(&request("row-0", ROW)));
         assert_eq!(queued.try_pop().unwrap().url, "row-0");
 
         // Closing the queue via Artwork::drop wakes waiting workers cleanly.
@@ -1719,7 +1801,7 @@ mod tests {
         let image = image.unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (2048, 1152));
-        assert!(artwork.pending.contains(&request));
+        assert!(artwork.pending.contains_key(&request));
         artwork.insert(LoadedArtwork {
             request,
             image: Some(Arc::new(image)),
@@ -2417,6 +2499,71 @@ mod tests {
             );
         }
         assert!(artwork.pool.as_ref().unwrap().spawned <= WORKERS);
+    }
+
+    fn artwork_with_idle_worker() -> Artwork {
+        let (mut artwork, _loaded) = Artwork::new();
+        let pool = artwork.pool.as_mut().unwrap();
+        pool.spawned = 1;
+        pool.idle.store(1, Ordering::Release);
+        artwork.insert(LoadedArtwork {
+            request: request("visible", ROW),
+            image: Some(image(48, 48)),
+        });
+        artwork
+    }
+
+    #[test]
+    fn scrolling_onto_a_nearby_cover_uses_one_lookup_and_only_downloads_on_a_miss() {
+        let mut artwork = artwork_with_idle_worker();
+        let queue = artwork.queue.clone();
+        let next = || queue.state.lock().unwrap().items.pop_back().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let disk = DiskCache::new(Some(directory.path().to_owned()));
+        let url = "https://lh3.googleusercontent.com/cover";
+        disk.write(&format!("{:x}", Sha1::digest(url.as_bytes())), &png(48, 48));
+
+        artwork.preload(url, edge(48.));
+        let job = next();
+        assert!(job.disk_only);
+        artwork.get(url, edge(48.));
+        assert!(queue.is_empty(), "the row can use the lookup in flight");
+        let loaded = job.load(&disk);
+        assert!(artwork.needs_redraw(&loaded));
+        artwork.insert(loaded);
+        assert!(artwork.get(url, edge(48.)).is_some());
+
+        let missing = "https://lh3.googleusercontent.com/missing";
+        artwork.preload(missing, edge(48.));
+        let job = next();
+        assert!(job.disk_only);
+        artwork.get(missing, edge(48.));
+        artwork.insert(job.load(&disk));
+        let download = next();
+        assert!(!download.disk_only);
+        assert_eq!(download.request.url, missing);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn leaving_a_list_does_not_start_a_download_or_suppress_the_next_visible_request() {
+        let mut artwork = artwork_with_idle_worker();
+        let url = "https://lh3.googleusercontent.com/not-on-disk";
+        artwork.preload(url, edge(48.));
+        let request = artwork.queue.try_pop().unwrap();
+        artwork.get(url, edge(48.));
+        artwork.cancel_pending();
+        artwork.insert(LoadedArtwork {
+            request,
+            image: None,
+        });
+        artwork.preload(url, edge(48.));
+        assert!(
+            artwork.queue.is_empty(),
+            "a disk miss must not repeat on every repaint"
+        );
+        artwork.get(url, edge(48.));
+        assert_eq!(artwork.queue.try_pop().unwrap().url, url);
     }
 
     #[test]

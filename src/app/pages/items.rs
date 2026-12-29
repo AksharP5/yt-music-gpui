@@ -467,7 +467,52 @@ pub(in crate::app) fn card_title_line(
         .child(title)
 }
 
+fn thumbnail_size(edge: f32, wide: bool) -> Size<Pixels> {
+    size(px(edge), px(if wide { edge * 9. / 16. } else { edge }))
+}
+
+pub(in crate::app) fn preload_rows<'a>(
+    artwork: &mut Artwork,
+    visible: std::ops::Range<usize>,
+    edge: f32,
+    track: impl Fn(usize) -> Option<&'a Track>,
+) {
+    let before = visible.start.saturating_sub(2)..visible.start;
+    let after = visible.end..visible.end + 2;
+    for song in before.chain(after).filter_map(track) {
+        if let Some(url) = &song.thumbnail {
+            artwork.preload(url, thumbnail_size(edge, song.details.wide_thumbnail));
+        }
+    }
+}
+
 impl Music {
+    pub(super) fn preload_list_covers(&mut self, visible: std::ops::Range<usize>, window: &Window) {
+        let grouped = self.grouped_rows();
+        if (!grouped && !self.flat_list()) || self.route.is_podcast_show() {
+            return;
+        }
+        let style = self.row_style(self.page_layout(window), true);
+        if style == RowStyle::Album {
+            return;
+        }
+        let header = usize::from(self.detail_list.inline_header);
+        preload_rows(&mut self.artwork, visible, style.thumbnail(), |row| {
+            let index = if grouped {
+                let ListRow::Item(index) = self.list_rows.get(row.checked_sub(header)?)? else {
+                    return None;
+                };
+                *index
+            } else {
+                row
+            };
+            self.rows
+                .get(&self.page.shelves, index)?
+                .track()
+                .filter(|track| !track.details.unavailable)
+        });
+    }
+
     /// A row thumbnail that swaps to a play glyph while its row is hovered, or
     /// while it holds keyboard focus when `focused` is set, as on the web.
     /// Video and episode frames keep 16:9 instead of being cropped square.
@@ -480,8 +525,8 @@ impl Music {
         group: Option<&'static str>,
         focused: bool,
     ) -> Div {
-        let height = if wide { edge * 9. / 16. } else { edge };
-        let image = url.and_then(|url| self.artwork.get(url, size(px(edge), px(height))));
+        let frame_size = thumbnail_size(edge, wide);
+        let image = url.and_then(|url| self.artwork.get(url, frame_size));
         let radius = shape.radius(edge);
         let frame = div()
             .size(px(edge))
@@ -494,8 +539,8 @@ impl Music {
             // The web rounds the square frame, leaving letterboxed video corners square.
             Some(image) => frame.child(
                 img(image)
-                    .w(px(edge))
-                    .h(px(height))
+                    .w(frame_size.width)
+                    .h(frame_size.height)
                     .when(!wide, |image| image.rounded(px(radius)))
                     .when(wide && edge == 48., |image| image.mt(px(1.)))
                     .object_fit(ObjectFit::Cover),
@@ -1993,6 +2038,26 @@ impl Music {
         )
     }
 
+    fn row_style(&self, page: PageLayout, track: bool) -> RowStyle {
+        if self.route.is_artist() || self.song_table() {
+            // Below 936px the web stacks Top songs' columns under the title.
+            if page.tier == Tier::Narrow {
+                RowStyle::ArtistStacked
+            } else {
+                RowStyle::ArtistTable
+            }
+        } else if matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")) && track
+        {
+            RowStyle::Album
+        } else if self.page.header.is_some() {
+            RowStyle::Playlist
+        } else if matches!(self.route, Route::Search(_)) {
+            RowStyle::Search
+        } else {
+            RowStyle::List
+        }
+    }
+
     pub(in crate::app) fn row(
         &mut self,
         index: usize,
@@ -2013,23 +2078,7 @@ impl Music {
         let track = item.track().is_some();
         let page = self.page_layout(window);
         let song_table = self.song_table();
-        let style = if self.route.is_artist() || song_table {
-            // Below 936px the web stacks Top songs' columns under the title.
-            if page.tier == Tier::Narrow {
-                RowStyle::ArtistStacked
-            } else {
-                RowStyle::ArtistTable
-            }
-        } else if matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")) && track
-        {
-            RowStyle::Album
-        } else if self.page.header.is_some() {
-            RowStyle::Playlist
-        } else if matches!(self.route, Route::Search(_)) {
-            RowStyle::Search
-        } else {
-            RowStyle::List
-        };
+        let style = self.row_style(page, track);
         let divider = track
             && if song_table {
                 index + 1 < self.rows.len()
