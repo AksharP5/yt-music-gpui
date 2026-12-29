@@ -163,6 +163,10 @@ impl Music {
         }
     }
 
+    fn queue_thumbnail_edge(&self) -> f32 {
+        if self.mobile_layout { 48. } else { 32. }
+    }
+
     fn up_next_row_height(&self) -> f32 {
         if self.mobile_layout {
             PHONE_ROW_HEIGHT
@@ -254,6 +258,22 @@ impl Music {
                                 view.retarget_queue_row();
                                 let text = up_next_text(window);
                                 let layout = view.up_next_layout();
+                                // GPUI also requests row zero alone to measure the list.
+                                if range.len() > 1 {
+                                    let edge = view.queue_thumbnail_edge();
+                                    pages::items::preload_rows(
+                                        &mut view.artwork,
+                                        range.clone(),
+                                        edge,
+                                        |row| match layout.row(row) {
+                                            UpNextRow::Queued(i) => {
+                                                view.library.queue.tracks.get(i).map(AsRef::as_ref)
+                                            }
+                                            UpNextRow::Autoplay(i) => view.autoplay_tracks.get(i),
+                                            _ => None,
+                                        },
+                                    );
+                                }
                                 view.queue_focus
                                     .retain(range.clone(), window, |stop| layout.stop_row(stop));
                                 range
@@ -949,7 +969,7 @@ impl Music {
         let phone = self.mobile_layout;
         let art = self.row_thumbnail(
             track.thumbnail.as_deref(),
-            if phone { 48. } else { 32. },
+            self.queue_thumbnail_edge(),
             ArtworkShape::Rounded(2.),
             track.details.wide_thumbnail,
             None,

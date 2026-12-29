@@ -326,7 +326,7 @@ impl Music {
                     for item in
                         std::iter::once(first).chain(std::iter::from_fn(|| loaded.try_recv().ok()))
                     {
-                        if item.is_loaded() {
+                        if view.artwork.needs_redraw(&item) {
                             batch_targets.merge(view.artwork_targets(
                                 item.url(),
                                 item.is_wash(),

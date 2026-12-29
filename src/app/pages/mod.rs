@@ -1062,6 +1062,11 @@ impl Music {
             .estimate
             .apply(&self.detail_list.state, window);
         self.detail_list.sync_attached_focus(window, cx);
+        self.detail_list.state.set_scroll_handler(cx.listener(
+            |view, event: &gpui::ListScrollEvent, window, _| {
+                view.preload_list_covers(event.visible_range.clone(), window);
+            },
+        ));
         self.scroll_areas.page = Some(Scroller::List(self.detail_list.state.clone()));
         // GPUI appends a focused offscreen row after the visible rows. List padding
         // would expose it as a duplicate, so reserve the toolbar space on the last row.
