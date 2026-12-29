@@ -857,6 +857,14 @@ impl WriterState {
         }
     }
 
+    fn mark_used(&mut self, key: CacheKey) {
+        if let Some(at) = self.browse_lru.iter().position(|(entry, _)| *entry == key)
+            && let Some(entry) = self.browse_lru.remove(at)
+        {
+            self.browse_lru.push_back(entry);
+        }
+    }
+
     fn index_remove(&mut self, key: CacheKey) {
         self.index_entries.remove(&key);
         if matches!(key, CacheKey::Browse(_)) {
@@ -1376,10 +1384,16 @@ fn record_read_outcome<T>(
     key: CacheKey,
     outcome: &ReadOutcome<T>,
 ) {
+    let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(generation) = generation else {
+        // The writer was busy, so the index may already be ahead of what was read.
+        if matches!(outcome, ReadOutcome::Hit { .. })
+            && state.index_scope.as_deref() == Some(scope.as_str())
+        {
+            state.mark_used(key);
+        }
         return;
     };
-    let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
     if state.generation != generation || state.latest_op(key).is_some() {
         return;
     }
@@ -1543,7 +1557,7 @@ fn run_writer(shared: &SharedCache) {
 
         let mut trash_to_remove = None;
         {
-            let _io = shared
+            let io = shared
                 .io_lock
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
@@ -1634,6 +1648,8 @@ fn run_writer(shared: &SharedCache) {
                     }
                 }
             }
+            // Whoever `flush` wakes must find the cache free to read.
+            drop(io);
             state.in_flight = None;
             state.busy = false;
             if state.pending.is_empty() && state.trash.is_empty() {
@@ -3067,8 +3083,11 @@ mod tests {
             cache.save_page(scope.clone(), key(index), &playlist_page("Playlist"), None);
             cache.flush();
         }
-        // Reading the oldest entry makes the second oldest the next to go.
+        // Reading the two oldest entries, one of them during a write, makes the third the next to go.
+        let writing = cache.shared.as_ref().unwrap().io_lock.lock().unwrap();
         assert!(cache.load_page(&scope, key(0)).is_some());
+        drop(writing);
+        assert!(cache.load_page(&scope, key(1)).is_some());
         cache.save_page(
             scope.clone(),
             key(MAX_BROWSE_ENTRIES),
@@ -3077,19 +3096,27 @@ mod tests {
         );
         cache.flush();
         assert!(cache.has_entry(&scope, key(0)));
-        assert!(!cache.has_entry(&scope, key(1)));
-        assert!(!pages_dir.join(&*key(1).filename()).exists());
+        assert!(cache.has_entry(&scope, key(1)));
+        assert!(!cache.has_entry(&scope, key(2)));
+        assert!(!pages_dir.join(&*key(2).filename()).exists());
         assert!(cache.has_entry(&scope, key(MAX_BROWSE_ENTRIES)));
 
         // Home, Explore, Library and the sidebar never count against the browse budget.
         cache.save_page(scope.clone(), CacheKey::Home, &sample_home_page(), None);
         cache.save_page(scope.clone(), CacheKey::Explore, &sample_home_page(), None);
         cache.flush();
-        assert!(cache.has_entry(&scope, key(2)));
+        assert!(cache.has_entry(&scope, key(3)));
         drop(cache);
 
-        // After a restart the oldest write goes first. The read above left key 0 unwritten;
+        // After a restart the oldest write goes first. The reads above left key 0 unwritten;
         // the app rewrites every page it opens once the page revalidates.
+        // Windows can give pages saved close together the same time, so set it.
+        fs::File::options()
+            .write(true)
+            .open(pages_dir.join(&*key(0).filename()))
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
         let reloaded = PageCache::open_in(pages_dir.clone());
         reloaded.flush();
         let newer = key(MAX_BROWSE_ENTRIES + 1);
@@ -3097,7 +3124,7 @@ mod tests {
         reloaded.flush();
         assert!(!reloaded.has_entry(&scope, key(0)));
         assert!(!pages_dir.join(&*key(0).filename()).exists());
-        assert!(reloaded.has_entry(&scope, key(2)));
+        assert!(reloaded.has_entry(&scope, key(3)));
         let browse_files = fs::read_dir(&pages_dir)
             .unwrap()
             .flatten()
