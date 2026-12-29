@@ -13,8 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(in crate::app) async fn wait_for_presented_frame(
-    window: WindowHandle<Music>,
+pub(in crate::app) async fn wait_for_presented_frame<V: 'static>(
+    window: WindowHandle<V>,
     cx: &mut AsyncApp,
 ) {
     let (sender, received) = async_channel::bounded(1);
@@ -70,7 +70,11 @@ pub(super) async fn wait_for_quiescence(
     }
 }
 
-pub(in crate::app) async fn key(window: WindowHandle<Music>, cx: &mut AsyncApp, key: &'static str) {
+pub(in crate::app) async fn key<V: 'static>(
+    window: WindowHandle<V>,
+    cx: &mut AsyncApp,
+    key: &'static str,
+) {
     cx.update_window(window.into(), |_, window, cx| {
         let keystroke = gpui::Keystroke::parse(key).unwrap();
         window.dispatch_keystroke(keystroke.clone(), cx);

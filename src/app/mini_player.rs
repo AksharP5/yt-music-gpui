@@ -230,8 +230,7 @@ impl MiniPlayer {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // Play and Pause are separate buttons, so toggling removes the focused one, and
-        // without focus no key reaches the mini player.
+        // Keep shortcuts working when a focused Previous or Next button becomes unavailable.
         let focus_lost = cx.on_focus_lost(window, |view, window, cx| window.focus(&view.focus, cx));
         Self {
             music: music.downgrade(),
@@ -361,13 +360,13 @@ impl Music {
                 .aria_label("Previous"),
             )
             .child(
-                transport_control(
+                player_bar::control(
+                    "play-pause",
                     if playing { "pause" } else { "play" },
                     "",
-                    true,
                     theme,
                     cx,
-                    Music::toggle_play,
+                    |view, _, cx| view.toggle_play(cx),
                 )
                 .aria_label(if playing { "Pause" } else { "Play" }),
             )

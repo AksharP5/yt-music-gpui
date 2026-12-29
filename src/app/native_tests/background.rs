@@ -711,6 +711,7 @@ fn a_windowless_app_quits_after_pausing_for_a_while() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
 fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
+    use super::render::{key, wait_for_presented_frame};
     use crate::app::mini_player::MiniPlayer;
 
     fn press(window: AnyWindowHandle, key: &'static str, cx: &mut AsyncApp) {
@@ -741,6 +742,22 @@ fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
             let position = music.read_with(cx, |view, _| view.position);
             until(cx, "the song playing on", |cx| {
                 music.read_with(cx, |view, _| view.position > position + 0.5)
+            })
+            .await;
+
+            // Shift+Tab past Close and Next to Pause.
+            for _ in 0..3 {
+                key(mini, cx, "shift-tab").await;
+            }
+            key(mini, cx, "enter").await;
+            until(cx, "Enter to pause the mini player", |cx| {
+                music.read_with(cx, |view, _| view.playback.is_paused())
+            })
+            .await;
+            wait_for_presented_frame(mini, cx).await;
+            key(mini, cx, "enter").await;
+            until(cx, "a second Enter to resume the mini player", |cx| {
+                playing(&music, cx, SONGS[0])
             })
             .await;
 

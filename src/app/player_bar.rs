@@ -231,7 +231,7 @@ impl SliderKey {
 }
 
 /// A bar button that keeps its click from also toggling the player page.
-fn control(
+pub(super) fn control(
     id: impl Into<ElementId>,
     name: &'static str,
     label: impl Into<SharedString>,
