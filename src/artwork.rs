@@ -322,6 +322,18 @@ impl Artwork {
         self.pending.is_empty()
     }
 
+    /// The device-pixel boxes `url` has been requested at.
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn requested_sizes(&self, url: &str) -> Vec<(u32, u32)> {
+        let cached = self.cache.get(url).into_iter().flat_map(HashMap::keys);
+        let pending = self.pending.keys().filter(|request| request.url == url);
+        cached
+            .chain(pending.map(|request| &request.resolution))
+            .map(|resolution| resolution.box_size())
+            .collect()
+    }
+
     pub fn new() -> (Self, async_channel::Receiver<LoadedArtwork>) {
         let queue = Arc::new(RequestQueue::new());
         let (results, loaded) = async_channel::bounded(WORKERS);
@@ -458,11 +470,10 @@ impl Artwork {
     /// Loads a cover that is about to scroll into view, when a worker has nothing better to do.
     pub fn preload(&mut self, url: &str, size: Size<Pixels>) {
         let resolution = Resolution::cover(size, self.scale);
-        if self.cache_bytes == 0
-            || self
-                .cache
-                .get(url)
-                .is_some_and(|sizes| sizes.contains_key(&resolution))
+        if self
+            .cache
+            .get(url)
+            .is_some_and(|sizes| sizes.contains_key(&resolution))
             || self
                 .pool
                 .as_ref()

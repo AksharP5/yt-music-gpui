@@ -4351,6 +4351,63 @@ fn a_related_carousel_can_scroll_away_from_the_focused_song() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn covers_below_the_page_load_early_at_the_size_their_shelf_draws() -> Result<()> {
+    use crate::{app::sync::tests::page, catalog::ShelfLayout};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        for layout in [
+            ShelfLayout::Cards,
+            ShelfLayout::Videos,
+            ShelfLayout::Songs,
+            ShelfLayout::Episodes,
+        ] {
+            let url = format!("https://invalid.example/{layout:?}");
+            ui.update(|view, window, cx| {
+                window.resize(size(px(1280.), px(800.)));
+                view.route = Route::Home;
+                let mut shelf = page(8, false).shelves.remove(0);
+                shelf.layout = ShelfLayout::Cards;
+                view.page.shelves = vec![shelf; 4];
+                let below = &mut view.page.shelves[3];
+                below.layout = layout;
+                below.items[0].track_mut().unwrap().thumbnail = Some(url.clone());
+                view.player_open = false;
+                view.error = None;
+                view.shelf_scroll.clear();
+                view.catalog_requests.cancel(CatalogTarget::Page);
+                view.rebuild_rows();
+                view.detail_list.reset(5);
+                // The workers start with the first visible cover.
+                view.artwork
+                    .get("https://invalid.example/visible", size(px(48.), px(48.)));
+                cx.notify();
+            });
+            for _ in 0..20 {
+                ui.update(|_, _, cx| cx.notify());
+                ui.frame().await;
+            }
+            let early = ui.update(|view, _, _| {
+                assert!(view.detail_list.state.bounds_for_item(4).is_none());
+                view.artwork.requested_sizes(&url)
+            });
+            assert_eq!(early.len(), 1, "{layout:?}");
+
+            ui.update(|view, _, cx| {
+                view.detail_list.state.scroll_to_reveal_item(4);
+                cx.notify();
+            });
+            ui.frame().await;
+            let shown = ui.update(|view, _, _| {
+                assert!(view.detail_list.state.bounds_for_item(4).is_some());
+                view.artwork.requested_sizes(&url)
+            });
+            assert_eq!(shown, early, "{layout:?}");
+        }
+    })
+}
+
 /// A song YouTube Music won't play shows no play button on hover in a song shelf such as
 /// Quick picks, as in a list, while the songs beside it still do.
 #[test]

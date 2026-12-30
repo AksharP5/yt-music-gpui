@@ -307,6 +307,9 @@ fn is_navigation(shelf: &Shelf) -> bool {
         .all(|item| matches!(item, Item::Navigation(_)))
 }
 
+/// How many shelves below the page's last rendered one load their covers early.
+const SHELVES_AHEAD: usize = 2;
+
 impl Music {
     pub(in crate::app) fn display_shelf(&self, index: usize) -> Option<&Shelf> {
         self.page.shelves.get(index).or_else(|| {
@@ -742,14 +745,7 @@ impl Music {
             .opacity(if disabled { 0.4 } else { 1. })
             .when(disabled, |button| button.cursor_default())
             .when(!disabled, |button| {
-                let scroll_shown = scroll.clone();
-                button.on_hover(cx.listener(move |view, hovered: &bool, window, _| {
-                    if *hovered {
-                        let turned = -f32::from(scroll_shown.offset().x + step);
-                        view.preload_carousel(index, turned, window);
-                    }
-                }))
-                .on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
+                button.on_click(cx.listener(move |view, click: &ClickEvent, _, cx| {
                     let offset = scroll.offset();
                     let previous = step > px(0.);
                     let animate = !cfg!(test) && !click.is_keyboard() && !cx.reduce_motion();
@@ -1037,53 +1033,49 @@ impl Music {
         }
     }
 
-    /// Loads the covers of the shelf below `list_item`, which may be about to scroll into view.
-    pub(super) fn preload_shelf_below(&mut self, list_item: usize, window: &Window) {
-        let below = if self.route.is_home() || matches!(self.route, Route::Explore) {
-            Some(list_item)
-        } else {
-            let header = usize::from(self.detail_list.inline_header);
-            match self.list_rows.get(list_item + 1 - header) {
-                Some(ListRow::Shelf(index)) => Some(*index),
-                Some(ListRow::Related(index)) => Some(self.page.shelves.len() + index),
-                _ => None,
-            }
-        };
-        if let Some(index) = below.filter(|&index| self.display_shelf(index).is_some()) {
-            let shown = -f32::from(self.carousel_scroll(index).offset().x);
-            self.preload_carousel(index, shown, window);
-        }
-    }
-
-    /// Loads the covers a shelf shows once it is scrolled `offset` pixels along.
-    fn preload_carousel(&mut self, index: usize, offset: f32, window: &Window) {
+    /// Loads the covers of the shelves below `list_item`, which may be about to scroll into view.
+    pub(super) fn preload_shelves_below(&mut self, list_item: usize, window: &Window) {
         let page = self.page_layout(window);
-        let covers = self
-            .display_shelf(index)
-            .filter(|shelf| !matches!(shelf.layout, ShelfLayout::Grid | ShelfLayout::TasteBuilder))
-            .map(|shelf| {
-                let Carousel {
-                    available,
-                    width,
-                    gap,
-                    rows,
-                } = self.carousel(index, shelf, page);
-                let columns = shelf.items.len().div_ceil(rows);
-                let shown = carousel_columns(columns, offset, available, width + gap);
-                shelf
-                    .items
-                    .iter()
-                    .skip(shown.start * rows)
-                    .take(shown.len() * rows)
-                    .filter_map(|item| {
-                        let cover = shelf_cover_size(item, width, shelf.layout, &self.route);
-                        Some((item.thumbnail()?.to_owned(), cover))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for (url, cover) in covers {
-            self.artwork.preload(&url, cover);
+        let home = self.route.is_home() || matches!(self.route, Route::Explore);
+        let header = usize::from(self.detail_list.inline_header);
+        for below in list_item + 1..=list_item + SHELVES_AHEAD {
+            let index = if home {
+                below - 1
+            } else {
+                match self.list_rows.get(below - header) {
+                    Some(ListRow::Shelf(index)) => *index,
+                    Some(ListRow::Related(index)) => self.page.shelves.len() + index,
+                    _ => continue,
+                }
+            };
+            let shown = -f32::from(self.carousel_scroll(index).offset().x);
+            let Some(shelf) = self.display_shelf(index) else {
+                return;
+            };
+            if matches!(shelf.layout, ShelfLayout::Grid | ShelfLayout::TasteBuilder) {
+                continue;
+            }
+            let Carousel {
+                available,
+                width,
+                gap,
+                rows,
+            } = self.carousel(index, shelf, page);
+            let columns = shelf.items.len().div_ceil(rows);
+            let columns = carousel_columns(columns, shown, available, width + gap);
+            let covers = shelf
+                .items
+                .iter()
+                .skip(columns.start * rows)
+                .take(columns.len() * rows)
+                .filter_map(|item| {
+                    let size = shelf_cover_size(item, width, shelf.layout, &self.route);
+                    Some((item.thumbnail()?.to_owned(), size))
+                })
+                .collect::<Vec<_>>();
+            for (url, size) in covers {
+                self.artwork.preload(&url, size);
+            }
         }
     }
 

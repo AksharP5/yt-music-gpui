@@ -2095,8 +2095,7 @@ impl Music {
             } else {
                 RowStyle::ArtistTable
             }
-        } else if self.route.is_album() && track
-        {
+        } else if self.route.is_album() && track {
             RowStyle::Album
         } else if self.page.header.is_some() {
             RowStyle::Playlist
