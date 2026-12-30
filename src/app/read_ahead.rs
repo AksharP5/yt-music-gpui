@@ -68,6 +68,15 @@ impl ReadAhead {
     }
 }
 
+/// The reply to a read made for a link, as the reply to the page `request` its click made.
+fn page_reply(mut result: CatalogResult, request: u64) -> CatalogResult {
+    result.job.id = request;
+    if let Query::ReadAhead(query) = result.job.query {
+        result.job.query = *query;
+    }
+    result
+}
+
 impl Music {
     /// Links and Play buttons report each move over them, innermost first.
     pub(super) fn touch(&mut self, destination: &Rc<Destination>) {
@@ -238,25 +247,14 @@ impl Music {
         self.sync.page_reload = None;
         self.pending_navigation = Some(PendingNavigation::Opening(route.clone()));
         if let Some(ready) = ready {
-            self.deliver_read_ahead(*ready.result, request, cx);
+            // This reply may be older than an outage, so it can't show that the network is back.
+            self.catalog_requests.finish(CatalogTarget::Page, request);
+            self.apply_catalog_result(CatalogTarget::Page, page_reply(*ready.result, request), cx);
         } else if let Some(reading) = &mut self.read_ahead.reading {
             reading.page_request = Some(request);
         }
         cx.notify();
         true
-    }
-
-    fn deliver_read_ahead(
-        &mut self,
-        mut result: CatalogResult,
-        request: u64,
-        cx: &mut Context<Self>,
-    ) {
-        result.job.id = request;
-        if let Query::ReadAhead(query) = result.job.query {
-            result.job.query = *query;
-        }
-        self.catalog_result(result, cx);
     }
 
     pub(super) fn read_ahead_result(&mut self, result: CatalogResult, cx: &mut Context<Self>) {
@@ -274,7 +272,7 @@ impl Music {
                 .is_current(CatalogTarget::Page, *request)
         });
         if let Some(request) = followed {
-            self.deliver_read_ahead(result, request, cx);
+            self.catalog_result(page_reply(result, request), cx);
         } else if result.result.is_ok() {
             // Nobody asked for this page yet, so a failure is only reported by the click's own read.
             self.read_ahead
