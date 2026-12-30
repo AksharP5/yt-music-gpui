@@ -31,6 +31,8 @@ const CACHE_BYTES: usize = 40 * 1024 * 1024;
 const ANIMATION_BYTES: usize = 16 * 1024 * 1024;
 const ANIMATION_FRAMES: usize = 256;
 const WORKERS: usize = 16;
+/// Covers below the page leave some workers free for the ones that scroll into view.
+const NEARBY_DOWNLOADS: usize = 12;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(any(target_os = "macos", windows))]
 const SQUARE_TIMEOUT: Duration = Duration::from_secs(6);
@@ -478,6 +480,12 @@ impl Artwork {
                 .pool
                 .as_ref()
                 .is_none_or(|pool| !pool.has_idle_worker(&self.queue))
+            || self
+                .pending
+                .values()
+                .filter(|kind| **kind == Pending::Nearby)
+                .count()
+                >= NEARBY_DOWNLOADS
         {
             return;
         }
@@ -2780,6 +2788,19 @@ mod tests {
         assert!(artwork.queue.is_empty());
         artwork.get("below", edge(48.));
         assert_eq!(artwork.queue.try_pop().unwrap().url, "below");
+    }
+
+    #[test]
+    fn nearby_covers_leave_workers_free_for_visible_ones() {
+        let mut artwork = artwork_with_idle_worker();
+        let pool = artwork.pool.as_mut().unwrap();
+        pool.spawned = WORKERS;
+        pool.idle.store(WORKERS, Ordering::Release);
+        for cover in 0..WORKERS {
+            artwork.preload(&format!("below-{cover}"), edge(48.));
+        }
+        let started = std::iter::from_fn(|| artwork.queue.try_pop()).count();
+        assert!((1..WORKERS).contains(&started), "{started}");
     }
 
     #[test]
