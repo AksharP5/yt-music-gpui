@@ -1,6 +1,7 @@
 //! Virtualized shelves, carousel navigation, and discovery links.
 
 use super::super::*;
+use super::items::{song_art_edge, thumbnail_size};
 use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
 use crate::catalog::ShelfThumbnail;
 
@@ -24,7 +25,7 @@ impl ShelfSize {
     }
 
     pub(super) fn new(width: f32, text_size: f32, layout: ShelfLayout, route: &Route) -> Self {
-        let album = matches!(route, Route::Browse(link) if link.id.starts_with("MPRE"));
+        let album = route.is_album();
         Self {
             width,
             text_size,
@@ -290,6 +291,25 @@ fn measure_shelf_height(
     )
 }
 
+/// How a shelf that scrolls sideways lays out its items.
+struct Carousel {
+    /// The width between the page's margins.
+    available: f32,
+    width: f32,
+    gap: f32,
+    rows: usize,
+}
+
+fn is_navigation(shelf: &Shelf) -> bool {
+    shelf
+        .items
+        .iter()
+        .all(|item| matches!(item, Item::Navigation(_)))
+}
+
+/// How many shelves below the page's last rendered one load their covers early.
+const SHELVES_AHEAD: usize = 2;
+
 impl Music {
     pub(in crate::app) fn display_shelf(&self, index: usize) -> Option<&Shelf> {
         self.page.shelves.get(index).or_else(|| {
@@ -451,36 +471,16 @@ impl Music {
         let more = shelf.more.clone();
         let layout = shelf.layout;
         let start = self.first_item(index);
-        let navigation = shelf
-            .items
-            .iter()
-            .all(|item| matches!(item, Item::Navigation(_)));
+        let navigation = is_navigation(shelf);
         let page = self.page_layout(window);
-        let album = matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE"));
+        let album = self.route.is_album();
         let related = index >= self.page.shelves.len();
-        let available = if (album || related) && page.tier >= Tier::Wide {
-            page.collection_columns().1
-        } else {
-            page.column
-        };
-        let (width, gap) = if album && layout == ShelfLayout::SmallCards {
-            (160., if page.tier >= Tier::Large { 24. } else { 16. })
-        } else if (album || (related && page.tier >= Tier::Wide)) && layout == ShelfLayout::Cards {
-            let cards = if page.tier >= Tier::Large { 5. } else { 4. };
-            ((available - (cards - 1.) * 24.) / cards, 24.)
-        } else {
-            (page.shelf_width(layout), page.card_gap())
-        };
-        let rows = shelf
-            .rows_per_column
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(match layout {
-                _ if navigation => 4,
-                ShelfLayout::Songs => 4,
-                ShelfLayout::Episodes => 3,
-                _ => 1,
-            })
-            .min(shelf.items.len().max(1));
+        let Carousel {
+            available,
+            width,
+            gap,
+            rows,
+        } = self.carousel(index, shelf, page);
         let row_gap = if rows > 1 { 16. } else { 0. };
         // Include offscreen text when sizing the carousel so its height stays
         // steady when a longer title scrolls out of the rendered columns.
@@ -492,13 +492,7 @@ impl Music {
             } else {
                 0.
             };
-        let scroll = if let Some(index) = index.checked_sub(self.page.shelves.len())
-            && let Some(suggestions) = &mut self.suggestions
-        {
-            suggestions.related_scroll.entry(index).or_default().clone()
-        } else {
-            self.shelf_scroll.entry(index).or_default().clone()
-        };
+        let scroll = self.carousel_scroll(index);
         // Below 936px the web lets cards scroll under the page margins, out to the
         // window's edge, with 56px leading padding on the first card so four whole
         // cards fit at 900px.
@@ -994,6 +988,97 @@ impl Music {
             })
     }
 
+    fn carousel(&self, index: usize, shelf: &Shelf, page: PageLayout) -> Carousel {
+        let layout = shelf.layout;
+        let album = self.route.is_album();
+        let related = index >= self.page.shelves.len();
+        let available = if (album || related) && page.tier >= Tier::Wide {
+            page.collection_columns().1
+        } else {
+            page.column
+        };
+        let (width, gap) = if album && layout == ShelfLayout::SmallCards {
+            (160., if page.tier >= Tier::Large { 24. } else { 16. })
+        } else if (album || (related && page.tier >= Tier::Wide)) && layout == ShelfLayout::Cards {
+            let cards = if page.tier >= Tier::Large { 5. } else { 4. };
+            ((available - (cards - 1.) * 24.) / cards, 24.)
+        } else {
+            (page.shelf_width(layout), page.card_gap())
+        };
+        let rows = shelf
+            .rows_per_column
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(match layout {
+                _ if is_navigation(shelf) => 4,
+                ShelfLayout::Songs => 4,
+                ShelfLayout::Episodes => 3,
+                _ => 1,
+            })
+            .min(shelf.items.len().max(1));
+        Carousel {
+            available,
+            width,
+            gap,
+            rows,
+        }
+    }
+
+    fn carousel_scroll(&mut self, index: usize) -> ScrollHandle {
+        if let Some(index) = index.checked_sub(self.page.shelves.len())
+            && let Some(suggestions) = &mut self.suggestions
+        {
+            suggestions.related_scroll.entry(index).or_default().clone()
+        } else {
+            self.shelf_scroll.entry(index).or_default().clone()
+        }
+    }
+
+    /// Loads the covers of the shelves below `list_item`, which may be about to scroll into view.
+    pub(super) fn preload_shelves_below(&mut self, list_item: usize, window: &Window) {
+        let page = self.page_layout(window);
+        let home = self.route.is_home() || matches!(self.route, Route::Explore);
+        let header = usize::from(self.detail_list.inline_header);
+        for below in list_item + 1..=list_item + SHELVES_AHEAD {
+            let index = if home {
+                below - 1
+            } else {
+                match self.list_rows.get(below - header) {
+                    Some(ListRow::Shelf(index)) => *index,
+                    Some(ListRow::Related(index)) => self.page.shelves.len() + index,
+                    _ => continue,
+                }
+            };
+            let shown = -f32::from(self.carousel_scroll(index).offset().x);
+            let Some(shelf) = self.display_shelf(index) else {
+                return;
+            };
+            if matches!(shelf.layout, ShelfLayout::Grid | ShelfLayout::TasteBuilder) {
+                continue;
+            }
+            let Carousel {
+                available,
+                width,
+                gap,
+                rows,
+            } = self.carousel(index, shelf, page);
+            let columns = shelf.items.len().div_ceil(rows);
+            let columns = carousel_columns(columns, shown, available, width + gap);
+            let covers = shelf
+                .items
+                .iter()
+                .skip(columns.start * rows)
+                .take(columns.len() * rows)
+                .filter_map(|item| {
+                    let size = shelf_cover_size(item, width, shelf.layout, &self.route);
+                    Some((item.thumbnail()?.to_owned(), size))
+                })
+                .collect::<Vec<_>>();
+            for (url, size) in covers {
+                self.artwork.preload(&url, size);
+            }
+        }
+    }
+
     fn shelf_card_height(&mut self, index: usize, size: ShelfSize, window: &Window) -> f32 {
         if self.shelf_heights.len() <= index {
             self.shelf_heights.resize_with(index + 1, || None);
@@ -1097,10 +1182,7 @@ impl Music {
         };
         let title = shelf.title.clone();
         let item_count = shelf.items.len();
-        let is_moods = shelf
-            .items
-            .iter()
-            .all(|item| matches!(item, Item::Navigation(_)));
+        let is_moods = is_navigation(shelf);
         let start = self.first_item(index);
         let page = self.page_layout(window);
         let (columns, width, gap, row_height) = if is_moods {
@@ -1241,8 +1323,21 @@ impl Music {
     }
 }
 
+/// How large a shelf draws `item`'s cover in a column of `width`.
+fn shelf_cover_size(item: &Item, width: f32, layout: ShelfLayout, route: &Route) -> Size<Pixels> {
+    match layout {
+        ShelfLayout::Songs => thumbnail_size(song_art_edge(item), item.wide_thumbnail()),
+        ShelfLayout::Episodes if matches!(item, Item::Track(_)) => EPISODE_FRAME,
+        _ => size(
+            px(width),
+            px(ShelfSize::new(width, 0., layout, route).art_height),
+        ),
+    }
+}
+
 /// Explore's episode rows: a 120x68 frame beside three lines of text.
 const EPISODE_ROW: f32 = 120.;
+const EPISODE_FRAME: Size<Pixels> = size(px(120.), px(68.));
 
 impl Music {
     pub(super) fn episode_row(
@@ -1303,7 +1398,7 @@ impl Music {
                     .truncate()
                     .child(left_to_right(duration))
             }));
-        let frame = size(px(120.), px(68.));
+        let frame = EPISODE_FRAME;
         let image = track
             .thumbnail
             .as_deref()

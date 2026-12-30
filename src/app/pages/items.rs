@@ -476,7 +476,16 @@ pub(in crate::app) fn card_title_line(
         .child(title)
 }
 
-fn thumbnail_size(edge: f32, wide: bool) -> Size<Pixels> {
+/// Charts draws its ranked podcasts larger than songs.
+pub(super) fn song_art_edge(item: &Item) -> f32 {
+    if item.rank().is_some() && item.id().starts_with("MPSP") {
+        56.
+    } else {
+        48.
+    }
+}
+
+pub(super) fn thumbnail_size(edge: f32, wide: bool) -> Size<Pixels> {
     size(px(edge), px(if wide { edge * 9. / 16. } else { edge }))
 }
 
@@ -1542,11 +1551,8 @@ impl Music {
         }
         let text_size = page.text_size();
         if layout == ShelfLayout::Songs {
-            let (art_edge, row_height) = if item.rank().is_some() && item.id().starts_with("MPSP") {
-                (56., 80.)
-            } else {
-                (48., 48.)
-            };
+            let art_edge = song_art_edge(&item);
+            let row_height = if art_edge > 48. { 80. } else { 48. };
             let ranked_collection = match &item {
                 Item::Collection(collection) if collection.details.rank.is_some() => {
                     Some(collection)
@@ -2089,8 +2095,7 @@ impl Music {
             } else {
                 RowStyle::ArtistTable
             }
-        } else if matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")) && track
-        {
+        } else if self.route.is_album() && track {
             RowStyle::Album
         } else if self.page.header.is_some() {
             RowStyle::Playlist

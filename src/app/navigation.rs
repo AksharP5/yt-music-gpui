@@ -123,6 +123,10 @@ impl Route {
         matches!(self, Self::Browse(link) if link.id.starts_with("UC"))
     }
 
+    pub(in crate::app) fn is_album(&self) -> bool {
+        matches!(self, Self::Browse(link) if link.id.starts_with("MPRE"))
+    }
+
     pub(in crate::app) fn is_podcast_show(&self) -> bool {
         matches!(self, Self::Browse(link) if link.id.starts_with("MPSP"))
     }
