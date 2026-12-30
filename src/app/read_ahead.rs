@@ -2,7 +2,7 @@
 //! opens the page, or starts the music, sooner.
 
 use super::*;
-use crate::app::navigation::PendingNavigation;
+use crate::app::{navigation::PendingNavigation, player_page::PlayerTab};
 
 /// Long enough that sweeping across a page of links reads none of them.
 /// Tests say when the pointer has rested instead of racing a clock.
@@ -22,6 +22,7 @@ pub(super) enum Destination {
     Queue(PlaybackQuery),
     /// Whatever the Play button of the page on screen starts.
     PagePlay,
+    PlayerTab(PlayerTab),
 }
 
 impl PartialEq for Destination {
@@ -30,6 +31,7 @@ impl PartialEq for Destination {
             (Self::Page(route), Self::Page(other)) => route == other,
             (Self::Queue(query), Self::Queue(other)) => query.starts_same_queue(other),
             (Self::PagePlay, Self::PagePlay) => true,
+            (Self::PlayerTab(tab), Self::PlayerTab(other)) => tab == other,
             _ => false,
         }
     }
@@ -84,7 +86,7 @@ impl Music {
         self.read_ahead.resting = touched.is_some().then(|| {
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(REST).await;
-                let Ok(Some(queue)) = view.update(cx, |view, _| view.pointer_rested()) else {
+                let Ok(Some(queue)) = view.update(cx, |view, cx| view.pointer_rested(cx)) else {
                     return;
                 };
                 // Leaving the button drops this task, so only a click still likely looks up
@@ -98,7 +100,10 @@ impl Music {
     }
 
     /// Returns a channel that names the first song of a queue it fetches.
-    pub(super) fn pointer_rested(&mut self) -> Option<async_channel::Receiver<String>> {
+    pub(super) fn pointer_rested(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<String>> {
         if matches!(self.network, Network::Offline(_)) {
             return None;
         }
@@ -110,6 +115,10 @@ impl Music {
             }
             Some(Destination::Queue(query)) => self.rest_queue(query.clone()),
             Some(Destination::PagePlay) => self.rest_page(),
+            Some(&Destination::PlayerTab(tab)) => {
+                self.prepare_player_tab(tab, cx);
+                None
+            }
             None => None,
         }
     }

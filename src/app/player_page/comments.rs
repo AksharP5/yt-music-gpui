@@ -354,6 +354,10 @@ impl State {
         self.pending.as_ref().map(|pending| pending.id)
     }
 
+    pub(super) fn drop_error(&mut self) {
+        self.error = None;
+    }
+
     pub(super) fn cancel(&mut self) -> bool {
         self.pending.take().is_some()
     }
@@ -1370,6 +1374,7 @@ impl Music {
         let Some(rejected) = self.player_page.comments.complete(event, session, track) else {
             return;
         };
+        self.player_page.drop_unseen_errors();
         if rejected {
             self.refresh_session(false, cx);
         }
@@ -3243,6 +3248,91 @@ mod tests {
                 key(window, cx, k).await;
             }
             requested("new-sort");
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an isolated native window; uses fixture comments"]
+    fn native_tabs_open_from_the_read_made_before_their_click() -> Result<()> {
+        check_comment_window(async |window, cx| {
+            let requests = window
+                .update(cx, |music, _, cx| {
+                    let requests = music.player_page.worker.intercept();
+                    music.seed_comments_for_render();
+                    music.player_page.comments = super::State::new();
+                    let song = music.library.queue.current().unwrap().id.clone();
+                    let watch = music.now_playing.insert(crate::queue_source::tests::watch(
+                        &[&song],
+                        None,
+                        None,
+                    ));
+                    watch.related = Some("MPTRsynthetic".into());
+                    watch.comments = Some(
+                        super::Continuation::from_response(
+                            "comments",
+                            &serde_json::json!({}),
+                            None,
+                        )
+                        .unwrap(),
+                    );
+                    music.select_player_tab(PlayerTab::UpNext, cx);
+                    requests
+                })
+                .unwrap();
+            let related = || {
+                let (id, (song_text::Query::Related(_), _)) = requests.try_recv().unwrap() else {
+                    panic!("Expected Related")
+                };
+                id
+            };
+            let fail = |id| song_text::Event {
+                id,
+                result: Err("Connection lost".into()),
+                session_rejected: false,
+            };
+            wait_for_presented_frame(window, cx).await;
+
+            // The click asks again after a failure nobody saw.
+            window
+                .update(cx, |music, _, cx| {
+                    music.prepare_player_tab(PlayerTab::Related, cx);
+                    music.player_details_loaded(fail(related()), cx);
+                    music.prepare_player_tab(PlayerTab::Related, cx);
+                    music.select_player_tab(PlayerTab::Related, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            related();
+            assert!(requests.is_empty(), "the click waits for the same read");
+
+            // Another tab chosen meanwhile loads instead, and both can still open.
+            window
+                .update(cx, |music, _, cx| {
+                    music.prepare_player_tab(PlayerTab::Comments, cx);
+                    assert!(requests.is_empty(), "tabs load one at a time");
+                    music.select_player_tab(PlayerTab::UpNext, cx);
+                    music.player_page.related = None;
+                    music.prepare_player_tab(PlayerTab::Comments, cx);
+                    let (_, (song_text::Query::Comments(_), _)) = requests.try_recv().unwrap()
+                    else {
+                        panic!("Expected comments")
+                    };
+                    music.select_player_tab(PlayerTab::Related, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            related();
+            window
+                .update(cx, |music, _, cx| {
+                    music.select_player_tab(PlayerTab::Comments, cx);
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            assert!(matches!(
+                requests.try_recv(),
+                Ok((_, (song_text::Query::Comments(_), _)))
+            ));
         })
     }
 
