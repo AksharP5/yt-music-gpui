@@ -500,6 +500,13 @@ impl Queue {
     }
     pub(crate) fn clear_account_state(&mut self) {
         clear_track_accounts(&mut self.tracks);
+        if let Some(additions) = &mut self.additions {
+            for (_, tracks) in &mut Arc::make_mut(additions).batches {
+                for track in tracks.iter_mut().flatten() {
+                    Arc::make_mut(track).details.clear_account_state();
+                }
+            }
+        }
     }
 
     /// Keep saved snapshots shared until a track actually needs editing.
