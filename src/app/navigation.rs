@@ -194,7 +194,7 @@ impl Route {
     }
 
     /// The read for this route's first page, or None for a guest's local library.
-    fn first_query(&self, signed_in: bool) -> Option<Query> {
+    pub(super) fn first_query(&self, signed_in: bool) -> Option<Query> {
         Some(match self {
             Self::Home => Query::Home,
             Self::Explore => Query::Explore,
@@ -231,7 +231,7 @@ pub(in crate::app) enum Query {
     Library(Section),
     PrefetchHistory,
     /// The page behind a link the pointer rests on.
-    ReadAhead(BrowseLink),
+    ReadAhead(Box<Query>),
     SidebarPlaylists,
     SidebarMore(Continuation),
     PlaylistChoices(crate::library::SharedTracks),
@@ -3059,7 +3059,7 @@ impl CatalogRequests {
                     }
                     query => {
                         let query = match query {
-                            Query::Revalidate(query) => query.as_ref(),
+                            Query::Revalidate(query) | Query::ReadAhead(query) => query.as_ref(),
                             query => query,
                         };
                         // Match each startup prefetch strictly to its mode and exact Arc<Session>.
@@ -3138,7 +3138,9 @@ impl CatalogRequests {
                                 Query::Reload(token) => {
                                     catalog.reload(token).map(|page| page.with_reload(token))
                                 }
-                                Query::Revalidate(_) => Err(anyhow::anyhow!("Nested revalidation")),
+                                Query::Revalidate(_) | Query::ReadAhead(_) => {
+                                    Err(anyhow::anyhow!("Nested page request"))
+                                }
                                 Query::PlaylistChoices(_) => {
                                     Err(anyhow::anyhow!("Invalid playlist destination request"))
                                 }
@@ -3160,9 +3162,7 @@ impl CatalogRequests {
                                     };
                                     result
                                 }
-                                Query::Browse(link) | Query::ReadAhead(link) => {
-                                    catalog.browse(link)
-                                }
+                                Query::Browse(link) => catalog.browse(link),
                                 Query::More {
                                     token,
                                     search: Some(search),
