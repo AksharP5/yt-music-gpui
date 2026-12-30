@@ -414,6 +414,10 @@ pub(super) fn keep_partial_view(loaded: &mut Page, fresh: &mut Page) -> bool {
     same_partial_view
 }
 
+fn playlist_shuffle(page: &mut Page) -> Option<&mut bool> {
+    page.header.as_mut()?.collection.playlist_shuffle.as_mut()
+}
+
 pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut PageCoverage) -> bool {
     let same_partial_view = keep_partial_view(loaded, &mut fresh);
     // Home's carousels are picks, not one list that new entries push down.
@@ -455,6 +459,12 @@ pub(super) fn merge_page(loaded: &mut Page, mut fresh: Page, coverage: &mut Page
     }
     fresh.shelves = std::mem::take(&mut loaded.shelves);
     let replayed = finish_playlist_edits(&mut fresh, 0);
+    // YouTube doesn't hear about the page's Shuffle button until Play.
+    if let Some(shuffled) = playlist_shuffle(&mut fresh)
+        && let Some(chosen) = playlist_shuffle(loaded)
+    {
+        *shuffled = *chosen;
+    }
     *loaded = fresh;
     replayed
 }

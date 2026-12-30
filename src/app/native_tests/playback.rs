@@ -3118,7 +3118,7 @@ fn collection_shuffle_refreshes_actions_only_when_the_account_changes() -> Resul
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playlist response only"]
-fn a_playlist_header_with_shuffle_selected_renders() -> Result<()> {
+fn a_playlists_shuffle_choice_survives_a_refresh() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
             view.account = None;
@@ -3135,8 +3135,16 @@ fn a_playlist_header_with_shuffle_selected_renders() -> Result<()> {
             )
             .unwrap()
             .header;
-            page.header.as_mut().unwrap().collection.playlist_shuffle = Some(true);
+            page.header.as_mut().unwrap().collection.playlist_shuffle = Some(false);
+            super::navigation::reply(view, page.clone(), cx);
+            fn shuffled(view: &mut Music) -> &mut bool {
+                let header = view.page.header.as_mut().unwrap();
+                header.collection.playlist_shuffle.as_mut().unwrap()
+            }
+            *shuffled(view) = true;
+            view.revalidate_page(cx);
             super::navigation::reply(view, page, cx);
+            assert!(*shuffled(view));
         });
         ui.frame().await;
     })
