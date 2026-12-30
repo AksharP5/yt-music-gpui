@@ -1115,6 +1115,7 @@ impl Music {
             self.detail_list.state.clone(),
             cx.processor(move |view, index: usize, window, cx| {
                 let item = render(view, index, window, cx);
+                view.preload_shelf_below(index, window);
                 let focus = view.detail_list.handle(index, cx);
                 div()
                     .track_focus(&focus)
@@ -1398,7 +1399,7 @@ impl Music {
             layout.search_inset()
         } else if collection && !artist && !stacked {
             layout.collection_inset(
-                matches!(&self.route, Route::Browse(link) if link.id.starts_with("MPRE")),
+                self.route.is_album(),
             )
         } else {
             layout.inset

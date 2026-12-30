@@ -150,34 +150,10 @@ impl LoadedArtwork {
 enum Pending {
     Visible,
     Nearby,
-    // The row came into view during its disk lookup.
-    Promoted,
-}
-
-struct Job {
-    request: ArtworkRequest,
-    disk_only: bool,
-}
-
-impl Job {
-    fn load(self, disk: &DiskCache) -> LoadedArtwork {
-        let client = || {
-            if self.disk_only {
-                None
-            } else {
-                CLIENT.as_ref()
-            }
-        };
-        let image = load(client, &self.request, disk).map(Arc::new);
-        LoadedArtwork {
-            request: self.request,
-            image,
-        }
-    }
 }
 
 struct RequestQueueState {
-    items: VecDeque<Job>,
+    items: VecDeque<ArtworkRequest>,
     closed: bool,
 }
 
@@ -205,35 +181,35 @@ impl RequestQueue {
     }
 
     /// Returns the request it dropped to make room.
-    fn push(&self, job: Job) -> Option<ArtworkRequest> {
+    fn push(&self, request: ArtworkRequest) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let evicted = if state.items.len() >= REQUEST_QUEUE_CAPACITY {
             state.items.pop_front()
         } else {
             None
         };
-        state.items.push_back(job);
+        state.items.push_back(request);
         self.available.notify_one();
-        evicted.map(|job| job.request)
+        evicted
     }
 
     // A row can return to view after a quick scroll in the opposite direction.
     fn revisit(&self, request: &ArtworkRequest) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let pending = &mut state.items;
-        if let Some(index) = pending.iter().rposition(|job| job.request == *request)
+        if let Some(index) = pending.iter().rposition(|queued| queued == request)
             && index + 1 != pending.len()
-            && let Some(job) = pending.remove(index)
+            && let Some(request) = pending.remove(index)
         {
-            pending.push_back(job);
+            pending.push_back(request);
         }
     }
 
-    fn pop_blocking(&self, idle: &AtomicUsize) -> Option<Job> {
+    fn pop_blocking(&self, idle: &AtomicUsize) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(job) = state.items.pop_back() {
-                return Some(job);
+            if let Some(request) = state.items.pop_back() {
+                return Some(request);
             }
             if state.closed {
                 return None;
@@ -249,7 +225,7 @@ impl RequestQueue {
 
     fn clear(&self) -> Vec<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.items.drain(..).map(|job| job.request).collect()
+        state.items.drain(..).collect()
     }
 
     fn close(&self) {
@@ -266,7 +242,6 @@ impl RequestQueue {
             .unwrap_or_else(PoisonError::into_inner)
             .items
             .pop_back()
-            .map(|job| job.request)
     }
 
     #[cfg(test)]
@@ -392,11 +367,15 @@ impl Artwork {
         if thread::Builder::new()
             .name(format!("artwork-{worker_index}"))
             .spawn(move || {
-                while let Some(job) = queue.pop_blocking(&idle) {
+                while let Some(request) = queue.pop_blocking(&idle) {
                     let disk = disk.get_or_init(|| {
                         DiskCache::new(crate::dirs::cache().map(|cache| cache.join("artwork")))
                     });
-                    if results.send_blocking(job.load(disk)).is_err() {
+                    let image = load(|| CLIENT.as_ref(), &request, disk).map(Arc::new);
+                    if results
+                        .send_blocking(LoadedArtwork { request, image })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -476,7 +455,7 @@ impl Artwork {
         })
     }
 
-    /// Decode adjacent covers only from disk, without starting workers or downloads.
+    /// Loads a cover that is about to scroll into view, when a worker has nothing better to do.
     pub fn preload(&mut self, url: &str, size: Size<Pixels>) {
         let resolution = Resolution::cover(size, self.scale);
         if self.cache_bytes == 0
@@ -501,11 +480,7 @@ impl Artwork {
     }
 
     fn enqueue(&mut self, request: ArtworkRequest, kind: Pending) {
-        let job = Job {
-            request: request.clone(),
-            disk_only: kind == Pending::Nearby,
-        };
-        if let Some(evicted) = self.queue.push(job) {
+        if let Some(evicted) = self.queue.push(request.clone()) {
             self.pending.remove(&evicted);
         }
         self.pending.insert(request, kind);
@@ -548,9 +523,7 @@ impl Artwork {
         };
         if let Some(pending) = self.pending.get_mut(&request) {
             self.queue.revisit(&request);
-            if *pending == Pending::Nearby {
-                *pending = Pending::Promoted;
-            }
+            *pending = Pending::Visible;
         } else if self.ensure_worker() {
             self.enqueue(request, Pending::Visible);
         }
@@ -560,12 +533,6 @@ impl Artwork {
     pub fn cancel_pending(&mut self) {
         for request in self.queue.clear() {
             self.pending.remove(&request);
-        }
-        // A disk read in flight can finish, but a page we left no longer needs a download.
-        for kind in self.pending.values_mut() {
-            if *kind == Pending::Promoted {
-                *kind = Pending::Nearby;
-            }
         }
     }
 
@@ -586,10 +553,6 @@ impl Artwork {
     pub fn insert(&mut self, loaded: LoadedArtwork) -> Vec<Arc<RenderImage>> {
         let mut evicted = Vec::new();
         let pending = self.pending.remove(&loaded.request);
-        if pending == Some(Pending::Promoted) && loaded.image.is_none() {
-            self.enqueue(loaded.request, Pending::Visible);
-            return evicted;
-        }
         let bytes = loaded.image.as_ref().map_or(0, |image| {
             (0..image.frame_count())
                 .filter_map(|frame| image.as_bytes(frame))
@@ -610,8 +573,8 @@ impl Artwork {
                     }
                 }
                 None => CachedArtwork::Failed {
-                    // Remember disk misses across repaints, but let a visible row
-                    // request a download immediately.
+                    // Repaints must not repeat a failed download of a nearby cover, but
+                    // the cover gets another try as soon as it is in view.
                     retry_at: if pending == Some(Pending::Nearby) {
                         Instant::now()
                     } else {
@@ -2775,56 +2738,46 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_onto_a_nearby_cover_uses_one_lookup_and_only_downloads_on_a_miss() {
+    fn a_nearby_cover_that_scrolls_into_view_shows_from_the_download_in_flight() {
         let mut artwork = artwork_with_idle_worker();
-        let queue = artwork.queue.clone();
-        let next = || queue.state.lock().unwrap().items.pop_back().unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let disk = DiskCache::new(Some(directory.path().to_owned()));
-        let url = "https://lh3.googleusercontent.com/cover";
-        disk.write(&format!("{:x}", Sha1::digest(url.as_bytes())), &png(48, 48));
+        let load = |request| LoadedArtwork {
+            request,
+            image: Some(image(48, 48)),
+        };
 
-        artwork.preload(url, edge(48.));
-        let job = next();
-        assert!(job.disk_only);
-        artwork.get(url, edge(48.));
-        assert!(queue.is_empty(), "the row can use the lookup in flight");
-        let loaded = job.load(&disk);
-        assert!(artwork.needs_redraw(&loaded));
-        artwork.insert(loaded);
-        assert!(artwork.get(url, edge(48.)).is_some());
-
-        let missing = "https://lh3.googleusercontent.com/missing";
-        artwork.preload(missing, edge(48.));
-        let job = next();
-        assert!(job.disk_only);
-        artwork.get(missing, edge(48.));
-        artwork.insert(job.load(&disk));
-        let download = next();
-        assert!(!download.disk_only);
-        assert_eq!(download.request.url, missing);
-        assert!(queue.is_empty());
+        artwork.preload("below", edge(48.));
+        let below = load(artwork.queue.try_pop().unwrap());
+        assert!(!artwork.needs_redraw(&below));
+        artwork.get("below", edge(48.));
+        assert!(artwork.queue.is_empty(), "the row waits for that download");
+        assert!(artwork.needs_redraw(&below));
+        artwork.insert(below);
+        assert!(artwork.get("below", edge(48.)).is_some());
     }
 
     #[test]
-    fn leaving_a_list_does_not_start_a_download_or_suppress_the_next_visible_request() {
+    fn a_nearby_cover_that_failed_is_tried_again_only_once_it_is_in_view() {
         let mut artwork = artwork_with_idle_worker();
-        let url = "https://lh3.googleusercontent.com/not-on-disk";
-        artwork.preload(url, edge(48.));
+        artwork.preload("below", edge(48.));
         let request = artwork.queue.try_pop().unwrap();
-        artwork.get(url, edge(48.));
-        artwork.cancel_pending();
         artwork.insert(LoadedArtwork {
             request,
             image: None,
         });
-        artwork.preload(url, edge(48.));
-        assert!(
-            artwork.queue.is_empty(),
-            "a disk miss must not repeat on every repaint"
-        );
-        artwork.get(url, edge(48.));
-        assert_eq!(artwork.queue.try_pop().unwrap().url, url);
+
+        artwork.preload("below", edge(48.));
+        assert!(artwork.queue.is_empty());
+        artwork.get("below", edge(48.));
+        assert_eq!(artwork.queue.try_pop().unwrap().url, "below");
+    }
+
+    #[test]
+    fn nearby_covers_wait_until_no_visible_cover_needs_the_workers() {
+        let mut artwork = artwork_with_idle_worker();
+        artwork.get("visible-2", edge(48.));
+        artwork.preload("below", edge(48.));
+        assert_eq!(artwork.queue.try_pop().unwrap().url, "visible-2");
+        assert!(artwork.queue.is_empty());
     }
 
     #[test]
