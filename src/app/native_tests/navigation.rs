@@ -1802,6 +1802,29 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
             assert!(!requested_page(view));
         });
 
+        // It still opens after the connection is lost, but doesn't bring the connection back.
+        let position = on_link(&mut ui, "VLPLoffline").await;
+        ui.hover(position + point(px(0.), px(200.))).await;
+        ui.hover(position).await;
+        ui.update(|view, _, cx| {
+            view.pointer_rested(cx);
+            let job = take_read_ahead(view).expect("a read for the link under the pointer");
+            deliver_page(view, job, Ok(page("Rested playlist", "rested-tail")), cx);
+            view.connection_lost(cx);
+        });
+        ui.press(position).await;
+        ui.release(position);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            opened(view, "VLPLoffline");
+            assert!(matches!(
+                view.network,
+                super::super::window::Network::Offline(_)
+            ));
+            assert!(view.network_recheck.take().is_some());
+            view.network = super::super::window::Network::Online;
+        });
+
         // The click comes while the page is on its way, and waits for that read.
         let position = on_link(&mut ui, "VLPLcoming").await;
         ui.hover(position + point(px(0.), px(200.))).await;

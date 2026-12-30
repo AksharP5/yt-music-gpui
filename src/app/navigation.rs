@@ -2177,7 +2177,7 @@ impl Music {
         }
     }
 
-    fn apply_catalog_result(
+    pub(super) fn apply_catalog_result(
         &mut self,
         target: CatalogTarget,
         mut result: CatalogResult,
