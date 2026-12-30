@@ -1163,10 +1163,14 @@ impl Music {
                 ..
             })
         );
+        let waiting = self.pending_advance;
         if !loading_issued && let Some(position) = self.switch_current_media_alternative() {
             if self.active_id.is_some() || pending_track {
                 self.play_current_at(Some(position), paused, WatchMode::Details, cx);
             } else {
+                // A finished song still waits for autoplay's next one, which now comes with
+                // the other version's details.
+                self.pending_advance = waiting;
                 self.load_current_details(cx);
             }
         } else if changed {
