@@ -1756,30 +1756,37 @@ impl PlaybackLane {
     )]
     fn start(
         name: &str,
+        workers: usize,
         results: async_channel::Sender<PlaybackResult>,
         playback_generation: Arc<AtomicU64>,
         radio_generation: Arc<AtomicU64>,
-        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Send + 'static,
+        fetch: impl Fn(PlaybackJob) -> PlaybackResult + Clone + Send + 'static,
     ) -> Self {
         let (sender, pending) = async_channel::bounded::<PlaybackJob>(1);
-        let receiver = pending.clone();
-        thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                while let Ok(job) = receiver.recv_blocking() {
-                    let generation = if matches!(job.query, PlaybackQuery::More(_)) {
-                        &radio_generation
-                    } else {
-                        &playback_generation
-                    };
-                    if job.id == generation.load(Ordering::Relaxed)
-                        && results.send_blocking(fetch(job)).is_err()
-                    {
-                        break;
+        for _ in 0..workers {
+            let receiver = pending.clone();
+            let results = results.clone();
+            let playback_generation = playback_generation.clone();
+            let radio_generation = radio_generation.clone();
+            let fetch = fetch.clone();
+            thread::Builder::new()
+                .name(name.into())
+                .spawn(move || {
+                    while let Ok(job) = receiver.recv_blocking() {
+                        let generation = if matches!(job.query, PlaybackQuery::More(_)) {
+                            &radio_generation
+                        } else {
+                            &playback_generation
+                        };
+                        if job.id == generation.load(Ordering::Relaxed)
+                            && results.send_blocking(fetch(job)).is_err()
+                        {
+                            break;
+                        }
                     }
-                }
-            })
-            .expect("start playback worker");
+                })
+                .expect("start playback worker");
+        }
         Self { sender, pending }
     }
 }
@@ -1793,6 +1800,7 @@ impl PlaybackJobs {
         let (results, completed) = async_channel::unbounded();
         let background = PlaybackLane::start(
             "playback-details",
+            1,
             results.clone(),
             playback_generation.clone(),
             radio_generation.clone(),
@@ -1805,6 +1813,8 @@ impl PlaybackJobs {
         let pressed = presses.clone();
         let queue_start = PlaybackLane::start(
             "queue-start",
+            // One may still be busy with a queue that the latest click replaced.
+            2,
             results,
             playback_generation.clone(),
             radio_generation.clone(),
@@ -2180,6 +2190,40 @@ mod playback_workers {
         jobs.press(job(0, 0, playlist("PLfixture")));
         assert_eq!(requests.recv().unwrap(), 0);
         assert_eq!(click(1, playlist("PLfixture")), [7]);
+    }
+
+    #[test]
+    fn a_second_playlist_starts_while_the_first_is_still_loading() {
+        let (requested, requests) = mpsc::channel();
+        let (release, held) = async_channel::bounded::<()>(1);
+        let playback_generation = Arc::new(AtomicU64::new(1));
+        let radio_generation = Arc::new(AtomicU64::new(0));
+        let (jobs, _completed) =
+            PlaybackJobs::start(&playback_generation, &radio_generation, move |job| {
+                requested.send(job.id).unwrap();
+                if job.id == 1 {
+                    held.recv_blocking().unwrap();
+                }
+                job.watch_result(Ok(watch(&["abcdefghijk"], None, None)))
+            });
+        let start = |id, playlist| {
+            playback_generation.store(id, Ordering::Relaxed);
+            let playlist = PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchPlaylistEndpoint": {"playlistId": playlist}
+            }))
+            .unwrap();
+            assert!(jobs.submit(PlaybackJob {
+                id,
+                account_revision: 0,
+                query: PlaybackQuery::Playlist(playlist.into()),
+                session: None,
+            }));
+            requests.recv_timeout(Duration::from_secs(2))
+        };
+        assert_eq!(start(1, "PLfirst").unwrap(), 1);
+        let second = start(2, "PLsecond");
+        release.send_blocking(()).unwrap();
+        assert_eq!(second.expect("the second playlist waited for the first"), 2);
     }
 
     #[test]

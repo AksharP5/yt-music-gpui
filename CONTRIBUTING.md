@@ -41,7 +41,7 @@ The disk cache (`src/page_cache.rs`) also stores Explore, Library, Liked Music a
 
 Once the first page has loaded, the app also prepares the song Play would start while nothing plays, such as the one restored at launch, or with an empty queue fetches the visitor ID the first click needs and opens its connection to the player host. Signed-in High audio quality and video above 1080p always go through yt-dlp, which uses your account to get Premium formats. Signed in, yt-dlp also asks a TV client. YouTube holds a TV client's stream until its pre-roll ad would have ended and refuses it before then, so the player waits for the time yt-dlp reports, at most a minute, before opening it. Signed out, yt-dlp skips the TV client, so no play waits.
 
-Starting a playlist, album or mix fetches its queue on a separate worker so it can start while song details or radio recommendations are still loading. The latest playback request decides which queue the app uses.
+Starting a playlist, album or mix fetches its queue on a separate worker so it can start while song details or radio recommendations are still loading. A second worker lets the next click start while an earlier queue is still loading. The latest playback request decides which queue the app uses.
 
 Account playback uses an extractor (`src/ytdlp_account.py`) reviewed against one yt-dlp release, pinned in that file. If the version differs or the version check takes more than three seconds, the app falls back to guest streams and says so. A weekly CI job tests each new yt-dlp release so the pin can be bumped. The app hands the account to the extractor as one JSON line on its stdin. Credentials never appear in an argument, an environment variable or a file.
 
