@@ -3068,6 +3068,11 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
             view.library.queue.playing_from = Some("Synthetic playlist".into());
             view.player_open = true;
             view.position = 14.7;
+            view.library.last_position = Some(crate::library::LastPosition {
+                track_id: tracks[2].id.clone(),
+                seconds: 14.7,
+                duration: None,
+            });
             view.playback = Playback::Loaded {
                 paused: true,
                 buffering: false,
@@ -3102,6 +3107,9 @@ fn collection_shuffle_toggles_pending_requests_and_ignores_stale_results() -> Re
             );
             assert_eq!(view.library.queue.index, Some(2));
             assert_eq!(view.error.as_deref(), Some("Synthetic unavailable playlist"));
+            assert_eq!(view.playback, Playback::Stopped);
+            assert_eq!(view.position, 14.7, "Play goes on where the song was");
+            assert!(view.listening.restored.is_some());
             view.error = None;
         });
         ui.key("s").await;
