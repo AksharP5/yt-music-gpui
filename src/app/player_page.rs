@@ -300,6 +300,32 @@ impl PlayerPage {
         self.comments = comments;
     }
 
+    /// Clicking a tab that failed to load ahead of the click asks again instead of opening
+    /// on an error.
+    fn drop_unseen_errors(&mut self) {
+        if self.tab != PlayerTab::Comments {
+            self.comments.drop_error();
+        }
+        for (tab, slot) in [
+            (PlayerTab::Lyrics, &mut self.lyrics),
+            (PlayerTab::Related, &mut self.related),
+        ] {
+            slot.take_if(|details| {
+                self.tab != tab
+                    && matches!(&details.result, Some(Err(error)) if error != song_text::NO_LYRICS)
+            });
+        }
+    }
+
+    /// Whether a tab's reply is on its way.
+    fn is_loading(&self) -> bool {
+        self.comments.pending_id().is_some()
+            || [&self.lyrics, &self.related]
+                .into_iter()
+                .flatten()
+                .any(|slot| slot.result.is_none() && slot.request == self.latest_request)
+    }
+
     fn related_page(&self) -> Option<&Page> {
         match self.related.as_ref()?.result.as_ref()? {
             Ok(SongText::Related(page)) => Some(page),
@@ -605,6 +631,7 @@ impl Music {
             self.player_page.related_controls = controls;
             self.player_page.related_about_open = false;
         }
+        self.player_page.drop_unseen_errors();
         if rejected {
             self.refresh_session(false, cx);
         }
@@ -1323,6 +1350,15 @@ impl Music {
                                 .bg(self.theme.text),
                         )
                     })
+                    .when(enabled, |control| {
+                        let rested = Rc::new(Destination::PlayerTab(tab));
+                        control
+                            .on_mouse_move(cx.listener(move |view, _, _, _| view.touch(&rested)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _, _, cx| view.prepare_player_tab(tab, cx)),
+                            )
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if enabled {
                             view.player_page.tab_stop = None;
@@ -1366,6 +1402,60 @@ impl Music {
             .children(control)
     }
 
+    /// Asks for what `tab` shows, unless it is loaded or on its way.
+    fn load_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
+        let watch = self.current_watch();
+        let id = match tab {
+            PlayerTab::UpNext => return,
+            PlayerTab::Comments => return self.load_comments(cx),
+            PlayerTab::Lyrics => watch.and_then(|watch| watch.lyrics.clone()),
+            PlayerTab::Related => watch.and_then(|watch| watch.related.clone()),
+        };
+        let Some(id) = id else {
+            return;
+        };
+        let page = &mut self.player_page;
+        let (slot, query) = if tab == PlayerTab::Lyrics {
+            (&mut page.lyrics, TextQuery::Lyrics(id.clone()))
+        } else {
+            (&mut page.related, TextQuery::Related(id.clone()))
+        };
+        let session = self.account.as_ref().map(|account| &account.session);
+        // A different tab can supersede a pending request. Keep completed results for both.
+        slot.take_if(|d| {
+            d.id != id
+                || !same_session(d.session.as_ref(), session)
+                || (d.result.is_none() && d.request != page.latest_request)
+        });
+        if slot.is_some() {
+            return;
+        }
+        // This request takes the place of comments still on their way.
+        page.comments.cancel();
+        let request = page.worker.load(query, session.cloned());
+        let (request, result) = match request {
+            Ok(request) => {
+                page.latest_request = request;
+                (request, None)
+            }
+            Err(error) => (0, Some(Err(format!("{error:#}")))),
+        };
+        *slot = Some(Details {
+            id,
+            session: session.cloned(),
+            request,
+            result,
+        });
+    }
+
+    /// Loads `tab` before its click. Tabs load one at a time, so one already on its way
+    /// comes first.
+    pub(in crate::app) fn prepare_player_tab(&mut self, tab: PlayerTab, cx: &mut Context<Self>) {
+        if !self.player_page.is_loading() {
+            self.load_player_tab(tab, cx);
+        }
+    }
+
     fn tab_body(
         &mut self,
         width: f32,
@@ -1375,58 +1465,22 @@ impl Music {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let position = self.playback_position();
-        let watch = self.current_watch();
-        let pending = self.watch_pending.is_some() && watch.is_none();
-        let (id, slot, query, unavailable): (_, _, fn(String) -> TextQuery, _) =
-            match self.player_page.tab {
-                PlayerTab::UpNext => return self.up_next(header, window, cx),
-                PlayerTab::Comments => {
-                    self.load_comments(cx);
-                    return self.comments_tab(side, window, cx);
-                }
-                PlayerTab::Lyrics => (
-                    watch.and_then(|w| w.lyrics.clone()),
-                    &mut self.player_page.lyrics,
-                    TextQuery::Lyrics,
-                    song_text::NO_LYRICS,
-                ),
-                PlayerTab::Related => (
-                    watch.and_then(|w| w.related.clone()),
-                    &mut self.player_page.related,
-                    TextQuery::Related,
-                    "Nothing related yet",
-                ),
-            };
-        let message = |text: &str| related_message(text.to_owned(), self.theme);
-        let Some(id) = id else {
-            return message(if pending { "Loading…" } else { unavailable });
+        let tab = self.player_page.tab;
+        self.load_player_tab(tab, cx);
+        let (loaded, unavailable) = match tab {
+            PlayerTab::UpNext => return self.up_next(header, window, cx),
+            PlayerTab::Comments => return self.comments_tab(side, window, cx),
+            PlayerTab::Lyrics => (&self.player_page.lyrics, song_text::NO_LYRICS),
+            PlayerTab::Related => (&self.player_page.related, "Nothing related yet"),
         };
-        let session = self.account.as_ref().map(|account| &account.session);
-        // A different tab can supersede a pending request. Keep completed results for both.
-        slot.take_if(|d| {
-            d.id != id
-                || !same_session(d.session.as_ref(), session)
-                || (d.result.is_none() && d.request != self.player_page.latest_request)
-        });
-        let loaded = slot.get_or_insert_with(|| {
-            let request = self
-                .player_page
-                .worker
-                .load(query(id.clone()), session.cloned());
-            let (request, result) = match request {
-                Ok(request) => {
-                    self.player_page.latest_request = request;
-                    (request, None)
-                }
-                Err(error) => (0, Some(Err(format!("{error:#}")))),
-            };
-            Details {
-                id,
-                session: session.cloned(),
-                request,
-                result,
-            }
-        });
+        let message = |text: &str| related_message(text.to_owned(), self.theme);
+        let Some(loaded) = loaded.as_ref().filter(|_| self.player_tab_available(tab)) else {
+            return message(if self.track_details_pending() {
+                "Loading…"
+            } else {
+                unavailable
+            });
+        };
         match loaded.result.as_ref() {
             None => message("Loading…"),
             Some(Err(error)) if error == unavailable => message(error),

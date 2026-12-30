@@ -1788,7 +1788,7 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
         let position = on_link(&mut ui, "VLPLready").await;
         ui.hover(position).await;
         ui.update(|view, _, cx| {
-            view.pointer_rested();
+            view.pointer_rested(cx);
             let job = take_read_ahead(view).expect("a read for the link under the pointer");
             deliver_page(view, job, Ok(page("Rested playlist", "rested-tail")), cx);
             assert!(view.route == shown);
@@ -1806,8 +1806,8 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
         let position = on_link(&mut ui, "VLPLcoming").await;
         ui.hover(position + point(px(0.), px(200.))).await;
         ui.hover(position).await;
-        let job = ui.update(|view, _, _| {
-            view.pointer_rested();
+        let job = ui.update(|view, _, cx| {
+            view.pointer_rested(cx);
             take_read_ahead(view).expect("a read for the link under the pointer")
         });
         ui.press(position).await;
@@ -1828,7 +1828,7 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
         ui.hover(position + point(px(0.), px(200.))).await;
         ui.hover(position).await;
         ui.update(|view, _, cx| {
-            view.pointer_rested();
+            view.pointer_rested(cx);
             let job = take_read_ahead(view).expect("a read for the link under the pointer");
             deliver_page(view, job, Ok(page("Before the edit", "rested-tail")), cx);
             view.library_changed();
@@ -1847,7 +1847,7 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
         ui.hover(position + point(px(0.), px(200.))).await;
         ui.hover(position).await;
         ui.update(|view, _, cx| {
-            view.pointer_rested();
+            view.pointer_rested(cx);
             let job = take_read_ahead(view).expect("a read for the link under the pointer");
             deliver_page(view, job, Err("YouTube Music returned 500".into()), cx);
             assert!(view.route == shown);
@@ -1869,7 +1869,7 @@ fn resting_on_a_filter_reads_it_but_another_search_waits_for_the_click() -> Resu
                 let link = Destination::Page(Route::Search(search.clone()));
                 view.touch(&Rc::new(link));
                 view.pointer_moved(false, cx);
-                view.pointer_rested();
+                view.pointer_rested(cx);
                 take_read_ahead(view)
             };
 
