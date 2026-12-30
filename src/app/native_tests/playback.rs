@@ -297,6 +297,52 @@ fn autoplay_continues_after_a_songs_details_failed_to_load() -> Result<()> {
     })
 }
 
+/// The next song still starts when Song or Video is chosen while autoplay looks for it.
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic autoplay"]
+fn autoplay_continues_after_switching_versions_while_it_waits() -> Result<()> {
+    use crate::{app::PlaybackQuery, queue_source::tests::watch, watch::MediaPair};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.library.autoplay = true;
+            view.library.video = false;
+            view.library.repeat = crate::library::Repeat::Off;
+            let [song, video] = ["aaaaaaaaaaa", "vvvvvvvvvvv"];
+            let details = |view: &Music, id: &str| {
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                assert!(matches!(&job.query, PlaybackQuery::Watch { track, .. } if track.id == id));
+                job
+            };
+            let pair = watch(&[song, video], None, None).queue;
+
+            view.play_track(pair[0].clone(), cx);
+            details(view, song);
+            view.watch_pending = None;
+            view.media_pair = Some(Box::new(MediaPair {
+                song: pair[0].clone(),
+                video: pair[1].clone(),
+            }));
+            view.next(true, cx);
+            assert!(view.active_id.is_none());
+            assert!(matches!(view.playback, Playback::Loading { .. }));
+            details(view, song);
+
+            view.set_video_mode(true, cx);
+            let job = details(view, video);
+            let reply = watch(&[video, "bbbbbbbbbbb"], None, None);
+            view.playback_result(job.watch_result(Ok(reply)), cx);
+            assert_eq!(view.library.queue.current().unwrap().id, "bbbbbbbbbbb");
+            assert!(view.active_id.is_some());
+        });
+    })
+}
+
 /// A recommendation page with no playable rows ends autoplay instead of requesting page after
 /// page while Next waits.
 #[test]
