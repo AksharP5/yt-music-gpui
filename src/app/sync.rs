@@ -464,6 +464,12 @@ impl SyncState {
         self.page_error.as_deref().is_some_and(pages::is_offline)
     }
 
+    pub(super) fn shows_deleted_playlist(&self, route: &Route) -> bool {
+        self.deleted_playlists
+            .iter()
+            .any(|id| matches_playlist(route, id))
+    }
+
     pub(super) fn hide_deleted_playlists(&self, page: &mut Page) {
         if self.deleted_playlists.is_empty() {
             return;
