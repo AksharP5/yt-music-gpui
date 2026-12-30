@@ -121,6 +121,16 @@ impl Music {
         self.playback_request(query, cx);
     }
 
+    /// The queue that was to replace this song never came, so Play goes on from where it was.
+    fn stop_at_replaced_song(&mut self) {
+        self.playback = Playback::Stopped;
+        self.listening.restored = self.library.last_position.clone();
+        self.position = self
+            .listening
+            .restored_position(self.library.queue.current())
+            .unwrap_or(0.);
+    }
+
     pub(in crate::app) fn playback_request(
         &mut self,
         query: PlaybackQuery,
@@ -394,7 +404,7 @@ impl Music {
                                 Ok(replaced) => replaced,
                                 Err(error) => {
                                     if update == QueueUpdate::Replace || self.active_id.is_none() {
-                                        self.playback = Playback::Stopped;
+                                        self.stop_at_replaced_song();
                                     }
                                     self.open_player_on_queue = false;
                                     if self.library.queue.current().is_none() {
@@ -543,7 +553,7 @@ impl Music {
                         if update != QueueUpdate::Preserve
                             && (update == QueueUpdate::Replace || self.active_id.is_none()) =>
                     {
-                        self.playback = Playback::Stopped;
+                        self.stop_at_replaced_song();
                         self.open_player_on_queue = false;
                         if self.library.queue.current().is_none() {
                             self.close_player_page();
