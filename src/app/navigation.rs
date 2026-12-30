@@ -2960,8 +2960,9 @@ impl CatalogRequests {
         let (jobs, pending) = async_channel::bounded(1);
         let (suggestion_jobs, suggestion_pending) = async_channel::bounded(1);
         let (prefetch_jobs, prefetch_pending) = async_channel::bounded(1);
-        // Startup sends Home and the sidebar before verification. Up to three
-        // foreground workers spawn lazily as concurrent requests arrive, and
+        // Startup sends Home and the sidebar before verification. Up to four
+        // foreground workers spawn lazily as concurrent requests arrive, so a
+        // read for a link under the pointer leaves three for clicks, and
         // metadata/suggestions/prefetch each spawn on first use.
         let make_starter = |name: String,
                             receiver: async_channel::Receiver<Job>,
@@ -2975,7 +2976,7 @@ impl CatalogRequests {
                     .expect("start catalog worker");
             })
         };
-        for worker in 0..3 {
+        for worker in 0..4 {
             self.main_starters.push_back(make_starter(
                 format!("catalog-{worker}"),
                 self.pending.clone(),
