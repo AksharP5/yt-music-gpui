@@ -4,8 +4,8 @@ use super::render::wait_for_presented_frame;
 use crate::{
     account::{self, Effect, Mutation, Section},
     app::{
-        CatalogRequests, CatalogResult, CatalogTarget, Music, Overlay, PendingNavigation, Query,
-        Route, Search, Startup,
+        CatalogRequests, CatalogResult, CatalogTarget, Destination, Music, Overlay,
+        PendingNavigation, Query, Route, Search, Startup,
     },
     catalog::{BrowseLink, Continuation, LibraryFilters, Page, Rating, SortChoice},
     page_cache::CacheKey,
@@ -15,6 +15,7 @@ use crate::{
 use anyhow::Result;
 use gpui::{AppContext, Context, Window, point, px, size};
 use std::{
+    rc::Rc,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -1851,6 +1852,40 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
             deliver_page(view, job, Err("YouTube Music returned 500".into()), cx);
             assert!(view.route == shown);
             assert!(view.error.is_none());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn resting_on_a_filter_reads_it_but_another_search_waits_for_the_click() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let shown = Search::new("Song", SearchScope::Catalog);
+            view.route = Route::Search(shown.clone());
+            view.catalog_requests.cancel(CatalogTarget::Page);
+            while view.catalog_requests.pending.try_recv().is_ok() {}
+            let mut rest = |view: &mut Music, search: &Search| {
+                let link = Destination::Page(Route::Search(search.clone()));
+                view.touch(&Rc::new(link));
+                view.pointer_moved(false, cx);
+                view.pointer_rested();
+                take_read_ahead(view)
+            };
+
+            // An account's search history would keep a search nobody made.
+            assert!(rest(view, &Search::new("Song title", SearchScope::Catalog)).is_none());
+
+            let songs = Search {
+                filter: SearchFilter::Songs,
+                params: Some("songs".into()),
+                ..shown
+            };
+            let job = rest(view, &songs).expect("a read for the filter under the pointer");
+            assert!(matches!(
+                job.query,
+                Query::ReadAhead(query) if matches!(&*query, Query::Search(read) if *read == songs)
+            ));
         });
     })
 }

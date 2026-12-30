@@ -134,15 +134,19 @@ impl Music {
             return;
         };
         let route = self.destination(route);
-        let Route::Browse(link) = &route else {
-            return;
-        };
-        if self.route.same_page(&route) || !self.reads_live(&route) || self.has_read_ahead(&route) {
+        if self.route.same_page(&route)
+            || !self.may_read_ahead(&route)
+            || !self.reads_live(&route)
+            || self.has_read_ahead(&route)
+        {
             return;
         }
+        let Some(query) = route.first_query(self.account.is_some()) else {
+            return;
+        };
         let session = self.account.as_ref().map(|account| account.session.clone());
         let started = self.catalog_requests.request(
-            Query::ReadAhead(link.clone()),
+            Query::ReadAhead(Box::new(query)),
             self.account_revision,
             self.account_generation,
             self.history_generation,
@@ -171,6 +175,18 @@ impl Music {
             .reading
             .take_if(|reading| reading.page_request.is_none());
         self.playback_jobs.forget_rested();
+    }
+
+    fn may_read_ahead(&self, route: &Route) -> bool {
+        match route {
+            // YouTube Music remembers what an account searched for. A category of the search on
+            // screen adds nothing to that.
+            Route::Search(next) => {
+                matches!(&self.route, Route::Search(shown) if shown.query == next.query)
+            }
+            // History has its own read, which follows what plays.
+            _ => !route.is_history(),
+        }
     }
 
     fn is_ready(&self, ready: &Ready, route: &Route) -> bool {
@@ -228,8 +244,8 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         result.job.id = request;
-        if let Query::ReadAhead(link) = result.job.query {
-            result.job.query = Query::Browse(link);
+        if let Query::ReadAhead(query) = result.job.query {
+            result.job.query = *query;
         }
         self.catalog_result(result, cx);
     }
