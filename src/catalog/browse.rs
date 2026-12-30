@@ -309,17 +309,20 @@ impl AlbumMetadata {
             if track.details.episode.is_some() {
                 continue;
             }
+            let credits = track.details.credits.as_ref();
+            let linked = credits.is_some_and(Credits::has_artist_link);
+            let label = credits.map(Credits::artist_text).unwrap_or_default();
             // A row that names no artist shows its play count instead, even
-            // when its menu's Go to artist links one.
-            let named = track
-                .details
-                .credits
-                .as_ref()
-                .is_some_and(Credits::has_artist_link);
+            // when its menu's Go to artist links one. Compilations name some without a link.
+            let named = linked
+                || !label.is_empty()
+                    && track.artist == label
+                    && track.details.plays.as_deref() != Some(label.as_str());
             if !named && let Some(artist) = &self.artist {
                 track.artist.clone_from(artist);
             }
-            if track.details.artist_id.is_none() {
+            let other_artist = !linked && Some(&track.artist) != self.artist.as_ref();
+            if track.details.artist_id.is_none() && !other_artist {
                 track.details.artist_id.clone_from(&self.artist_id);
             }
             if track.album.is_none() {

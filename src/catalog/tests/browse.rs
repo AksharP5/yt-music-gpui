@@ -129,6 +129,35 @@ fn album_rows_inherit_artist_and_cover_before_reaching_the_queue() {
 }
 
 #[test]
+fn a_song_on_a_compilation_keeps_its_own_artist_without_a_link() {
+    let row = |id: &str, column: serde_json::Value| {
+        json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":id},
+            "flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Beauty and the Beast"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[column]}}}
+            ]
+        }})
+    };
+    let response = json!({"contents":[
+        {"musicResponsiveHeaderRenderer":{
+            "title":{"runs":[{"text":"Beauty and the Beast"}]},
+            "subtitle":{"runs":[{"text":"Album"},{"text":" • "},{"text":"2010"}]},
+            "straplineTextOne":{"runs":[{"text":"Disney","navigationEndpoint":{"browseEndpoint":{"browseId":"UCu_album"}}}]}
+        }},
+        {"musicPlaylistShelfRenderer":{"contents":[
+            row("csILUDfmtqM", json!({"text":"Jordin Sparks"})),
+            row("abcdefghijk", json!({"text":"8.8M plays"}))
+        ]}}
+    ]});
+    let tracks = parse_page(&response, "Album").unwrap().tracks();
+    assert_eq!(tracks[0].artist, "Jordin Sparks");
+    assert_eq!(tracks[0].details.artist_id, None, "not a link to Disney");
+    assert_eq!(tracks[1].artist, "Disney");
+    assert_eq!(tracks[1].details.artist_id.as_deref(), Some("UCu_album"));
+}
+
+#[test]
 fn artist_header_uses_issued_shuffle_mix_and_subscription_state() {
     let mut response = json!({"header":{"musicImmersiveHeaderRenderer":{
         "title":{"simpleText":"Artist"},
