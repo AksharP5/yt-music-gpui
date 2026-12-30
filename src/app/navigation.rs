@@ -1748,7 +1748,11 @@ impl Music {
             self.append_rows(0);
         }
         if let Some(overlay) = &mut self.overlay
-            && let Overlay::Track { track, index, .. } = &mut overlay.kind
+            && let Overlay::Track {
+                track,
+                index,
+                queue_entry: None,
+            } = &mut overlay.kind
         {
             *index = self.rows.iter(&self.page.shelves).position(|item| {
                 item.track()
