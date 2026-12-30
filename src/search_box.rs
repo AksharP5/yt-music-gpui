@@ -202,6 +202,12 @@ impl SearchBox {
         self.open
     }
 
+    /// The suggestion under the pointer.
+    pub(crate) fn pointed(&self) -> Option<&Suggestion> {
+        let row = self.suggestions.get(self.hovered?)?;
+        self.open.then_some(&row.suggestion)
+    }
+
     /// Whether an open suggestions dropdown currently lists an item with `url`.
     pub(crate) fn displays_thumbnail(&self, url: &str) -> bool {
         self.open

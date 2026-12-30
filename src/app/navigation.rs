@@ -4,7 +4,7 @@ use super::pages::GuestRows;
 use super::*;
 use crate::catalog::{BrowseChoice, LibraryFilters, PlaylistSuggestions};
 use crate::playlist_choices::{ChoiceList, Choices, LIKED_MUSIC_ART};
-use crate::search::SearchChips;
+use crate::search::{SearchChips, Suggestion};
 use std::sync::{Mutex, PoisonError, atomic::AtomicUsize, mpsc};
 
 #[derive(Clone, PartialEq)]
@@ -1104,6 +1104,19 @@ impl Music {
             _ => SearchScope::Catalog,
         };
         Route::Search(Search::new(query, scope))
+    }
+
+    /// The page a suggestion in the search box opens, unless it plays or needs looking up.
+    pub(in crate::app) fn suggestion_route(&self, suggestion: &Suggestion) -> Option<Route> {
+        match suggestion {
+            Suggestion::Query { query, .. } => {
+                let query = query.trim();
+                PastedLink::parse(query)
+                    .is_none()
+                    .then(|| self.search_route(query.to_owned()))
+            }
+            Suggestion::Item(item) => Route::of_item(item),
+        }
     }
 
     /// Other music was chosen, or playback stopped, before a pasted song link was looked up.

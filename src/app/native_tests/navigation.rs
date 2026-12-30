@@ -13,6 +13,7 @@ use crate::{
     track_state,
 };
 use anyhow::Result;
+use gpui::Focusable;
 use gpui::{AppContext, Context, Window, point, px, size};
 use std::{
     rc::Rc,
@@ -1910,6 +1911,54 @@ fn resting_on_a_filter_reads_it_but_another_search_waits_for_the_click() -> Resu
                 Query::ReadAhead(query) if matches!(&*query, Query::Search(read) if *read == songs)
             ));
         });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn resting_on_a_suggestion_reads_the_page_it_opens() -> Result<()> {
+    check_cache_window(async |mut ui| {
+        let row = point(px(420.), px(97.));
+        let rest = async |ui: &mut super::NativeWindow<'_>, signed_in: bool, artist: bool| {
+            ui.hover(row + point(px(0.), px(400.))).await;
+            ui.update(|view, window, cx| {
+                view.route = Route::Home;
+                if !signed_in {
+                    view.account = None;
+                }
+                view.read_ahead.clear();
+                view.catalog_requests.cancel(CatalogTarget::ReadAhead);
+                while view.catalog_requests.pending.try_recv().is_ok() {}
+                window.focus(&view.search.focus_handle(cx), cx);
+                view.search.update(cx, |search, cx| {
+                    search.set_query("song".into(), cx);
+                    if artist {
+                        let link = BrowseLink::new("UCrested", "Rested artist");
+                        search.show_items(vec![crate::catalog::Item::from(link)], cx);
+                    } else {
+                        search.show_suggestions(&["song title"], cx);
+                    }
+                });
+            });
+            ui.frame().await;
+            ui.hover(row).await;
+            ui.update(|view, _, cx| {
+                view.pointer_rested(cx);
+                take_read_ahead(view).map(|job| job.query)
+            })
+        };
+
+        assert!(ui.update(|view, _, _| view.account.is_some()));
+        assert!(matches!(
+            rest(&mut ui, true, true).await,
+            Some(Query::ReadAhead(query)) if matches!(&*query, Query::Browse(link) if link.id == "UCrested")
+        ));
+        // An account's search history would keep a search nobody made.
+        assert!(rest(&mut ui, true, false).await.is_none());
+        assert!(matches!(
+            rest(&mut ui, false, false).await,
+            Some(Query::ReadAhead(query)) if matches!(&*query, Query::Search(search) if search.query == "song title")
+        ));
     })
 }
 

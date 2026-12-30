@@ -784,20 +784,14 @@ impl Music {
                 &self.search,
                 window,
                 |view, _, event, window, cx| match event {
-                    SearchBoxEvent::Press(Suggestion::Query { query, .. }) => {
-                        let query = query.trim();
-                        if PastedLink::parse(query).is_none() {
-                            view.press_link(view.search_route(query.to_owned()), cx);
+                    SearchBoxEvent::Press(Suggestion::Item(Item::Track(track))) => {
+                        view.press_song(&track.id);
+                    }
+                    SearchBoxEvent::Press(suggestion) => {
+                        if let Some(route) = view.suggestion_route(suggestion) {
+                            view.press_link(route, cx);
                         }
                     }
-                    SearchBoxEvent::Press(Suggestion::Item(item)) => match item {
-                        Item::Track(track) => view.press_song(&track.id),
-                        item => {
-                            if let Some(route) = Route::of_item(item) {
-                                view.press_link(route, cx);
-                            }
-                        }
-                    },
                     SearchBoxEvent::Submit(query) => {
                         // The web's keyboard use starts only with Tab, not typing, so
                         // the results of a typed search leave focus on the window.

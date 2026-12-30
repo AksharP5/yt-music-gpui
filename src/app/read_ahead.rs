@@ -87,7 +87,12 @@ impl Music {
 
     /// Runs after everything under the pointer has seen the move.
     pub(super) fn pointer_moved(&mut self, dragging: bool, cx: &mut Context<Self>) {
-        let touched = self.read_ahead.touched.take().filter(|_| !dragging);
+        let touched = self
+            .read_ahead
+            .touched
+            .take()
+            .or_else(|| self.pointed_suggestion(cx))
+            .filter(|_| !dragging);
         if touched == self.read_ahead.over {
             return;
         }
@@ -106,6 +111,12 @@ impl Music {
             })
         });
         self.read_ahead.over = touched;
+    }
+
+    fn pointed_suggestion(&self, cx: &App) -> Option<Rc<Destination>> {
+        let suggestion = self.search.read(cx).pointed()?;
+        self.suggestion_route(suggestion)
+            .map(|route| Rc::new(Destination::Page(route)))
     }
 
     /// Returns a channel that names the first song of a queue it fetches.
@@ -200,7 +211,8 @@ impl Music {
             // YouTube Music remembers what an account searched for. A category of the search on
             // screen adds nothing to that.
             Route::Search(next) => {
-                matches!(&self.route, Route::Search(shown) if shown.query == next.query)
+                self.account.is_none()
+                    || matches!(&self.route, Route::Search(shown) if shown.query == next.query)
             }
             // History has its own read, which follows what plays.
             _ => !route.is_history(),
