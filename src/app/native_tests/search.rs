@@ -1983,8 +1983,7 @@ fn back_to_search_after_deleting_the_featured_playlist() -> anyhow::Result<()> {
                 confirm(music, window, *mutation, cx);
                 // The playlist stays up until Library arrives.
                 reply(music, crate::app::sync::tests::page(0, false), cx);
-                // Deleting sends us to Library. Back twice returns through the playlist to search.
-                music.go_back(cx);
+                // Deleting sends us to Library. Back skips the playlist, which is gone.
                 music.go_back(cx);
                 assert!(matches!(music.route, Route::Search(_)));
             });

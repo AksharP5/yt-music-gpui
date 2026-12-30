@@ -2416,6 +2416,12 @@ fn a_confirmed_delete_leaves_only_the_deleted_playlist_page() -> Result<()> {
                     Route::Library(crate::account::Section::Playlists)
                 )
             );
+            super::navigation::reply(view, crate::app::sync::tests::page(3, false), cx);
+            view.go_back(cx);
+            assert!(
+                matches!(view.route, Route::Explore),
+                "Back must skip the playlist that is gone"
+            );
         });
     })
 }

@@ -1944,10 +1944,18 @@ impl Music {
             cx.notify();
             return;
         }
-        let state = match direction {
-            NavigationDirection::Back => self.back.pop(),
-            NavigationDirection::Forward => self.forward.pop(),
+        let visits = match direction {
+            NavigationDirection::Back => &mut self.back,
+            NavigationDirection::Forward => &mut self.forward,
         };
+        let mut skipped = false;
+        let state = std::iter::from_fn(|| visits.pop()).find(|state| {
+            let deleted = self.sync.shows_deleted_playlist(&state.route);
+            // The page before a deleted playlist is often the one its deletion opened.
+            let repeated = skipped && state.route.same_page(&self.route);
+            skipped |= deleted;
+            !deleted && !repeated
+        });
         let Some(state) = state else { return };
         // History moves from the page on screen, dropping a navigation that hasn't arrived.
         if self.pending_navigation.take().is_some() {
