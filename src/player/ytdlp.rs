@@ -44,8 +44,10 @@ pub(super) const REVIEWED_YTDLP: &str = env!("REVIEWED_YTDLP");
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(super) fn account_playback_supported(ytdlp: &Path) -> bool {
-    account_version(ytdlp).is_ok_and(|version| version.trim() == REVIEWED_YTDLP)
+/// None when yt-dlp didn't answer, which says nothing about its version.
+pub(super) fn account_playback_supported(ytdlp: &Path) -> Option<bool> {
+    let version = account_version(ytdlp).ok()?;
+    Some(version.trim() == REVIEWED_YTDLP)
 }
 
 fn wait_for_exit(
@@ -941,7 +943,7 @@ pub(super) mod tests {
         let start = Instant::now();
         let credentials = account_credentials(
             Some(synthetic_credentials("INVENTED")),
-            || account_playback_supported(&extractor),
+            || account_playback_supported(&extractor).unwrap_or(false),
             false,
             &mut notice,
         );

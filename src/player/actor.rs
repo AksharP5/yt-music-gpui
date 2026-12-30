@@ -167,7 +167,7 @@ impl NextTrack {
 
 enum AccountSupport {
     Unknown,
-    Probing(std::thread::JoinHandle<bool>),
+    Probing(std::thread::JoinHandle<Option<bool>>),
     Known(bool),
 }
 
@@ -183,23 +183,21 @@ impl AccountSupport {
         }
     }
 
+    /// The check made during launch may not finish while the computer is still busy, and the
+    /// next one finds yt-dlp already in memory.
     fn supported(&mut self, ytdlp: &Path) -> bool {
-        match std::mem::replace(self, Self::Unknown) {
-            Self::Known(supported) => {
-                *self = Self::Known(supported);
-                supported
-            }
-            Self::Probing(handle) => {
-                let supported = handle.join().unwrap_or(false);
-                *self = Self::Known(supported);
-                supported
-            }
-            Self::Unknown => {
-                let supported = account_playback_supported(ytdlp);
-                *self = Self::Known(supported);
-                supported
-            }
+        let supported = match std::mem::replace(self, Self::Unknown) {
+            Self::Known(supported) => Some(supported),
+            Self::Probing(handle) => handle
+                .join()
+                .unwrap_or(None)
+                .or_else(|| account_playback_supported(ytdlp)),
+            Self::Unknown => account_playback_supported(ytdlp),
+        };
+        if let Some(supported) = supported {
+            *self = Self::Known(supported);
         }
+        supported.unwrap_or(false)
     }
 }
 
@@ -1810,6 +1808,21 @@ pub(super) mod tests {
         assert!(support.supported(&extractor));
         assert!(support.supported(&extractor));
         assert_eq!(fs::read_to_string(probes).unwrap(), "probe\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_version_check_that_fails_during_launch_runs_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = directory.path().join("extractor");
+        write_executable(
+            &extractor,
+            format!(
+                "#!/bin/sh\n[ -e \"$0.busy\" ] || {{ : > \"$0.busy\"; exit 1; }}\necho {}\n",
+                crate::player::ytdlp::REVIEWED_YTDLP,
+            ),
+        );
+        assert!(AccountSupport::start_probe(&extractor).supported(&extractor));
     }
 
     #[test]
