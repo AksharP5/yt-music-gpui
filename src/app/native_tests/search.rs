@@ -1908,11 +1908,36 @@ fn denied_autocomplete_retries_the_focused_query_after_renewal() -> anyhow::Resu
             commands.is_empty(),
             "A stale rejection must not trigger another renewal"
         );
+        let recent = super::account::session("recent-searches-renewed");
+        ui.update(|view, window, cx| {
+            view.search.update(cx, |search, cx| {
+                search.set_query(String::new(), cx);
+                search.activate(window, cx);
+                search.renew_session(Some(&next), recent.clone(), Some(window), cx);
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some((query, session)) = requests()
+                && Arc::ptr_eq(&session.unwrap(), &recent)
+            {
+                assert_eq!(query, "");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "An empty box must ask again for the account's recent searches"
+            );
+            ui.cx
+                .background_executor()
+                .timer(Duration::from_millis(15))
+                .await;
+        }
         ui.update(|view, window, cx| {
             window.focus(&view.focus, cx);
             let later = super::account::session("autocomplete-background-renewal");
             view.search.update(cx, |search, cx| {
-                search.renew_session(Some(&next), later, Some(window), cx);
+                search.renew_session(Some(&recent), later, Some(window), cx);
             });
         });
         ui.cx
