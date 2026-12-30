@@ -1067,7 +1067,7 @@ impl Music {
                                                 view.disk_page_cache.wipe();
                                                 view.sync.confirmed_edits.clear();
                                             }
-                                            view.account_generation = view.account_generation.wrapping_add(1);
+                                            view.library_changed();
                                             // Read continuations belong to the exact session snapshot.
                                             view.page_cache.clear();
                                             view.forward_page = None;
@@ -1205,7 +1205,7 @@ impl Music {
                     }
                     _ => {}
                 }
-                self.account_generation = self.account_generation.wrapping_add(1);
+                self.library_changed();
                 let mut mutation = *mutation;
                 let key = mutation.key();
                 let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();

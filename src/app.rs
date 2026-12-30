@@ -93,7 +93,7 @@ use playback::queue::adopt_watch_queue;
 use playback::*;
 use player_bar::PlayerBar;
 use player_page::PlayerPage;
-use read_ahead::ReadAhead;
+use read_ahead::{Destination, ReadAhead};
 use right_to_left::*;
 pub(crate) use right_to_left::{direction_mark, editor_rows};
 pub(crate) use scrolling::keep_menu_focus;

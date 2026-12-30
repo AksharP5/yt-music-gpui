@@ -1389,6 +1389,7 @@ impl Music {
         } else {
             (64., 32., self.theme.text, self.theme.bg)
         };
+        let rested = Rc::new(Destination::PagePlay);
         div()
             .id("play-all")
             .role(Role::Button)
@@ -1412,6 +1413,7 @@ impl Music {
                 },
             )
             .child(icon(glyph_name, glyph, foreground))
+            .on_mouse_move(cx.listener(move |view, _, _, _| view.touch(&rested)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, _, _| view.press_page()),
@@ -1429,6 +1431,19 @@ impl Music {
         } else if let Some(first) = self.row_items().find_map(Row::playable_track) {
             self.press_song(&first.id);
         }
+    }
+
+    /// [`Self::press_page`] for a pointer that rests on Play. A queue names its first song
+    /// once it arrives.
+    pub(in crate::app) fn rest_page(&self) -> Option<async_channel::Receiver<String>> {
+        if self.queue_from_page() {
+            return None;
+        }
+        if let Some(query) = self.page_shuffle() {
+            return self.rest_queue(query);
+        }
+        self.press_page();
+        None
     }
 
     pub(in crate::app) fn play_page(&mut self, cx: &mut Context<Self>) {

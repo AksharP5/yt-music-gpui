@@ -181,7 +181,7 @@ impl Music {
     }
 
     fn finish_guest_edit(&mut self, collection_saved: Option<bool>, cx: &mut Context<Self>) {
-        self.account_generation = self.account_generation.wrapping_add(1);
+        self.library_changed();
         self.save();
         if self.store.is_none() {
             self.show_toast("Library changes are temporary", cx);

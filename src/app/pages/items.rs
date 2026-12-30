@@ -257,7 +257,9 @@ impl RenderOnce for CardSubtitle {
             .on_mouse_move(move |_, _, cx| {
                 let link = rested.read(cx).and_then(|index| rested_links.get(index));
                 if let Some(link) = link.cloned() {
-                    let _ = rested_view.update(cx, |view, _| view.touch_link(&Route::Browse(link)));
+                    let _ = rested_view.update(cx, |view, _| {
+                        view.touch(&Rc::new(Destination::Page(Route::Browse(link))))
+                    });
                 }
             })
             .on_hover(move |inside, _, cx| {
