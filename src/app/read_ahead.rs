@@ -20,6 +20,8 @@ const LIMIT: usize = 6;
 pub(super) enum Destination {
     Page(Route),
     Queue(PlaybackQuery),
+    /// A song by its video ID.
+    Song(String),
     /// Whatever the Play button of the page on screen starts.
     PagePlay,
     PlayerTab(PlayerTab),
@@ -30,6 +32,7 @@ impl PartialEq for Destination {
         match (self, other) {
             (Self::Page(route), Self::Page(other)) => route == other,
             (Self::Queue(query), Self::Queue(other)) => query.starts_same_queue(other),
+            (Self::Song(id), Self::Song(other)) => id == other,
             (Self::PagePlay, Self::PagePlay) => true,
             (Self::PlayerTab(tab), Self::PlayerTab(other)) => tab == other,
             _ => false,
@@ -134,6 +137,10 @@ impl Music {
                 None
             }
             Some(Destination::Queue(query)) => self.rest_queue(query.clone()),
+            Some(Destination::Song(id)) => {
+                self.press_song(id);
+                None
+            }
             Some(Destination::PagePlay) => self.rest_page(),
             Some(&Destination::PlayerTab(tab)) => {
                 self.prepare_player_tab(tab, cx);

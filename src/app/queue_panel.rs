@@ -901,6 +901,7 @@ impl Music {
         let stop = self.up_next_layout().autoplay_stop(index);
         let row_focus = self.queue_focus.handle(stop, cx);
         let context_track = track.clone();
+        let pressed = track.id.clone();
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let measured = bounds.clone();
         // The web keeps an autoplay song's duration on hover, with no menu button;
@@ -915,7 +916,11 @@ impl Music {
             move |view, cx| view.play_recommendation(index, cx),
             cx,
         )
-        .play_press(Some(&track), cx)
+        // The pointer rests on these rows to read them too, so only a press looks up the song.
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, _| view.press_song(&pressed)),
+        )
         .child(
             canvas(move |rect, _, _| measured.set(rect), |_, _, _, _| {})
                 .absolute()

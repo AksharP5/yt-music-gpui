@@ -104,17 +104,19 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
         }))
     }
 
-    /// Starts finding `track`'s stream when the left button goes down here, so the click
-    /// that plays it starts sooner.
+    /// Starts finding `track`'s stream when the pointer rests here, or at the latest when the
+    /// left button goes down, so the click that plays it starts sooner.
     fn play_press(self, track: Option<&Track>, cx: &Context<Music>) -> Self {
         let Some(track) = track.filter(|track| !track.details.unavailable) else {
             return self;
         };
         let id = track.id.clone();
-        self.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, _| view.press_song(&id)),
-        )
+        let rested = Rc::new(Destination::Song(id.clone()));
+        self.on_mouse_move(cx.listener(move |view, _, _, _| view.touch(&rested)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, _| view.press_song(&id)),
+            )
     }
 
     /// Starts fetching `query`'s queue when the pointer rests here, or at the latest when the
