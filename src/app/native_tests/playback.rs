@@ -2736,7 +2736,6 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
     enum Transition {
         SignOut,
         SignIn,
-        Restore,
         CancelRefresh,
         SwitchAccount,
     }
@@ -2759,7 +2758,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
             bool::try_from(value).unwrap()
         };
         let mut observed = Vec::new();
-        for transition in [SignOut, SignIn, Restore, CancelRefresh, SwitchAccount] {
+        for transition in [SignOut, SignIn, CancelRefresh, SwitchAccount] {
             let operation = auth::Operation::default();
             let commands = ui.update(|view, _, cx| {
                     let (jobs, pending) = async_channel::bounded(1);
@@ -2777,7 +2776,6 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                                 "browser":"Synthetic browser","name":"Synthetic profile","path":"/synthetic/profile"
                             })).unwrap()),
                         )),
-                        Restore => Some(AccountOperation::Restoring(operation.clone())),
                         CancelRefresh => Some(AccountOperation::Refreshing {
                             operation: operation.clone(),
                             retry_change: false,
@@ -2810,7 +2808,7 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
             );
             ui.update(|view, window, cx| match transition {
                 SignOut => view.disconnect_account(cx),
-                SignIn | Restore => {
+                SignIn => {
                     view.account_event(
                         crate::account::Event::Connected {
                             operation: operation.clone(),
@@ -2921,6 +2919,103 @@ fn account_changes_cancel_pending_shuffle_in_desktop_controls() -> Result<()> {
                 .all(|(_, immediate, settled)| !immediate && !settled),
             "Cancelled shuffle must publish Original immediately and after late replies: {observed:?}"
         );
+    })
+}
+
+/// A playlist started while the account connects plays once it has, with the songs added to the
+/// queue meanwhile.
+#[test]
+#[ignore = "requires an isolated native desktop and libmpv; synthetic account and null audio"]
+fn a_playlist_started_while_the_account_connects_still_plays() -> Result<()> {
+    use crate::{
+        app::AccountOperation,
+        library::QueuePlace,
+        player::{Player, PlayerOptions},
+        watch::Watch,
+    };
+    use std::sync::Arc;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        for restoring in [true, false] {
+            let songs = continuation_page(0..4, None).tracks();
+            let old = super::account::session("connecting");
+            let mut fields = serde_json::to_value(&*old).unwrap();
+            fields["client_version"] = serde_json::json!("next");
+            let next = Arc::new(serde_json::from_value::<auth::Session>(fields).unwrap());
+            let (commands, _requests) = async_channel::bounded(8);
+            ui.update(|view, window, cx| {
+                super::isolate_playback(view);
+                view.player = Some(
+                    Player::new(PlayerOptions {
+                        audio_output: Some("null".into()),
+                        volume: 0.,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                );
+                view.account_commands = commands;
+                view.account = (!restoring).then(|| super::account::connection(old.clone()));
+                *view.session.write().unwrap() = (!restoring).then(|| old.clone());
+                view.next_session_refresh = None;
+                let restore = auth::Operation::default();
+                view.account_operation =
+                    restoring.then(|| AccountOperation::Restoring(restore.clone()));
+                view.library.queue.replace(vec![songs[0].clone()], 0);
+                view.start_queue(super::playlist("PLconnecting"), cx);
+                view.add_to_queue(QueuePlace::End, vec![songs[2].clone()], cx);
+                if !restoring {
+                    assert!(view.refresh_session(false, cx));
+                    view.add_to_queue(QueuePlace::End, vec![songs[3].clone()], cx);
+                }
+                view.playback_jobs.captured().try_recv().ok();
+                let operation = match &view.account_operation {
+                    Some(AccountOperation::Refreshing { operation, .. }) => operation.clone(),
+                    _ => restore,
+                };
+                view.account_event(
+                    crate::account::Event::Connected {
+                        operation,
+                        result: Ok(Some(super::account::connection(next.clone()))),
+                        save_session: false,
+                    },
+                    Some(window),
+                    cx,
+                );
+                assert!(matches!(
+                    view.account_operation,
+                    Some(AccountOperation::Activating { .. })
+                ));
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let job = loop {
+                if let Ok(job) = ui.update(|view, _, _| view.playback_jobs.captured().try_recv()) {
+                    break job;
+                }
+                assert!(Instant::now() < deadline, "the playlist is requested again");
+                ui.cx
+                    .background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            };
+            assert_eq!(super::playlist_id(&job.query), "PLconnecting");
+            assert!(
+                job.session
+                    .as_ref()
+                    .is_some_and(|session| Arc::ptr_eq(session, &next))
+            );
+            ui.update(|view, _, cx| {
+                let reply = job.watch_result(Ok(Watch {
+                    current: Some(songs[1].clone()),
+                    current_index: Some(0),
+                    queue: vec![songs[1].clone()],
+                    ..Watch::default()
+                }));
+                view.playback_result(reply, cx);
+                let queue = view.library.queue.iter().map(|track| track.title.as_str());
+                let expected = if restoring { 1..3 } else { 1..4 };
+                assert!(queue.eq(songs[expected].iter().map(|song| song.title.as_str())));
+            });
+        }
     })
 }
 

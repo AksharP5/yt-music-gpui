@@ -86,6 +86,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         self.drop_song_link();
+        self.library.queue.additions = None;
         let loading = Playback::loading(paused);
         if let Some(resume) = self
             .account_operation
@@ -1301,12 +1302,7 @@ impl Music {
         if place == QueuePlace::Next {
             self.cancel_queue_drag();
         }
-        if self.filtering_queue()
-            || self
-                .watch_pending
-                .as_ref()
-                .is_some_and(|pending| pending.request.replaces_queue())
-        {
+        if self.filtering_queue() || self.replacing_queue() {
             self.library.queue.additions.get_or_insert_default();
         }
         self.library.queue.add(place, tracks);

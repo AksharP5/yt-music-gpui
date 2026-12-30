@@ -223,7 +223,9 @@ impl Music {
                 if !same_account && let PlaybackQuery::Collection(collection) = &mut query {
                     collection.clear_actions();
                 }
+                let additions = self.library.queue.additions.take();
                 self.start_queue_with_pause(query, paused, cx);
+                self.library.queue.additions = additions;
                 if self.watch_pending.is_some()
                     && let Some(mut intent) = advance
                 {
@@ -265,6 +267,37 @@ impl Music {
         }
     }
 
+    /// Takes back what playback is waiting on, to ask for it again under the session to come.
+    /// Songs added to the queue in the meantime stay for the queue that replaces it.
+    fn hold_pending_playback(&mut self, record_history: bool) -> Option<PlaybackIntent> {
+        let advance = self.pending_advance.take().map(PendingAdvance::intent);
+        let pending_query = self.watch_pending.take().map(|pending| pending.request);
+        if pending_query.is_some() {
+            self.playback_generation.fetch_add(1, Ordering::Relaxed);
+            self.discard_pending_playback();
+        }
+        match pending_query {
+            Some(PlaybackQuery::Watch {
+                track,
+                mode: WatchMode::Issued,
+            }) => Some(PlaybackIntent::Track(PlaybackResume {
+                video_id: track.id,
+                position: Some(self.playback_position()),
+                paused: self.playback.is_paused(),
+                mode: WatchMode::Issued,
+                watch: track.details.watch,
+                record_history,
+                advance,
+            })),
+            Some(query) if query.replaces_queue() => Some(PlaybackIntent::Queue {
+                query,
+                paused: self.playback.is_paused(),
+                advance,
+            }),
+            _ => advance.map(PlaybackIntent::Advance),
+        }
+    }
+
     pub(in crate::app) fn refresh_session(
         &mut self,
         retry_change: bool,
@@ -296,32 +329,7 @@ impl Music {
             operation: operation.clone(),
             expected: account.session.clone(),
         };
-        let advance = self.pending_advance.take().map(PendingAdvance::intent);
-        let pending_query = self.discard_pending_watch();
-        if pending_query.is_some() {
-            self.playback_generation.fetch_add(1, Ordering::Relaxed);
-            self.discard_pending_playback();
-        }
-        let pending = match pending_query {
-            Some(PlaybackQuery::Watch {
-                track,
-                mode: WatchMode::Issued,
-            }) => Some(PlaybackIntent::Track(PlaybackResume {
-                video_id: track.id,
-                position: Some(self.playback_position()),
-                paused: self.playback.is_paused(),
-                mode: WatchMode::Issued,
-                watch: track.details.watch,
-                record_history: false,
-                advance,
-            })),
-            Some(query) if query.replaces_queue() => Some(PlaybackIntent::Queue {
-                query,
-                paused: self.playback.is_paused(),
-                advance,
-            }),
-            _ => advance.map(PlaybackIntent::Advance),
-        };
+        let pending = self.hold_pending_playback(false);
         let resume = match &mut self.account_operation {
             Some(AccountOperation::RefreshFailed { resume }) => resume.take(),
             _ => None,
@@ -930,7 +938,7 @@ impl Music {
                     self.catalog_requests.discard_restore();
                 }
                 let pending = pending.or_else(|| {
-                    (renewing || restoring && result.is_ok())
+                    renewing
                         .then(|| self.pending_advance.take().map(PendingAdvance::intent))
                         .flatten()
                         .map(PlaybackIntent::Advance)
@@ -1012,7 +1020,12 @@ impl Music {
                                 return;
                             }
                         };
-                        let resume = pending.or_else(|| {
+                        let held = if restoring {
+                            self.hold_pending_playback(true)
+                        } else {
+                            pending
+                        };
+                        let resume = held.or_else(|| {
                             if (renewing || restoring)
                                 && self.active_id.is_some()
                                 && self.playback != Playback::Stopped
