@@ -334,7 +334,8 @@ impl SearchBox {
         self.invalidate(cx);
     }
 
-    /// Retry only the focused query owned by the verified previous session.
+    /// Asks again for the suggestions of an open box owned by the verified previous session,
+    /// whose own answer was refused or goes with it.
     pub(crate) fn renew_session(
         &mut self,
         previous: Option<&Arc<Session>>,
@@ -342,8 +343,7 @@ impl SearchBox {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let waiting = !self.typed.trim().is_empty() && self.answered != self.typed.trim();
-        let retry = waiting
+        let retry = self.open
             && previous.is_some_and(|previous| {
                 same_session(self.session.as_ref(), Some(previous)) && !Arc::ptr_eq(previous, &next)
             });
