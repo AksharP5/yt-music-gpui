@@ -5010,6 +5010,13 @@ fn a_page_arriving_closes_only_the_menu_of_its_own_rows() -> Result<()> {
                 }
                 reply(view, page("Playlist", "playlist-tail"), cx);
                 assert_eq!(view.overlay.is_some(), stays, "{menu_row:?}");
+                if stays {
+                    // The playlist's own row edits would push the queue's under the pointer.
+                    assert!(matches!(
+                        view.overlay_kind(),
+                        Some(Overlay::Track { index: None, .. })
+                    ));
+                }
                 view.close_overlay(window, cx);
             }
         });
