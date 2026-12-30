@@ -1,4 +1,5 @@
-//! Reads the page behind a link while the pointer rests on it, so a click opens it sooner.
+//! Reads what a link or Play button leads to while the pointer rests on it, so a click
+//! opens the page, or starts the music, sooner.
 
 use super::*;
 use crate::app::navigation::PendingNavigation;
@@ -10,15 +11,35 @@ const REST: Duration = if cfg!(test) {
 } else {
     Duration::from_millis(80)
 };
-/// A page read longer ago than this is read again on the click.
-const KEEP: Duration = Duration::from_secs(60);
+/// Anything read longer ago than this is read again on the click.
+pub(super) const KEEP: Duration = Duration::from_secs(60);
 const LIMIT: usize = 6;
+
+/// What a click on the control under the pointer needs from YouTube Music.
+#[derive(Clone)]
+pub(super) enum Destination {
+    Page(Route),
+    Queue(PlaybackQuery),
+    /// Whatever the Play button of the page on screen starts.
+    PagePlay,
+}
+
+impl PartialEq for Destination {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Page(route), Self::Page(other)) => route == other,
+            (Self::Queue(query), Self::Queue(other)) => query.starts_same_queue(other),
+            (Self::PagePlay, Self::PagePlay) => true,
+            _ => false,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ReadAhead {
-    /// The innermost link the current mouse move is over, before the window sees that move.
-    touched: Option<Route>,
-    over: Option<Route>,
+    /// The innermost control the current mouse move is over, before the window sees that move.
+    touched: Option<Rc<Destination>>,
+    over: Option<Rc<Destination>>,
     resting: Option<Task<()>>,
     /// The link the pointer rested on, until its read starts.
     wanted: Option<Route>,
@@ -46,14 +67,14 @@ impl ReadAhead {
 }
 
 impl Music {
-    /// Links report each move over them, innermost first.
-    pub(super) fn touch_link(&mut self, route: &Route) {
+    /// Links and Play buttons report each move over them, innermost first.
+    pub(super) fn touch(&mut self, destination: &Rc<Destination>) {
         if self.read_ahead.touched.is_none() {
-            self.read_ahead.touched = Some(route.clone());
+            self.read_ahead.touched = Some(destination.clone());
         }
     }
 
-    /// Runs after every link under the pointer has seen the move.
+    /// Runs after everything under the pointer has seen the move.
     pub(super) fn pointer_moved(&mut self, dragging: bool, cx: &mut Context<Self>) {
         let touched = self.read_ahead.touched.take().filter(|_| !dragging);
         if touched == self.read_ahead.over {
@@ -63,15 +84,42 @@ impl Music {
         self.read_ahead.resting = touched.is_some().then(|| {
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(REST).await;
-                let _ = view.update(cx, |view, _| view.pointer_rested());
+                let Ok(Some(queue)) = view.update(cx, |view, _| view.pointer_rested()) else {
+                    return;
+                };
+                // Leaving the button drops this task, so only a click still likely looks up
+                // the song.
+                if let Ok(first) = queue.recv().await {
+                    let _ = view.update(cx, |view, _| view.press_song(&first));
+                }
             })
         });
         self.read_ahead.over = touched;
     }
 
-    pub(super) fn pointer_rested(&mut self) {
-        self.read_ahead.wanted = self.read_ahead.over.clone();
-        self.start_read_ahead();
+    /// Returns a channel that names the first song of a queue it fetches.
+    pub(super) fn pointer_rested(&mut self) -> Option<async_channel::Receiver<String>> {
+        if matches!(self.network, Network::Offline(_)) {
+            return None;
+        }
+        match self.read_ahead.over.as_deref() {
+            Some(Destination::Page(route)) => {
+                self.read_ahead.wanted = Some(route.clone());
+                self.start_read_ahead();
+                None
+            }
+            Some(Destination::Queue(query)) => self.rest_queue(query.clone()),
+            Some(Destination::PagePlay) => self.rest_page(),
+            None => None,
+        }
+    }
+
+    /// Fetches a queue that a click would start.
+    pub(super) fn rest_queue(
+        &self,
+        query: PlaybackQuery,
+    ) -> Option<async_channel::Receiver<String>> {
+        self.playback_jobs.rest(self.queue_job(query))
     }
 
     /// One read at a time. The next starts from the link the pointer rests on by then.
@@ -107,6 +155,22 @@ impl Music {
                 page_request: None,
             });
         }
+    }
+
+    /// Anything read before a change to the library may not show it.
+    pub(super) fn library_changed(&mut self) {
+        self.account_generation = self.account_generation.wrapping_add(1);
+        self.forget_read_ahead();
+    }
+
+    /// A page already on its way to the screen stays, since changes are applied to it when it
+    /// arrives.
+    pub(super) fn forget_read_ahead(&mut self) {
+        self.read_ahead.ready.clear();
+        self.read_ahead
+            .reading
+            .take_if(|reading| reading.page_request.is_none());
+        self.playback_jobs.forget_rested();
     }
 
     fn is_ready(&self, ready: &Ready, route: &Route) -> bool {

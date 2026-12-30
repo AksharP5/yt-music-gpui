@@ -28,7 +28,7 @@ impl PlaybackQuery {
         matches!(self, Self::Playlist(_) | Self::Collection(_))
     }
 
-    fn starts_same_queue(&self, other: &Self) -> bool {
+    pub(in crate::app) fn starts_same_queue(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Playlist(target), Self::Playlist(other)) => target == other,
             (Self::Collection(collection), Self::Collection(other)) => collection == other,
@@ -142,6 +142,15 @@ pub(in crate::app) enum PlaybackResult {
 }
 
 impl PlaybackResult {
+    fn first_song(&self) -> Option<&str> {
+        match self {
+            Self::Watch {
+                result: Ok(watch), ..
+            } => Some(&watch.current.as_ref()?.id),
+            _ => None,
+        }
+    }
+
     fn numbered(mut self, number: u64) -> Self {
         let (Self::Watch { id, .. } | Self::More { id, .. }) = &mut self;
         *id = number;

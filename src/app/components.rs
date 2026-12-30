@@ -81,8 +81,8 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
         let Some(route) = route.into() else {
             return self;
         };
-        let rested = route.clone();
-        self.on_mouse_move(cx.listener(move |view, _, _, _| view.touch_link(&rested)))
+        let rested = Rc::new(Destination::Page(route.clone()));
+        self.on_mouse_move(cx.listener(move |view, _, _, _| view.touch(&rested)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, _, _, cx| view.press_link(route.clone(), cx)),
@@ -117,16 +117,19 @@ pub(in crate::app) trait PageLink: InteractiveElement + Sized {
         )
     }
 
-    /// Starts fetching `query`'s queue when the left button goes down here, so the click that
-    /// plays it starts sooner. The page behind the button isn't fetched for that press.
+    /// Starts fetching `query`'s queue when the pointer rests here, or at the latest when the
+    /// left button goes down, so the click that plays it starts sooner. The page behind the
+    /// button isn't fetched.
     fn queue_press(self, query: PlaybackQuery, cx: &Context<Music>) -> Self {
-        self.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, cx| {
-                cx.stop_propagation();
-                view.press_queue(&query);
-            }),
-        )
+        let rested = Rc::new(Destination::Queue(query.clone()));
+        self.on_mouse_move(cx.listener(move |view, _, _, _| view.touch(&rested)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.press_queue(&query);
+                }),
+            )
     }
 }
 

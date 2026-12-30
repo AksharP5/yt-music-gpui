@@ -972,6 +972,7 @@ impl Music {
         for (page, route) in self.visited_pages_mut() {
             patch(page, route);
         }
+        self.forget_read_ahead();
         for entry in &mut self.page_cache {
             patch(Arc::make_mut(&mut entry.page), &entry.route);
         }
@@ -1250,6 +1251,7 @@ impl Music {
         self.catalog_requests.cancel(CatalogTarget::HistoryPrefetch);
         self.catalog_requests.cancel(CatalogTarget::ReadAhead);
         self.read_ahead.clear();
+        self.playback_jobs.forget_rested();
         match self.pending_navigation.take() {
             Some(PendingNavigation::Opening(route)) => self.navigate(route, cx),
             _ => self.reload_current_page(cx),
@@ -1419,6 +1421,7 @@ impl Music {
         for (page, route) in self.visited_pages_mut() {
             metadata.apply(page, route);
         }
+        self.forget_read_ahead();
         self.page_cache
             .retain(|entry| !matches_playlist(&entry.route, &metadata.id));
         self.disk_page_cache

@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
+use crate::app::read_ahead;
 use crate::library::RadioShuffle;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -63,15 +64,19 @@ impl Music {
     /// Starts fetching the queue that a click on the pressed button starts, and its first
     /// song's stream when YouTube Music already names that song.
     pub(in crate::app) fn press_queue(&self, query: &PlaybackQuery) {
-        if let Some(first) = query.first_song() {
+        let first = self.playback_jobs.press(self.queue_job(query.clone()));
+        if let Some(first) = query.first_song().or(first.as_deref()) {
             self.press_song(first);
         }
-        self.playback_jobs.press(PlaybackJob {
+    }
+
+    pub(in crate::app) fn queue_job(&self, query: PlaybackQuery) -> PlaybackJob {
+        PlaybackJob {
             id: 0,
             account_revision: self.account_revision,
-            query: query.clone(),
+            query,
             session: self.account.as_ref().map(|account| account.session.clone()),
-        });
+        }
     }
 
     pub(in crate::app) fn start_queue_with_pause(
@@ -1632,7 +1637,8 @@ pub(in crate::app) struct PlaybackJobs {
 /// How long a button may be held before its click asks for the queue again.
 const QUEUE_PRESS_LIFETIME: Duration = Duration::from_secs(5);
 
-/// Fetches a queue while its play button is still held, for the click to pick up.
+/// Fetches a queue while the pointer rests on its play button or holds it, for the click to
+/// pick up.
 struct QueuePresses {
     fetch: Box<dyn Fn(PlaybackJob) -> PlaybackResult + Send + Sync>,
     latest: Mutex<Option<PressedQueue>>,
@@ -1642,7 +1648,9 @@ struct PressedQueue {
     query: PlaybackQuery,
     account_revision: u64,
     session: Option<Arc<Session>>,
-    at: Instant,
+    expires: Instant,
+    /// Names the song the queue starts with once it arrives, to whoever looks it up first.
+    first: async_channel::Receiver<String>,
     fetched: thread::JoinHandle<PlaybackResult>,
 }
 
@@ -1650,28 +1658,68 @@ impl PressedQueue {
     fn answers(&self, job: &PlaybackJob) -> bool {
         self.account_revision == job.account_revision
             && self.session.as_ref().map(Arc::as_ptr) == job.session.as_ref().map(Arc::as_ptr)
-            && self.at.elapsed() < QUEUE_PRESS_LIFETIME
+            && Instant::now() < self.expires
             && self.query.starts_same_queue(&job.query)
     }
 }
 
 impl QueuePresses {
-    fn press(self: &Arc<Self>, job: PlaybackJob) {
+    fn rest(self: &Arc<Self>, job: PlaybackJob) -> async_channel::Receiver<String> {
+        if let Some(latest) = self.latest().as_ref().filter(|latest| latest.answers(&job)) {
+            return latest.first.clone();
+        }
+        self.start(job, read_ahead::KEEP)
+    }
+
+    /// Returns the first song of a queue that arrived while the pointer rested, unless its
+    /// stream was already looked up.
+    fn press(self: &Arc<Self>, job: PlaybackJob) -> Option<String> {
+        if let Some(rested) = self.latest().as_mut().filter(|latest| latest.answers(&job)) {
+            rested.expires = rested.expires.max(Instant::now() + QUEUE_PRESS_LIFETIME);
+            return rested.first.try_recv().ok();
+        }
+        self.start(job, QUEUE_PRESS_LIFETIME);
+        None
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        job: PlaybackJob,
+        lifetime: Duration,
+    ) -> async_channel::Receiver<String> {
         let query = job.query.clone();
         let account_revision = job.account_revision;
         let session = job.session.clone();
+        let (arrived, first) = async_channel::bounded(1);
         let presses = self.clone();
-        let fetched = thread::Builder::new()
-            .name("queue-press".into())
-            .spawn(move || (presses.fetch)(job));
+        // A fetch that fails at once waits for this to find itself in `latest`.
+        let mut latest = self.latest();
+        let fetched =
+            thread::Builder::new()
+                .name("queue-press".into())
+                .spawn(move || {
+                    let result = (presses.fetch)(job);
+                    match result.first_song() {
+                        Some(song) => {
+                            let _ = arrived.try_send(song.to_owned());
+                        }
+                        // A click after a failure asks again. One already waiting reports it.
+                        None => drop(presses.latest().take_if(|latest| {
+                            latest.fetched.thread().id() == thread::current().id()
+                        })),
+                    }
+                    result
+                });
         // Without a thread to spare, the click fetches the queue itself.
-        *self.latest() = fetched.ok().map(|fetched| PressedQueue {
+        *latest = fetched.ok().map(|fetched| PressedQueue {
             query,
             account_revision,
             session,
-            at: Instant::now(),
+            expires: Instant::now() + lifetime,
+            first: first.clone(),
             fetched,
         });
+        first
     }
 
     fn latest(&self) -> MutexGuard<'_, Option<PressedQueue>> {
@@ -1777,9 +1825,19 @@ impl PlaybackJobs {
         lane.sender.try_send(job).is_ok()
     }
 
-    fn press(&self, job: PlaybackJob) {
+    /// Fetches the queue of the button the pointer rests on, and names its first song.
+    pub(in crate::app) fn rest(&self, job: PlaybackJob) -> Option<async_channel::Receiver<String>> {
+        Some(self.presses.as_ref()?.rest(job))
+    }
+
+    fn press(&self, job: PlaybackJob) -> Option<String> {
+        self.presses.as_ref()?.press(job)
+    }
+
+    /// Drops a queue fetched before a change that it may not show.
+    pub(in crate::app) fn forget_rested(&self) {
         if let Some(presses) = &self.presses {
-            presses.press(job);
+            presses.latest().take();
         }
     }
 
@@ -2550,9 +2608,12 @@ mod queue_prefetch {
 
 #[cfg(test)]
 mod queue_presses {
-    use super::{PlaybackJob, PlaybackQuery, QueuePresses};
-    use crate::{auth::Session, catalog::PlaylistTarget};
-    use std::sync::{Arc, Mutex, mpsc};
+    use super::{PlaybackJob, PlaybackQuery, PlaybackResult, QueuePresses};
+    use crate::{auth::Session, catalog::PlaylistTarget, queue_source::tests::watch};
+    use std::{
+        sync::{Arc, Mutex, mpsc},
+        thread,
+    };
 
     fn session() -> Arc<Session> {
         serde_json::from_value(serde_json::json!({
@@ -2565,37 +2626,116 @@ mod queue_presses {
         .unwrap()
     }
 
-    #[test]
-    fn a_click_reuses_its_press_only_under_the_same_session() {
+    fn play(session: Option<&Arc<Session>>) -> PlaybackJob {
         let playlist = PlaylistTarget::from_navigation(&serde_json::json!({
             "watchPlaylistEndpoint": {"playlistId": "PLsynthetic"}
         }))
         .unwrap();
-        let playlist = Arc::new(playlist);
-        let job = |session: &Arc<Session>| PlaybackJob {
+        PlaybackJob {
             id: 1,
             account_revision: 0,
-            query: PlaybackQuery::Playlist(playlist.clone()),
-            session: Some(session.clone()),
-        };
+            query: PlaybackQuery::Playlist(Arc::new(playlist)),
+            session: session.cloned(),
+        }
+    }
+
+    /// Reports each fetch and answers it with what the test sends.
+    fn presses() -> (
+        Arc<QueuePresses>,
+        mpsc::Receiver<Option<Arc<Session>>>,
+        mpsc::Sender<bool>,
+    ) {
         let (fetched, fetches) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        let answers = Mutex::new(answers);
         let presses = Arc::new(QueuePresses {
             fetch: Box::new(move |job| {
-                fetched.send(job.session.clone().unwrap()).unwrap();
-                job.watch_result(Err(anyhow::anyhow!("synthetic")))
+                fetched.send(job.session.clone()).unwrap();
+                let found = answers.lock().unwrap().recv().unwrap();
+                job.watch_result(if found {
+                    Ok(watch(&["song0000001"], None, None))
+                } else {
+                    Err(anyhow::anyhow!("synthetic"))
+                })
             }),
             latest: Mutex::default(),
         });
-        let (expired, renewed) = (session(), session());
+        (presses, fetches, answer)
+    }
 
-        presses.press(job(&expired));
-        presses.fetch(job(&expired));
+    fn wait_until(done: impl Fn() -> bool) {
+        while !done() {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_click_reuses_its_press_only_under_the_same_session() {
+        let (expired, renewed) = (session(), session());
+        let (presses, fetches, answer) = presses();
+        for _ in 0..3 {
+            answer.send(true).unwrap();
+        }
+
+        presses.press(play(Some(&expired)));
+        presses.fetch(play(Some(&expired)));
         assert_eq!(fetches.try_iter().count(), 1);
 
-        presses.press(job(&expired));
+        presses.press(play(Some(&expired)));
         fetches.recv().unwrap();
-        presses.fetch(job(&renewed));
-        let refetched: Vec<_> = fetches.try_iter().collect();
+        presses.fetch(play(Some(&renewed)));
+        let refetched: Vec<_> = fetches.try_iter().flatten().collect();
         assert!(matches!(refetched.as_slice(), [session] if Arc::ptr_eq(session, &renewed)));
+    }
+
+    #[test]
+    fn a_click_plays_the_queue_fetched_while_the_pointer_rested() {
+        let (presses, fetches, answer) = presses();
+        answer.send(true).unwrap();
+
+        let queue = presses.rest(play(None));
+        assert_eq!(queue.recv_blocking().as_deref(), Ok("song0000001"));
+        // Its stream is being looked up by now, so the press has nothing left to start.
+        assert_eq!(presses.press(play(None)), None);
+        assert!(matches!(
+            presses.fetch(play(None)),
+            PlaybackResult::Watch { result: Ok(_), .. }
+        ));
+        assert_eq!(fetches.try_iter().count(), 1);
+
+        // A queue plays once. Shuffle must not start in the same order twice.
+        answer.send(true).unwrap();
+        presses.fetch(play(None));
+        assert_eq!(fetches.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_press_looks_up_the_song_the_pointer_left_too_soon_to_look_up() {
+        let (presses, _fetches, answer) = presses();
+        answer.send(true).unwrap();
+        let queue = presses.rest(play(None));
+        wait_until(|| !queue.is_empty());
+        assert_eq!(presses.press(play(None)).as_deref(), Some("song0000001"));
+    }
+
+    #[test]
+    fn a_click_asks_again_after_a_fetch_that_failed_or_went_stale() {
+        let (presses, fetches, answer) = presses();
+        answer.send(false).unwrap();
+        presses.rest(play(None));
+        wait_until(|| presses.latest().is_none());
+        answer.send(true).unwrap();
+        assert!(matches!(
+            presses.fetch(play(None)),
+            PlaybackResult::Watch { result: Ok(_), .. }
+        ));
+        assert_eq!(fetches.try_iter().count(), 2);
+
+        answer.send(true).unwrap();
+        let _ = presses.rest(play(None)).recv_blocking();
+        presses.latest().take();
+        answer.send(true).unwrap();
+        presses.fetch(play(None));
+        assert_eq!(fetches.try_iter().count(), 2);
     }
 }

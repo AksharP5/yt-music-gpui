@@ -1830,7 +1830,7 @@ fn a_link_the_pointer_rests_on_opens_from_the_read_made_meanwhile() -> Result<()
             view.pointer_rested();
             let job = take_read_ahead(view).expect("a read for the link under the pointer");
             deliver_page(view, job, Ok(page("Before the edit", "rested-tail")), cx);
-            view.account_generation += 1;
+            view.library_changed();
         });
         ui.press(position).await;
         let job = ui.update(|view, _, _| take_page_request(view));
