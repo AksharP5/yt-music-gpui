@@ -445,27 +445,37 @@ impl Scroller {
         }
     }
 
-    fn set_dragging(&self, dragging: bool) {
-        // Keeps the list's height fixed while rows below are measured, so the thumb stays
-        // under the pointer.
+    fn list(&self) -> Option<&ListState> {
         match self {
-            Self::List(list) if dragging => list.scrollbar_drag_started(),
-            Self::List(list) => list.scrollbar_drag_ended(),
-            Self::Div(_) => {}
-            Self::Stacked(_, tab) => tab.set_dragging(dragging),
+            Self::List(list) => Some(list),
+            Self::Div(_) => None,
+            Self::Stacked(_, tab) => tab.list(),
         }
     }
 }
 
-#[derive(Clone, Copy)]
 enum Press {
-    /// The pointer's distance below the thumb's top when it took hold.
-    Thumb(Pixels),
+    Thumb {
+        grab: Pixels,
+        list: Option<ListState>,
+    },
     Track {
         pointer: Pixels,
         since: Instant,
         last_step: Instant,
     },
+}
+
+impl Drop for Press {
+    fn drop(&mut self) {
+        // Finish on the original list even if a different tab now occupies the pane.
+        if let Self::Thumb {
+            list: Some(list), ..
+        } = self
+        {
+            list.scrollbar_drag_ended();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -545,6 +555,12 @@ pub(in crate::app) struct Scrollbars {
 }
 
 impl Scrollbars {
+    pub(in crate::app) fn cancel_press(&self) -> bool {
+        self.bars
+            .iter()
+            .any(|bar| bar.borrow_mut().press.take().is_some())
+    }
+
     pub(in crate::app) fn new(music: WeakEntity<Music>) -> Self {
         Self {
             music,
@@ -580,19 +596,31 @@ fn scrollbar(
         move |_, window, cx| {
             let source = source.upgrade()?;
             let music = source.read(cx);
-            let ScrollbarArea {
+            let mut bar = state.borrow_mut();
+            let Some(ScrollbarArea {
                 scroller,
                 spans_window,
                 visit,
                 seek,
-            } = music.scrollbar_area(surface, window)?;
+            }) = music.scrollbar_area(surface, window)
+            else {
+                bar.press = None;
+                return None;
+            };
+            if visit != bar.visit
+                || (matches!(bar.press, Some(Press::Thumb { list: Some(_), .. }))
+                    && !scroller
+                        .list()
+                        .is_some_and(ListState::is_scrollbar_dragging))
+            {
+                bar.press = None;
+            }
             let covered = match surface {
                 Surface::Page => music.overlay.is_some() || music.guide_drawer,
                 Surface::Guide => music.overlay.is_some(),
                 Surface::Dialog => false,
             };
             let now = Instant::now();
-            let mut bar = state.borrow_mut();
             let (offset, max) = scroller.position();
             // A scroll shows the thumb. A new page, or more rows arriving, doesn't.
             if offset != bar.offset && max == bar.max && visit == bar.visit {
@@ -611,9 +639,7 @@ fn scrollbar(
             let opacity = bar.opacity(now, always_shown);
             if covered || max <= px(0.) || viewport.size.height <= px(0.) || opacity == 0. {
                 bar.hovered = false;
-                if bar.press.take().is_some() {
-                    scroller.set_dragging(false);
-                }
+                bar.press = None;
                 return None;
             }
             let (top, length) = thumb_extent(height, offset, max);
@@ -746,8 +772,11 @@ fn scrollbar(
                 }
                 let mut bar = move_state.borrow_mut();
                 bar.pointer_out = false;
+                if event.pressed_button != Some(MouseButton::Left) && bar.press.take().is_some() {
+                    notify(surface, &move_music, cx);
+                }
                 match bar.press {
-                    Some(Press::Thumb(grab)) => {
+                    Some(Press::Thumb { grab, .. }) => {
                         // The thumb follows the pointer 1:1, and the page follows the thumb.
                         let travel = track.size.height - length;
                         if travel <= px(0.) {
@@ -802,8 +831,14 @@ fn scrollbar(
                 let mut bar = down_state.borrow_mut();
                 bar.hovered = true;
                 if thumb.contains_y(y) {
-                    bar.press = Some(Press::Thumb(y - thumb.top));
-                    down_scroller.set_dragging(true);
+                    let list = down_scroller.list().cloned();
+                    if let Some(list) = &list {
+                        list.scrollbar_drag_started();
+                    }
+                    bar.press = Some(Press::Thumb {
+                        grab: y - thumb.top,
+                        list,
+                    });
                 } else {
                     let page = thumb.track.size.height - px(PAGE_OVERLAP);
                     down_scroller.scroll_by_px(if y < thumb.top { -page } else { page });
@@ -823,10 +858,12 @@ fn scrollbar(
                     return;
                 }
                 let mut bar = up_state.borrow_mut();
-                if bar.press.take().is_none() {
+                let Some(press) = bar.press.take() else {
                     return;
+                };
+                if matches!(press, Press::Thumb { list: Some(_), .. }) {
+                    notify(surface, &music, cx);
                 }
-                scroller.set_dragging(false);
                 let now = Instant::now();
                 bar.scrolled = Some(now);
                 bar.hovered = Thumb::hovered(&up_hitboxes, window);

@@ -123,7 +123,8 @@ pub(super) fn key_repeats(event: &KeyDownEvent, cx: &App) -> bool {
 impl Music {
     pub(super) fn cancel_drag(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let playlist = cx.stop_active_drag(window);
-        self.cancel_player_drag() || playlist
+        let scrollbar = self.scrollbars.read(cx).cancel_press();
+        self.cancel_player_drag() || playlist || scrollbar
     }
 
     pub(super) fn cancel_player_drag(&mut self) -> bool {

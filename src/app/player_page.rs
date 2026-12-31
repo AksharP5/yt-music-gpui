@@ -1566,7 +1566,8 @@ impl Music {
         follow.line = current;
         follow.viewport = viewport;
         let top = follow.list.logical_scroll_top();
-        if !resized && follow.seen.get().is_some_and(|seen| seen != top) {
+        let dragging = follow.list.is_scrollbar_dragging();
+        if !dragging && !resized && follow.seen.get().is_some_and(|seen| seen != top) {
             follow.resume = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(LYRICS_RESUME_DELAY).await;
                 let _ = view.update(cx, |view, cx| {
@@ -1575,7 +1576,7 @@ impl Music {
                 });
             }));
         }
-        if follow.resume.is_none() && item_count > 0 {
+        if !dragging && follow.resume.is_none() && item_count > 0 {
             let target_line = current.unwrap_or(0).min(item_count - 1);
             let pane = follow.list.viewport_bounds();
             if !resized
@@ -1661,7 +1662,7 @@ impl Music {
         self.scroll_areas.page = Some(Scroller::List(follow.list.clone()));
         let current = follow.line;
         let item_count = follow.list.item_count();
-        let paused = follow.resume.is_some();
+        let paused = follow.resume.is_some() || follow.list.is_scrollbar_dragging();
         let list_state = follow.list.clone();
         let list_for_seen = follow.list.clone();
         let seen = follow.seen.clone();
@@ -1677,7 +1678,10 @@ impl Music {
                 .flex()
                 .flex_col()
                 .on_children_prepainted(move |_, _, _| {
-                    seen.set(Some(list_for_seen.logical_scroll_top()));
+                    // Start the reading timeout on release, even after a stationary drag.
+                    if !list_for_seen.is_scrollbar_dragging() {
+                        seen.set(Some(list_for_seen.logical_scroll_top()));
+                    }
                 })
                 .child(
                     list(
