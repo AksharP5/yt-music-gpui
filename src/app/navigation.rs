@@ -1490,7 +1490,7 @@ impl Music {
 
     /// Whether a page is on its way, either for a navigation or to fill a blank page.
     pub(in crate::app) fn page_loading(&self) -> bool {
-        self.page_blank()
+        (self.page_blank() && self.sync.page_error.is_none())
             || (matches!(self.pending_navigation, Some(PendingNavigation::Opening(_)))
                 && self.catalog_requests.is_loading(CatalogTarget::Page))
     }
@@ -2184,9 +2184,12 @@ impl Music {
         {
             return;
         }
-        let reconnected = result.result.is_ok() && matches!(self.network, Network::Offline(_));
+        let reconnected = result.result.is_ok()
+            && matches!(self.network, Network::Offline(_))
+            && (target == CatalogTarget::Page || self.sync.page_reload.is_none());
         if reconnected {
-            self.reconnected(cx);
+            self.retry_after_outage(cx);
+            self.network = Network::BackOnline(Instant::now());
             self.network_recheck = None;
         } else if let Err(error) = &result.result
             && pages::is_offline(error)

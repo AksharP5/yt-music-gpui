@@ -2360,18 +2360,35 @@ fn back_online_reloads_the_offline_page_without_retry() -> Result<()> {
         view.navigate(Route::Explore, cx);
         let request = take_page_request(view);
         deliver_page(view, request, Err("Connection refused".into()), cx);
-        assert!(matches!(
-            view.network,
-            super::super::window::Network::Offline(_)
-        ));
+        let offline = view.network;
+        assert!(matches!(offline, super::super::window::Network::Offline(_)));
         view.back_online(cx);
-        assert!(matches!(
-            view.network,
-            super::super::window::Network::BackOnline(_)
-        ));
+        // The connection check can succeed while the actual page still fails.
+        assert!(
+            view.network == offline,
+            "wait for the page before announcing recovery"
+        );
+        assert!(view.sync.page_failed_offline(), "Retry should stay visible");
+        assert!(
+            !view.page_loading(),
+            "no progress bar over a background retry"
+        );
+        view.back_online(cx);
+        let retry = take_page_request(view);
+        assert!(
+            view.catalog_requests.pending.is_empty(),
+            "keep the outstanding request"
+        );
+        deliver_page(view, retry, Err("operation timed out".into()), cx);
+        assert!(view.network == offline, "do not restart the banner slide");
+        view.back_online(cx);
         assert!(matches!(
             reply(view, page("Explore recovered", "explore-tail"), cx),
             Query::Revalidate(query) if matches!(*query, Query::Explore)
+        ));
+        assert!(matches!(
+            view.network,
+            super::super::window::Network::BackOnline(_)
         ));
         assert_eq!(view.page.title, "Explore recovered");
         assert!(view.sync.page_error.is_none());
