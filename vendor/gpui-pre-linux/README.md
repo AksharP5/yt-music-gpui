@@ -18,6 +18,11 @@ It also leaves the last buffer on screen when GPUI asks to present an unchanged
 scene after rapid input. New draws, animated SVGs and presentation retries still
 submit frames.
 
+On compositors older than xdg-shell v6, the window checks whether the
+compositor is still requesting frames after focus moves away. This lets
+the player skip video rendering on a hidden workspace while keeping an
+unfocused tile playing. On v6 and later the compositor reports suspension.
+
 When upgrading to a GPUI version with the keyboard fix, remove this directory
 and the Cargo patch, refresh the lockfile and run `bin/test-wayland`. Check
 startup time and mini player transparency on the new build. In a Wayland
@@ -26,3 +31,7 @@ Check that an input method can replace the final letter of `cafe` with `é`
 and that undo restores `cafe`. With `WAYLAND_DEBUG=client`, scroll a paused
 queue quickly and stop. Check that `wl_surface.attach` calls stop with the
 scroll, a new keypress updates the window, and playing video keeps moving.
+On Sway, focus a second tile beside a video and check that both stay live.
+Switch workspaces and check that video buffer submissions stop. Pause and seek
+with desktop controls, then return and check that the paused picture matches
+the new position. Repeat with a compositor that supports xdg-shell v6.
