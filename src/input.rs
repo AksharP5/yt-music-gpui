@@ -882,18 +882,19 @@ impl SearchInput {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
+        GraphemeCursor::new(offset, self.content.len(), true)
+            .prev_boundary(&self.content, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(offset)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content
-            .grapheme_indices(true)
-            .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
+        GraphemeCursor::new(offset, self.content.len(), true)
+            .next_boundary(&self.content, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(offset)
     }
 }
 
