@@ -6,6 +6,8 @@ The crate archive's SHA-256 is `61235d40538557c44d3dff166b9984cd1d94824f71e6695f
 [The Wayland client](src/linux/wayland/client.rs) adapts
 [GPUI's keyboard fix](https://github.com/zed-industries/gpui/commit/13834dd463e3230d06e3cccbdd85d4ef6f0c7e49)
 so opening the player with a missing or late keymap no longer aborts.
+It also passes the input method's caret and selection through to GPUI while
+composing text, converting Wayland's UTF-8 byte offsets to UTF-16.
 
 [The Wayland window](src/linux/wayland/window.rs) starts the renderer opaque when
 the compositor offers server decorations. This avoids rebuilding the GPU pipelines
@@ -13,4 +15,5 @@ before the first frame. The mini player's layer surface still starts transparent
 
 When upgrading to a GPUI version with the keyboard fix, remove this directory
 and the Cargo patch, refresh the lockfile and run `bin/test-wayland`. Check
-startup time and mini player transparency on the new build.
+startup time and mini player transparency on the new build. In a Wayland
+search field, move the caret and select a segment of an unfinished composition.

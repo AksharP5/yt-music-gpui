@@ -1,5 +1,6 @@
 The native text input in src/input.rs is adapted from the GPUI input example.
-The Linux build uses gpui-pre-linux 0.3.13 with a fix for late Wayland keymaps.
+The Linux build uses gpui-pre-linux 0.3.13 with changes for late Wayland
+keymaps, input method selections and initial window transparency.
 Both are copyright Zed Industries and licensed under the Apache License 2.0
 in LICENSE-APACHE.
 
