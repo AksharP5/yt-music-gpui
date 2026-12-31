@@ -368,7 +368,7 @@ impl Music {
                         let (ready, deferred) = view
                             .update(cx, |view, cx| {
                                 *view.player_page.video_clip.borrow_mut() = clip;
-                                if !native {
+                                if !native || view.opening_mini.is_some() {
                                     return (false, false);
                                 }
                                 let Some(video) = &view.video else {

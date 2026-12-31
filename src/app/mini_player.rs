@@ -59,21 +59,64 @@ pub(super) fn is_shortcut(event: &KeyDownEvent, cx: &App) -> bool {
 pub(super) fn toggle(music: Entity<Music>, cx: &mut App) {
     // GPUI is inside an update of the window this closes.
     cx.defer(|cx| {
-        if music.read(cx).mini_player.is_some() {
+        let view = music.read(cx);
+        if view.mini_player.is_some() || view.opening_mini.is_some() {
             show_window(music, cx);
             return;
         }
-        if music.read(cx).library.queue.current().is_none() {
+        if view.library.queue.current().is_none() {
             return;
         }
-        if let Err(error) = open(&music, cx) {
-            eprintln!("Could not open the mini player: {error:#}");
+        // Mapping the layer while the main window waits for video cleanup
+        // gives keyboard focus back to the window that's about to disappear.
+        if cx.compositor_name() == "Wayland"
+            && let Some(ready) = view
+                .video
+                .as_ref()
+                .and_then(VideoAttachment::detach_for_close)
+        {
+            let weak = music.downgrade();
+            let switch = cx.spawn(async move |cx| {
+                ready.await;
+                if let Some(music) = weak.upgrade() {
+                    cx.update(|cx| switch_to_mini(&music, cx));
+                }
+            });
+            music.update(cx, |music, _| music.opening_mini = Some(switch));
             return;
         }
-        if let Some(window) = music.read(cx).window_handle {
-            let _ = window.update(cx, |_, window, cx| close_window(window, cx));
-        }
+        switch_to_mini(&music, cx);
     });
+}
+
+fn switch_to_mini(music: &Entity<Music>, cx: &mut App) {
+    if let Err(error) = open(music, cx) {
+        eprintln!("Could not open the mini player: {error:#}");
+        music.update(cx, |music, cx| {
+            music.opening_mini = None;
+            cx.notify();
+        });
+        return;
+    }
+    let view = music.read(cx);
+    let Some(main) = view.window_handle else {
+        return;
+    };
+    let close = move |cx: &mut App| {
+        let _ = main.update(cx, |_, window, cx| close_window(window, cx));
+    };
+    if view.opening_mini.is_some()
+        && let Some(mini) = &view.mini_player
+    {
+        // Process keys queued during layer creation before the frame that
+        // replaces the main window. Closing it sooner loses those keys.
+        let layer = mini.window;
+        let _ = layer.update(cx, |_, window, _| {
+            window.on_next_frame(move |_, cx| close(cx))
+        });
+    } else {
+        close(cx);
+    }
 }
 
 #[cfg(target_os = "linux")]

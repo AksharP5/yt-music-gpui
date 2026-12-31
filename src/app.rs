@@ -358,6 +358,7 @@ pub struct Music {
     window_bounds: Option<WindowBounds>,
     /// The window shown in place of the main one while it is shrunk to the mini player.
     mini_player: Option<mini_player::OpenMiniPlayer>,
+    opening_mini: Option<Task<()>>,
     /// Quits a windowless app that has stopped playing; see `lifecycle`.
     idle_quit: Option<Task<()>>,
     /// Keeps a windowless player reachable on Windows; see `lifecycle`.

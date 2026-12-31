@@ -443,10 +443,27 @@ pub(super) fn keep_size(window: &Window, size: Size<Pixels>, title_bar: bool, cx
     .detach();
 }
 
+fn close_mini(music: &Entity<Music>, cx: &mut App) {
+    let mini = music.update(cx, |music, _| {
+        music.opening_mini = None;
+        music.mini_player.take()
+    });
+    if let Some(mini) = mini {
+        mini.save();
+        let _ = mini
+            .window
+            .update(cx, |_, window, _| window.remove_window());
+    }
+}
+
 /// Raises the window, or opens a new one where the last one closed. It replaces the mini
 /// player.
 pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     if let Some(window) = music.read(cx).window_handle {
+        if music.read(cx).opening_mini.is_some() {
+            close_mini(&music, cx);
+            music.update(cx, |_, cx| cx.notify());
+        }
         let _ = window.update(cx, |_, window, _| window.activate_window());
         // macOS leaves the app behind the others when its menu bar icon is used.
         cx.activate(true);
@@ -465,12 +482,7 @@ pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     });
     match opened {
         Ok(_) => {
-            if let Some(mini_player) = music.update(cx, |music, _| music.mini_player.take()) {
-                mini_player.save();
-                let _ = mini_player
-                    .window
-                    .update(cx, |_, window, _| window.remove_window());
-            }
+            close_mini(&music, cx);
             cx.activate(true);
         }
         Err(error) => eprintln!("Could not open the window: {error:#}"),
@@ -483,6 +495,7 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
         return true;
     };
     let close = music.update(cx, |music, cx| {
+        music.opening_mini = None;
         if let Some(mini) = &mut music.mini_player {
             mini.return_to_search = music.search.focus_handle(cx).is_focused(window);
         }
@@ -560,6 +573,9 @@ impl Music {
     }
 
     fn mini_player_closed(&mut self, cx: &mut Context<Self>) {
+        if self.opening_mini.take().is_some() {
+            cx.notify();
+        }
         if let Some(mini_player) = self.mini_player.take() {
             mini_player.save();
         }

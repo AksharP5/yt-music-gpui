@@ -375,8 +375,11 @@ impl Music {
         if event.is_held && !key_repeats(event, cx) {
             return;
         }
-        if mini_player::is_shortcut(event, cx) {
+        if mini_player::is_shortcut(event, cx)
+            || (key == "escape" && !modifiers.modified() && self.opening_mini.is_some())
+        {
             mini_player::toggle(cx.entity(), cx);
+            cx.stop_propagation();
             return;
         }
         let tab = key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform;
