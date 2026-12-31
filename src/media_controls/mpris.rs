@@ -262,16 +262,12 @@ impl DesktopPlayer {
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl DesktopPlayer {
+    // The previous command may still be queued. Let the app check Next,
+    // Previous and Pause in order, after applying any earlier commands.
     fn next(&self) -> fdo::Result<()> {
-        if !self.can_go_next() {
-            return Ok(());
-        }
         self.send(Event::Next)
     }
     fn previous(&self) -> fdo::Result<()> {
-        if !self.can_go_previous() {
-            return Ok(());
-        }
         self.send(Event::Previous)
     }
     fn play(&self) -> fdo::Result<()> {
@@ -281,9 +277,6 @@ impl DesktopPlayer {
         self.send(Event::Play)
     }
     fn pause(&self) -> fdo::Result<()> {
-        if !self.can_pause() {
-            return Ok(());
-        }
         self.send(Event::Pause)
     }
     fn play_pause(&self) -> fdo::Result<()> {
@@ -573,23 +566,29 @@ mod tests {
     }
 
     #[test]
-    fn media_commands_reach_the_app_without_mutating_its_state() {
+    fn consecutive_commands_reach_the_app_before_it_publishes_the_first_change() {
         let (mpris, player, _) = fixture();
-        player.next().unwrap();
+        player.play().unwrap();
         assert!(mpris.events.try_recv().is_err());
-        let state = playing();
+        // Stopped at the first song. Play enables Pause, and Next enables Previous.
+        let state = State {
+            metadata: playing().metadata,
+            can_play: true,
+            can_go_next: true,
+            ..State::default()
+        };
         mpris.publish(state.clone());
+        player.play().unwrap();
+        player.pause().unwrap();
         player.next().unwrap();
         player.previous().unwrap();
-        player.pause().unwrap();
-        player.play().unwrap();
         player.play_pause().unwrap();
         player.stop().unwrap();
         for expected in [
+            Event::Play,
+            Event::Pause,
             Event::Next,
             Event::Previous,
-            Event::Pause,
-            Event::Play,
             Event::PlayPause,
             Event::Stop,
         ] {

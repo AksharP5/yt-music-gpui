@@ -2939,7 +2939,15 @@ fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
         )
         .unwrap();
         let _: () = player.call("Next", &()).unwrap();
-        assert!(events.is_empty());
+        ui.update(|view, _, cx| {
+            view.desktop_event(events.try_recv().unwrap(), cx);
+            assert_eq!(
+                view.active_id,
+                Some(1),
+                "Next must leave the last song playing"
+            );
+            assert_eq!(view.position, 20.);
+        });
 
         ui.update(|view, window, cx| window.focus(&view.focus, cx));
         super::render::key(ui.window, ui.cx, "j").await;
