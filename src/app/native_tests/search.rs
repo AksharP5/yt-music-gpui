@@ -1233,6 +1233,29 @@ fn undo_and_redo_step_through_typed_runs_in_the_search_box() -> anyhow::Result<(
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn undo_restores_the_latest_selection_and_its_direction() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
+        for _ in 0..2 {
+            ui.key(crate::input::secondary!("a")).await;
+            for key in ["r", "i", "v", "e", "r"] {
+                ui.key(key).await;
+            }
+        }
+        for key in ["left", "left", "shift-left", "x"] {
+            ui.key(key).await;
+        }
+        assert_eq!(field(ui.window, ui.cx), "rixer");
+        ui.key(crate::input::secondary!("z")).await;
+        // Undo selects the v from right to left. Extend it to include the i.
+        ui.key("shift-left").await;
+        ui.key("q").await;
+        assert_eq!(field(ui.window, ui.cx), "rqer");
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn letter_shortcuts_work_outside_search_and_type_inside_it() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {

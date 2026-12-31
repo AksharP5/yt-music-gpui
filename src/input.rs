@@ -82,6 +82,12 @@ const MAX_ROWS: usize = 5;
 
 const SEARCH_HINT: &str = "Search songs, albums, artists, podcasts";
 
+struct EditState {
+    content: SharedString,
+    selection: Range<usize>,
+    reversed: bool,
+}
+
 pub struct SearchInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -92,8 +98,8 @@ pub struct SearchInput {
     marked_range: Option<Range<usize>>,
     hide_marked_cursor: bool,
     /// Text and selection before each edit, newest last, for Undo and Redo.
-    undo: Vec<(SharedString, Range<usize>)>,
-    redo: Vec<(SharedString, Range<usize>)>,
+    undo: Vec<EditState>,
+    redo: Vec<EditState>,
     /// Whether the last edit inserted text at the caret, so more typing joins its undo step.
     typing: bool,
     last_bounds: Option<Bounds<Pixels>>,
@@ -634,16 +640,20 @@ impl SearchInput {
         }
     }
 
+    fn edit_state(&self) -> EditState {
+        EditState {
+            content: self.content.clone(),
+            selection: self.selected_range.clone(),
+            reversed: self.selection_reversed,
+        }
+    }
+
     /// Show an earlier text and selection, returning the one it replaced.
-    fn restore(
-        &mut self,
-        (content, selected_range): (SharedString, Range<usize>),
-    ) -> (SharedString, Range<usize>) {
-        let current = (
-            std::mem::replace(&mut self.content, content),
-            std::mem::replace(&mut self.selected_range, selected_range),
-        );
-        self.selection_reversed = false;
+    fn restore(&mut self, state: EditState) -> EditState {
+        let current = self.edit_state();
+        self.content = state.content;
+        self.selected_range = state.selection;
+        self.selection_reversed = state.reversed;
         self.marked_range = None;
         self.typing = false;
         self.goal_x = None;
@@ -658,14 +668,15 @@ impl SearchInput {
             return;
         }
         self.redo.clear();
+        // Retyping the same text can leave a different selection for the next edit.
         if self
             .undo
             .last()
-            .is_none_or(|(content, _)| *content != self.content)
+            .is_some_and(|state| state.content == self.content)
         {
-            self.undo
-                .push((self.content.clone(), self.selected_range.clone()));
+            self.undo.pop();
         }
+        self.undo.push(self.edit_state());
     }
 
     fn display_text(&self, color: Hsla) -> (SharedString, Hsla) {
