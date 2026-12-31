@@ -314,6 +314,9 @@ pub enum PlayerEvent {
         track_id: u64,
         seekable: bool,
     },
+    CaptionsFailed {
+        track_id: u64,
+    },
     Error {
         track_id: Option<u64>,
         message: String,

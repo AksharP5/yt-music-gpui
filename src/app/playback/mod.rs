@@ -828,6 +828,12 @@ impl Music {
     }
 
     pub(in crate::app) fn notify_playback(&mut self, cx: &mut Context<Self>) {
+        if let Some(ToastAction::RetryCaptions { track_id }) =
+            self.toast.as_ref().and_then(|toast| toast.action.as_ref())
+            && !self.wants_captions(*track_id)
+        {
+            self.dismiss_toast(cx);
+        }
         self.sync_playback(cx);
         cx.notify();
     }
@@ -1430,6 +1436,20 @@ impl Music {
             PlayerEvent::Seekable { track_id, seekable } if Some(track_id) == self.active_id => {
                 changed = self.seekable != seekable;
                 self.seekable = seekable;
+            }
+            PlayerEvent::CaptionsFailed { track_id }
+                if self.wants_captions(track_id)
+                    && self
+                        .toast
+                        .as_ref()
+                        .is_none_or(|toast| toast.action.is_none()) =>
+            {
+                self.show_action_toast(
+                    "Couldn't load captions",
+                    ToastAction::RetryCaptions { track_id },
+                    cx,
+                );
+                return;
             }
             PlayerEvent::Notice(message) => self.notice = Some(message),
             PlayerEvent::VideoChanged => {}

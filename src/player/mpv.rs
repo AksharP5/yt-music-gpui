@@ -532,6 +532,10 @@ impl MpvConnection {
         if let Some(id) = request_id {
             message["request_id"] = id;
         }
+        self.send(message)
+    }
+
+    fn send(&mut self, message: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(b'\n');
         self.socket
@@ -548,14 +552,18 @@ impl MpvConnection {
         )
     }
 
+    fn next_request_id() -> i64 {
+        // Positive IDs identify tracks and seeks. mpv uses zero for ID-less commands.
+        static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-1);
+        NEXT_REQUEST_ID.fetch_sub(1, Ordering::Relaxed)
+    }
+
     pub(super) fn request(
         &mut self,
         command: Value,
         mut on_event: impl FnMut(Value),
     ) -> Result<Value> {
-        // Positive IDs identify tracks and seeks; mpv uses zero for ID-less commands.
-        static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-1);
-        let request_id = NEXT_REQUEST_ID.fetch_sub(1, Ordering::Relaxed);
+        let request_id = Self::next_request_id();
         self.command(command, Some(json!(request_id)))?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -746,8 +754,8 @@ pub(super) struct PlaybackState {
     /// Where in its rewind window the loaded live stream started playing.
     pub(super) live_origin: Option<f64>,
     pub(super) captions_enabled: bool,
-    /// Whether the loaded file has its caption track. mpv drops it with the file.
-    pub(super) captions_added: bool,
+    /// Kept until the download fails or mpv drops the file, so toggling CC reuses it.
+    pub(super) caption_request: Option<i64>,
     /// Set when video detaches; the next file load returns its freed memory.
     pub(super) release_memory_on_load: bool,
     /// Set when `desired` ends with `StreamInterrupted` or `Error` so the actor
@@ -936,12 +944,18 @@ impl PlaybackState {
     /// first time they show, so a video watched without them never loads it.
     pub(super) fn apply_captions(&mut self, connection: &mut MpvConnection) -> Result<()> {
         if self.captions_enabled
-            && !self.captions_added
-            && self.loaded
-            && let Some(url) = self.current.and_then(|id| self.captions.get(&id))
+            && self.caption_request.is_none()
+            && let Some(track_id) = self.loaded_track()
+            && let Some(url) = self.captions.get(&track_id)
         {
-            connection.command(json!(["sub-add", url, "select"]), None)?;
-            self.captions_added = true;
+            // A synchronous sub-add blocks even Pause and Quit on the download.
+            let request_id = MpvConnection::next_request_id();
+            connection.send(json!({
+                "command": ["sub-add", url, "select"],
+                "async": true,
+                "request_id": request_id,
+            }))?;
+            self.caption_request = Some(request_id);
         }
         connection.command(
             json!(["set_property", "sub-visibility", self.captions_enabled]),
@@ -1136,6 +1150,19 @@ impl PlaybackState {
         events: &async_channel::Sender<PlayerEvent>,
         now: Instant,
     ) {
+        if let Some(id) = self.caption_request
+            && value["request_id"].as_i64() == Some(id)
+        {
+            if value["error"] != "success" {
+                self.caption_request = None;
+                if self.captions_enabled
+                    && let Some(track_id) = self.loaded_track()
+                {
+                    let _ = events.send_blocking(PlayerEvent::CaptionsFailed { track_id });
+                }
+            }
+            return;
+        }
         if let Some((kind, id)) = value["request_id"]
             .as_str()
             .and_then(|id| id.split_once(':'))
@@ -1198,7 +1225,7 @@ impl PlaybackState {
             {
                 self.loaded = true;
                 self.metadata_requested = false;
-                self.captions_added = false;
+                self.caption_request = None;
                 self.reset_telemetry();
                 if std::mem::take(&mut self.release_memory_on_load) {
                     release_freed_memory();
@@ -2920,6 +2947,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_failed_caption_download_can_retry_without_reloading_the_video() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut connection = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        playback.state.captions.insert(1, "captions.vtt".into());
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut connection).unwrap();
+        let download = socket_message(&mut mpv);
+        assert_eq!(download["async"], true);
+        let id = download["request_id"].as_i64().unwrap();
+        assert_eq!(socket_message(&mut mpv)["command"][1], "sub-visibility");
+
+        let failure = json!({"request_id": id, "error": "error running command"});
+        playback.message(failure.clone());
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::CaptionsFailed { track_id: 1 })
+        ));
+        playback.state.apply_captions(&mut connection).unwrap();
+        let retry = socket_message(&mut mpv);
+        assert_eq!(
+            retry["command"],
+            json!(["sub-add", "captions.vtt", "select"])
+        );
+        assert_ne!(retry["request_id"], id);
+        playback.message(failure);
+        assert!(playback.received.try_recv().is_err());
+    }
+
+    #[test]
     fn a_live_stream_counts_from_where_it_joined_and_reconnects_when_it_stops() {
         let mut playback = Playback::new(PlaybackState {
             desired: Some(2),
@@ -3388,7 +3446,7 @@ pub(super) mod tests {
                 json!({"command": ["get_property", "duration"], "request_id": "loaded-duration:1"}),
                 json!({"command": ["set_property", "pause", true]}),
                 json!({"command": ["get_property", "pause"], "request_id": "pause:1"}),
-                json!({"command": ["sub-add", captions, "select"]}),
+                json!({"command": ["sub-add", captions, "select"], "async": true, "request_id": playback.state.caption_request.unwrap()}),
                 json!({"command": ["set_property", "sub-visibility", true]}),
             ]
         );
