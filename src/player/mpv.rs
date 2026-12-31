@@ -882,7 +882,7 @@ pub(super) struct PlaybackState {
     pub(super) last_position: Option<EmittedPosition>,
     pub(super) last_buffered: Option<EmittedBuffered>,
     pub(super) buffered: Option<f64>,
-    pub(super) high_res_position: bool,
+    pub(super) cue: Option<std::ops::Range<f64>>,
 }
 
 /// glibc and macOS libmalloc keep freed memory resident, so the decoder and
@@ -941,7 +941,7 @@ impl PlaybackState {
         }
         let steady = self.restarted
             && !self.paused
-            && !self.high_res_position
+            && self.cue.is_none()
             && self.speed_change.is_none()
             && self.seek.is_none()
             && self.next_seek.is_none()
@@ -1799,7 +1799,7 @@ impl PlaybackState {
         {
             self.video_recovery = VideoRecovery::CheckAt(now);
         }
-        let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
+        let early = seconds < EARLY_TRACK_HIGH_RES_SECONDS;
         let jumped =
             prev_position.is_some_and(|prev| (seconds - prev).abs() >= POSITION_JUMP_SECONDS);
         let emit = match self.last_position {
@@ -1811,7 +1811,8 @@ impl PlaybackState {
                         || (!last.advancing && seconds > last.seconds)
                         || seconds.floor() != last.seconds.floor()
                         || jumped
-                        || (high_res
+                        || self.cue.as_ref().is_some_and(|cue| !cue.contains(&seconds))
+                        || (early
                             && now.saturating_duration_since(last.at) >= HIGH_RES_POSITION_INTERVAL)
                         || now.saturating_duration_since(last.at) >= LOW_RES_POSITION_INTERVAL
                 }
@@ -3708,7 +3709,7 @@ pub(super) mod tests {
 
         sync(&mut playback, true);
         let late = socket_message(&mut mpv);
-        playback.state.high_res_position = true;
+        playback.state.cue = Some(5.0..6.5);
         sync(&mut playback, false);
         let restored = socket_message(&mut mpv);
         let observer = restored["command"][1].as_u64().unwrap();
@@ -3781,24 +3782,27 @@ pub(super) mod tests {
             "each 1 Hz Position tick flushes the latest buffered value in the same batch"
         );
 
-        // Enabling high-res mode (e.g. timed lyrics open) switches back to 200ms (5 Hz).
-        playback.state.high_res_position = true;
-        let mut high_res_positions = 0usize;
-        for step in 201..=300 {
-            let ms = step * 50;
-            let seconds = 10. + ms as f64 / 1000.;
-            time_pos_at(&mut playback, seconds, ms);
-            while let Ok(PlayerEvent::Position { .. }) = playback.received.try_recv() {
-                high_res_positions += 1;
-            }
-        }
-        assert!(
-            (24..=30).contains(&high_res_positions),
-            "expected ~25 high-res Position events over 5s, got {high_res_positions}"
-        );
+        // A short cue can start and end between the usual 200 ms samples.
+        playback.state.cue = Some(20.0..20.1);
+        time_pos_at(&mut playback, 20.05, 10_050);
+        assert!(playback.received.is_empty());
+        time_pos_at(&mut playback, 20.1, 10_100);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position { seconds: 20.1, .. })
+        ));
+        playback.state.cue = Some(20.1..20.25);
+        time_pos_at(&mut playback, 20.25, 10_250);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Position { seconds: 20.25, .. })
+        ));
+        playback.state.cue = Some(20.25..23.0);
+        time_pos_at(&mut playback, 20.65, 10_650);
+        assert!(playback.received.is_empty(), "no change within the cue");
 
         // Paused playback still emits Buffered at 1 Hz without Position ticks.
-        playback.state.high_res_position = false;
+        playback.state.cue = None;
         playback.state.paused = true;
         let mut paused_buffered = 0usize;
         for step in 1..=25 {

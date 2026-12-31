@@ -527,7 +527,7 @@ impl Music {
             return;
         }
         self.window_visible = visible;
-        self.sync_high_res_position();
+        self.sync_lyric_range();
         if self.stats_open {
             self.sync_stats(cx);
         }

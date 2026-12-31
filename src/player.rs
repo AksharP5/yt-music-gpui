@@ -360,7 +360,7 @@ enum PlayerCommand {
     },
     Pause(bool),
     Captions(bool),
-    SetHighResPosition(bool),
+    FollowCue(Option<std::ops::Range<f64>>),
     Stats(bool),
     Seek(SeekRequest),
     Speed(PlaybackSpeed),
@@ -404,7 +404,7 @@ pub struct Player {
     commands: CommandSender,
     events: async_channel::Receiver<PlayerEvent>,
     next_id: AtomicU64,
-    high_res_position: AtomicBool,
+    cue: Mutex<Option<std::ops::Range<f64>>>,
     watching_audio_devices: AtomicBool,
     next: Mutex<Option<PreparedTarget>>,
     lookup: Option<native::Lookup>,
@@ -457,7 +457,7 @@ impl Player {
             commands,
             events: event_receiver,
             next_id: AtomicU64::new(1),
-            high_res_position: AtomicBool::new(false),
+            cue: Mutex::new(None),
             watching_audio_devices: AtomicBool::new(watching_audio_devices),
             next: Mutex::new(None),
             lookup: warm_up,
@@ -675,16 +675,12 @@ impl Player {
     pub fn set_captions(&self, enabled: bool) -> Result<()> {
         self.send(PlayerCommand::Captions(enabled))
     }
-    pub fn set_high_res_position(&self, enabled: bool) -> Result<()> {
-        if self.high_res_position.load(Ordering::Relaxed) == enabled {
-            return Ok(());
-        }
-        if self.high_res_position.swap(enabled, Ordering::Relaxed) == enabled {
-            return Ok(());
-        }
-        if let Err(error) = self.send(PlayerCommand::SetHighResPosition(enabled)) {
-            self.high_res_position.store(!enabled, Ordering::Relaxed);
-            return Err(error);
+    /// Report a position as soon as playback leaves the currently displayed cue.
+    pub fn follow_cue(&self, cue: Option<std::ops::Range<f64>>) -> Result<()> {
+        let mut previous = self.cue.lock().unwrap_or_else(PoisonError::into_inner);
+        if *previous != cue {
+            self.send(PlayerCommand::FollowCue(cue.clone()))?;
+            *previous = cue;
         }
         Ok(())
     }
@@ -1077,7 +1073,7 @@ pub(crate) mod tests {
             commands,
             events,
             next_id: AtomicU64::new(first_id),
-            high_res_position: AtomicBool::new(false),
+            cue: Mutex::new(None),
             watching_audio_devices: AtomicBool::new(false),
             next: Mutex::new(None),
             lookup: None,
@@ -1411,26 +1407,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn high_res_position_only_sends_when_mode_changes() {
+    fn following_a_cue_only_sends_when_the_range_changes() {
         let (player, received) = player_command_queue(1);
-        player.set_high_res_position(false).unwrap();
-        assert!(received.try_recv().is_err());
-
-        player.set_high_res_position(true).unwrap();
-        assert!(matches!(
-            received.try_recv(),
-            Ok(PlayerCommand::SetHighResPosition(true))
-        ));
-        player.set_high_res_position(true).unwrap();
-        assert!(received.try_recv().is_err());
-
-        player.set_high_res_position(false).unwrap();
-        assert!(matches!(
-            received.try_recv(),
-            Ok(PlayerCommand::SetHighResPosition(false))
-        ));
-        player.set_high_res_position(false).unwrap();
-        assert!(received.try_recv().is_err());
+        player.follow_cue(None).unwrap();
+        for cue in [Some(0.0..0.8), Some(0.8..1.3), None] {
+            player.follow_cue(cue.clone()).unwrap();
+            player.follow_cue(cue.clone()).unwrap();
+            assert!(matches!(
+                received.try_recv(),
+                Ok(PlayerCommand::FollowCue(range)) if range == cue
+            ));
+            assert!(received.try_recv().is_err());
+        }
     }
 
     #[test]
