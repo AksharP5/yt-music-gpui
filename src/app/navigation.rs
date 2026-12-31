@@ -2063,7 +2063,7 @@ impl Music {
         let Query::PlaylistChoices(requested) = &response.job.query else {
             return;
         };
-        let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
+        let Some(Overlay::PlaylistPicker { tracks }) = self.overlay_kind() else {
             return;
         };
         if response.job.account_revision != self.account_revision

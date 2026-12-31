@@ -786,6 +786,21 @@ impl Music {
         }
     }
 
+    // A reconnect started by a rejected edit answers in the dialog while it is still open.
+    fn report_connection(&mut self, retry_change: bool, failure: Option<String>) {
+        let message = failure.or_else(|| {
+            retry_change.then(|| "Your account is connected. Retry the failed change.".into())
+        });
+        if retry_change
+            && let Some(overlay) = &mut self.overlay
+            && overlay.submission_error.is_some()
+        {
+            overlay.submission_error = message;
+        } else {
+            self.error = message;
+        }
+    }
+
     pub(in crate::app) fn account_event(
         &mut self,
         event: account::Event,
@@ -952,9 +967,7 @@ impl Music {
                         {
                             self.account_operation = None;
                             self.notice = None;
-                            self.error = retry_change.then(|| {
-                                "Your account is connected. Retry the failed change.".into()
-                            });
+                            self.report_connection(retry_change, None);
                             if let Err(error) = self
                                 .queue_source
                                 .renew_session(&connection.session, connection.session.clone())
@@ -1011,9 +1024,12 @@ impl Music {
                                     restoring.then_some(AccountOperation::RestoreFailed)
                                 };
                                 self.notice = None;
-                                self.error = Some(format!(
-                                    "Could not activate playback credentials: {error:#}"
-                                ));
+                                self.report_connection(
+                                    retry_change,
+                                    Some(format!(
+                                        "Could not activate playback credentials: {error:#}"
+                                    )),
+                                );
                                 self.load_guest_home(cx);
                                 self.publish_desktop();
                                 cx.notify();
@@ -1123,9 +1139,8 @@ impl Music {
                                             view.clear_suggestions();
                                             view.library.queue.clear_account_state();
                                             match view.overlay_kind_mut() {
-                                                Some(Overlay::PlaylistPicker { tracks, error }) => {
+                                                Some(Overlay::PlaylistPicker { tracks }) => {
                                                     crate::library::clear_track_accounts(tracks);
-                                                    *error = None;
                                                     view.refresh_playlist_choices(cx);
                                                 }
                                                 Some(Overlay::Track { .. } | Overlay::SongText { .. } | Overlay::CommentSort) => view.drop_overlay(cx),
@@ -1133,7 +1148,7 @@ impl Music {
                                             }
                                             view.search.update(cx, |search, cx| search.renew_session(previous_session.as_ref(), session.clone(), window, cx));
                                             if let Some(route) = opening { view.navigate(route, cx); }
-                                            view.error = retry_change.then(|| "Your account reconnected. Retry the failed change.".into());
+                                            view.error = None;
                                             view.refresh_remote(cx);
                                         } else {
                                             let scope = CacheScope::for_session(&session);
@@ -1155,7 +1170,7 @@ impl Music {
                                         }
                                         view.finish_account_playback(resume, renewing, cx);
                                         view.load_current_details(cx);
-                                        if retry_change { view.error = Some("Your account is connected. Retry the failed change.".into()); }
+                                        if retry_change { view.report_connection(retry_change, None); }
                                         if save_session && view.account_commands.try_send(account::Command::Persist(session)).is_err() {
                                             view.error = Some("Connected for this session, but the account could not be queued for keyring storage.".into());
                                         }
@@ -1165,7 +1180,7 @@ impl Music {
                                         view.account_operation = if renewing { Some(AccountOperation::RefreshFailed { resume }) }
                                             else { restoring.then_some(AccountOperation::RestoreFailed) };
                                         view.playback = Playback::Stopped;
-                                        view.error = Some(format!("Could not activate the account: {error:#}"));
+                                        view.report_connection(retry_change, Some(format!("Could not activate the account: {error:#}")));
                                     }
                                 }
                                 view.load_guest_home(cx);
@@ -1188,7 +1203,7 @@ impl Music {
                             restoring.then_some(AccountOperation::RestoreFailed)
                         };
                         self.notice = None;
-                        self.error = Some(error);
+                        self.report_connection(retry_change, Some(error));
                     }
                 }
             }

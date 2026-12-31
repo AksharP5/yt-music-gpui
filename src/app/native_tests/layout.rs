@@ -555,7 +555,7 @@ pub(in crate::app) fn observe_update_row(row: gpui::Div) -> gpui::Div {
 
 /// The bounds of the open dialog.
 #[derive(Default)]
-struct DialogLayout(Option<Bounds<Pixels>>);
+pub(super) struct DialogLayout(pub(super) Option<Bounds<Pixels>>);
 impl Global for DialogLayout {}
 
 pub(in crate::app) fn record_dialog(children: &[Bounds<Pixels>], cx: &mut App) {
