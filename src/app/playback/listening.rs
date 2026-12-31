@@ -327,8 +327,9 @@ impl Music {
                 if let Some(store) = &self.store {
                     match checkpoint {
                         Checkpoint::Seek => store.save_positions_after_input(&self.library),
-                        Checkpoint::Periodic => store.save_progress(&self.library),
-                        Checkpoint::Pause => store.save_positions(&self.library),
+                        Checkpoint::Periodic | Checkpoint::Pause => {
+                            store.save_positions(&self.library)
+                        }
                     }
                 }
             }
