@@ -972,14 +972,11 @@ impl Store {
     fn write(path: &std::path::Path, value: &impl Serialize) -> Result<()> {
         let directory = path.parent().context("Missing data directory")?;
         fs::create_dir_all(directory).context("Could not create the music data directory")?;
-        // tempfile passes both paths directly to Win32 when it replaces the file.
-        // Canonicalizing the directory gives both paths the extended-length prefix.
+        // std::fs::rename can replace a file open for reading on Windows.
+        // Create a regular file there so the replacement has no temporary attribute.
         #[cfg(windows)]
-        let directory = directory
-            .canonicalize()
-            .context("Could not resolve the music data directory")?;
-        #[cfg(windows)]
-        let path = directory.join(path.file_name().context("Missing library file name")?);
+        let mut file = tempfile::Builder::new().make_in(directory, |p| fs::File::create_new(p))?;
+        #[cfg(not(windows))]
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         {
             let mut writer = BufWriter::with_capacity(64 * 1024, &mut file);
@@ -988,8 +985,8 @@ impl Store {
             writer.flush()?;
         }
         file.as_file().sync_all()?;
-        file.persist(path)
-            .context("Could not save your music library")?;
+        fs::rename(file.path(), path).context("Could not save your music library")?;
+        file.disable_cleanup(true);
         Ok(())
     }
 }
@@ -1474,19 +1471,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn saves_and_reopens_a_library_with_a_long_windows_path() {
-        let profile = tempfile::tempdir().unwrap();
+    fn replaces_an_open_library_with_a_long_windows_path() -> Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_TEMPORARY;
+
+        let profile = tempfile::tempdir()?;
         let directory = profile
             .path()
             .join("Répertoire de musique ".repeat(7) + "data")
             .join("local application data ".repeat(7) + "library");
         let path = directory.join("library.json");
-        let (mut store, mut library) = Store::open(path.clone()).unwrap();
-        store.save(&library).unwrap();
+        let (mut store, mut library) = Store::open(path.clone())?;
+        store.save(&library)?;
+        let reader = fs::File::open(&path)?;
+        let original = library.volume;
         library.volume = 15.;
-        store.save(&library).unwrap();
-        let (_, restored) = Store::open(path).unwrap();
+        store.save(&library)?;
+        let attributes = fs::metadata(&path)?.file_attributes();
+        assert_eq!(attributes & FILE_ATTRIBUTE_TEMPORARY, 0);
+        let (_, restored) = Store::open(path)?;
         assert_eq!(restored.volume, 15.);
+        assert_eq!(
+            serde_json::from_reader::<_, Library>(reader)?.volume,
+            original
+        );
+        Ok(())
     }
 
     #[test]
