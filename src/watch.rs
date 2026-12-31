@@ -32,7 +32,7 @@ pub struct Watch {
 
 /// One of a mix's filters. Choosing it reloads the mix from the playing song.
 /// It holds only public request fields, so a saved queue keeps its filters.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueueChip {
     pub label: String,
     pub target: WatchTarget,
