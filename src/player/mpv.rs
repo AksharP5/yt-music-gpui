@@ -1102,6 +1102,17 @@ impl PlaybackState {
                 seek.phase = SeekPhase::CheckStart;
             }
         }
+        // When a seek beyond the buffer stalls, let the listener jump back
+        // without waiting for that data. Keep coalescing jumps further ahead.
+        if let Some(buffered) = self.buffered
+            && let Some(seek) = &mut self.seek
+            && seek.phase == SeekPhase::Restart
+            && seek.request.seconds > buffered
+            && let Some(request) = self.next_seek.take_if(|next| next.seconds <= buffered)
+        {
+            seek.request = request;
+            seek.phase = SeekPhase::Command;
+        }
         if self.seek.is_none()
             && self.restarted
             && let Some(request) = self.next_seek.take()
@@ -2349,6 +2360,47 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn seeking_back_during_buffering_does_not_wait_for_the_abandoned_position() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut socket = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        playback.state.buffered = Some(12.);
+        playback.seek(2, 300.);
+        playback.accepted_seek_command(&mut socket, &mut mpv);
+        playback.message(json!({"request_id":2,"error":"success"}));
+        playback.message(json!({"event":"seek"}));
+
+        // The network never supplies the first target. Only the last input matters.
+        playback.seek(3, 90.);
+        playback.state.write_seek(&mut socket).unwrap();
+        playback.seek(4, 3.);
+        playback.state.write_seek(&mut socket).unwrap();
+        assert_eq!(
+            socket_message(&mut mpv),
+            json!({"command":["seek",3.,"absolute"],"request_id":4})
+        );
+        playback.message(json!({"request_id":4,"error":"success"}));
+        playback.message(json!({"event":"playback-restart"}));
+        playback.time_pos(1, 300.);
+        assert!(playback.received.try_recv().is_err());
+        playback.message(json!({"event":"seek"}));
+        playback.message(json!({"event":"playback-restart"}));
+        playback.state.write_seek(&mut socket).unwrap();
+        socket_message(&mut mpv);
+        let observer = socket_message(&mut mpv)["command"][1].as_u64().unwrap();
+        playback.time_pos(observer, 3.);
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::SeekFinished {
+                revision: 4,
+                result: Ok(3.),
+                ..
+            })
+        ));
     }
 
     #[test]
