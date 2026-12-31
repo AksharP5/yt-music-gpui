@@ -2347,6 +2347,57 @@ fn a_link_followed_during_session_renewal_still_opens() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_reconnect_after_the_sleep_timer_keeps_the_waiting_playlist_paused() -> Result<()> {
+    use crate::app::playback::sleep::SleepChoice;
+
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                let current = session("sleep-reconnect");
+                prepare(view, current.clone());
+                view.set_sleep_timer(SleepChoice::Minutes(5), cx);
+                view.start_queue(playlist("invalid-radio"), cx);
+                let job = view.playback_jobs.captured().try_recv().unwrap();
+                view.playback_result(job.watch_result(Err(RejectedSession.into())), cx);
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
+                else {
+                    panic!("The playlist read should ask to reconnect");
+                };
+                view.account_event(
+                    account::Event::Connected {
+                        operation,
+                        result: Err("Offline".into()),
+                        save_session: false,
+                    },
+                    Some(window),
+                    cx,
+                );
+                assert_eq!(view.playback, Playback::Stopped);
+                view.sleep_minute(0, cx);
+                view.toggle_like(&track("invalid-first"), cx);
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
+                else {
+                    panic!("Liking a song should retry the connection");
+                };
+                view.account_event(verified_session(operation, current), Some(window), cx);
+                let retry = view.playback_jobs.captured().try_recv().unwrap();
+                assert_eq!(playlist_id(&retry.query), "invalid-radio");
+                assert_eq!(
+                    view.transport().status,
+                    media_controls::PlaybackStatus::Paused
+                );
+                view.toggle_play(cx);
+                assert_eq!(
+                    view.transport().status,
+                    media_controls::PlaybackStatus::Playing
+                );
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn an_edit_after_a_failed_reconnect_retries_it_and_closing_sign_in_keeps_it() -> Result<()> {
     startup_window(Startup::Guest, async |window, commands, cx| {
         window
