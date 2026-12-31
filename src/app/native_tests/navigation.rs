@@ -5466,6 +5466,14 @@ fn clicking_a_queued_row_plays_it_and_dragging_reorders() -> Result<()> {
             );
             assert_eq!(view.library.queue.index, Some(0));
         });
+
+        let before = ui.update(|view, _, _| order(view));
+        start_drag(ui.cx).await;
+        ui.key("f").await;
+        release_drag(ui.cx).await;
+        ui.update(|view, _, _| {
+            assert_eq!(order(view), before, "Full screen hides the drop target");
+        });
     })
 }
 

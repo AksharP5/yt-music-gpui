@@ -688,6 +688,8 @@ impl Music {
         let media = self.page_media();
         self.player_page.stacked = (MOBILE_BELOW..936.).contains(&width);
         if self.is_player_fullscreen(window) && !media.age_check {
+            // The desktop can also enter full screen without resizing the window.
+            self.cancel_queue_drag();
             if media.video {
                 return self
                     .video_viewport(height, window, cx)
