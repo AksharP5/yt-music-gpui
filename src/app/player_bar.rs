@@ -468,7 +468,7 @@ impl Music {
             Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
             Err(error) => self.error = Some(error),
         }
-        self.save();
+        self.save_shuffle_after(crate::library::INPUT_SAVE_DELAY, cx);
         self.notify_playback(cx);
     }
 
