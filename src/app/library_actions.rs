@@ -88,9 +88,9 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn save_preferences_after_input(&self) {
+    pub(in crate::app) fn save_controls_after_input(&self) {
         if let Some(store) = &self.store {
-            store.save_preferences_after_input(&self.library);
+            store.save_controls_after_input(&self.library);
         }
     }
 

@@ -51,7 +51,7 @@ Playback sockets and the extractor live in a private directory under `$XDG_RUNTI
 
 Skipping tracks changes the selection immediately. Guest History adds each song when playback starts. The library writer groups these changes into one save after 200 ms without further input. Quitting flushes pending changes. An abrupt exit during a burst of skips can lose the latest selection and History entries. Episode bookmarks and explicit library edits keep their earlier save deadlines.
 
-Moving through an unchanged queue can save its index and guest History alongside resume positions in `library.progress.json`. This works from the first play or seek if `library.json` already has a checkpoint ID. The player recovers the smaller file only when the IDs match. A clean quit folds the selection and History back into the library for older versions. If copying a running profile, keep both files together.
+Moving through an unchanged queue can save its index and guest History alongside resume positions in `library.progress.json`. Volume, playback speed and repeat changes can use the same file. This works from the first change if `library.json` already has a checkpoint ID. The player recovers the smaller file only when the IDs match. Quit normally before switching to an older version so the latest changes reach `library.json`. If copying a running profile, keep both files together.
 
 Pausing or seeking saves the current song's position for the next launch. Starting that song elsewhere still plays it from the beginning. Episodes also keep individual bookmarks and update them every 30 seconds during playback.
 

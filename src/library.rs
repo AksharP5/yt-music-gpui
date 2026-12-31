@@ -725,9 +725,9 @@ pub struct Store {
 
 enum Checkpoint {
     Unavailable,
-    Ready(u64),
-    // Fold the recovered selection into the library before a later
-    // bookmark can replace its checkpoint.
+    Ready { id: u64, controls: PlaybackControls },
+    // Fold the recovered changes into the library before a later
+    // bookmark can replace their checkpoint.
     Recovered,
 }
 
@@ -774,6 +774,8 @@ struct Progress {
     last_position: Option<LastPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     selection: Option<Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    controls: Option<PlaybackControls>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -783,7 +785,7 @@ struct Selection {
 }
 
 impl Library {
-    // A checkpoint can replace the selection, history and resume positions.
+    // A checkpoint can replace the selection, history, positions and controls.
     // The library file must still describe everything else. The shared lists
     // detach on edit, including when just one song's details change.
     fn can_checkpoint_selection(&self, saved: &Self) -> bool {
@@ -879,12 +881,18 @@ impl Store {
             )
         })?;
         if let Some(id) = settings.checkpoint_id.as_u64() {
-            self.checkpoint = Checkpoint::Ready(id);
+            self.checkpoint = Checkpoint::Ready {
+                id,
+                controls: PlaybackControls::from(&library),
+            };
             match self.read_progress() {
                 Ok(progress) if progress.checkpoint_id == id => {
                     self.checkpoint = Checkpoint::Recovered;
                     library.positions = progress.positions;
                     library.last_position = progress.last_position;
+                    if let Some(controls) = progress.controls {
+                        controls.apply(&mut library);
+                    }
                     if let Some(selection) = progress.selection
                         && library.queue.select(selection.index)
                     {
@@ -930,7 +938,10 @@ impl Store {
         {
             eprintln!("Could not remove the previous playback checkpoint: {error}");
         }
-        self.checkpoint = checkpoint_id.map_or(Checkpoint::Unavailable, Checkpoint::Ready);
+        self.checkpoint = checkpoint_id.map_or(Checkpoint::Unavailable, |id| Checkpoint::Ready {
+            id,
+            controls: PlaybackControls::from(library),
+        });
         Ok(())
     }
 
@@ -938,14 +949,17 @@ impl Store {
         &self,
         library: &Library,
         checkpoint_id: u64,
+        saved_controls: PlaybackControls,
         selection: Option<usize>,
     ) -> Result<()> {
+        let controls = PlaybackControls::from(library);
         Self::write(
             &self.progress_path(),
             &Progress {
                 checkpoint_id,
                 positions: library.positions.clone(),
                 last_position: library.last_position.clone(),
+                controls: (controls != saved_controls).then_some(controls),
                 selection: selection.map(|index| Selection {
                     index,
                     recent: library.recent.clone(),
@@ -1020,19 +1034,44 @@ impl SaveWhen {
 #[derive(Default)]
 struct SaveRequest {
     snapshot: Option<Box<Library>>,
+    controls: Option<PlaybackControls>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
     when: SaveWhen,
 }
 
-#[derive(Clone, PartialEq)]
-struct Preferences {
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct PlaybackControls {
     repeat: Repeat,
-    autoplay: bool,
-    autoplay_notice_seen: bool,
     volume: f64,
     muted: bool,
     speed: PlaybackSpeed,
+}
+
+impl From<&Library> for PlaybackControls {
+    fn from(library: &Library) -> Self {
+        Self {
+            repeat: library.repeat,
+            volume: library.volume,
+            muted: library.muted,
+            speed: library.speed,
+        }
+    }
+}
+
+impl PlaybackControls {
+    fn apply(self, library: &mut Library) {
+        library.repeat = self.repeat;
+        library.volume = self.volume;
+        library.muted = self.muted;
+        library.speed = self.speed;
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Preferences {
+    autoplay: bool,
+    autoplay_notice_seen: bool,
     equalizer: Equalizer,
     audio_device: Option<AudioDevice>,
     quality: AudioQuality,
@@ -1053,12 +1092,8 @@ struct Preferences {
 impl From<&Library> for Preferences {
     fn from(library: &Library) -> Self {
         Self {
-            repeat: library.repeat,
             autoplay: library.autoplay,
             autoplay_notice_seen: library.autoplay_notice_seen,
-            volume: library.volume,
-            muted: library.muted,
-            speed: library.speed,
             equalizer: library.equalizer,
             audio_device: library.audio_device.clone(),
             quality: library.quality,
@@ -1080,12 +1115,8 @@ impl From<&Library> for Preferences {
 
 impl Preferences {
     fn apply(self, library: &mut Library) {
-        library.repeat = self.repeat;
         library.autoplay = self.autoplay;
         library.autoplay_notice_seen = self.autoplay_notice_seen;
-        library.volume = self.volume;
-        library.muted = self.muted;
-        library.speed = self.speed;
         library.equalizer = self.equalizer;
         library.audio_device = self.audio_device;
         library.quality = self.quality;
@@ -1199,27 +1230,20 @@ impl LibraryWriter {
                         }
                         match pending.request.take() {
                             Some(request) => (request, pending.closed),
-                            // Fold the last selection and bookmarks into library.json on quit.
+                            // Fold the last checkpoint into library.json on quit.
                             None if has_checkpoint => (SaveRequest::default(), true),
                             None => break,
                         }
                     };
-                    let mut checkpoint = request.positions.is_some()
-                        && request.snapshot.is_none()
-                        && request.preferences.is_none();
+                    let mut checkpoint = !matches!(request.when, SaveWhen::Now);
                     let mut dirty = request.snapshot.is_some();
                     if let Some(snapshot) = request.snapshot {
-                        if matches!(store.checkpoint, Checkpoint::Ready(_))
-                            && !matches!(request.when, SaveWhen::Now)
-                            && request.preferences.is_none()
+                        checkpoint = checkpoint
                             && current
                                 .as_ref()
-                                .is_some_and(|saved| snapshot.can_checkpoint_selection(saved))
-                        {
-                            // Later bookmarks must carry this selection too.
-                            checkpointed_index = snapshot.queue.index;
-                            checkpoint = true;
-                        }
+                                .is_some_and(|saved| snapshot.can_checkpoint_selection(saved));
+                        // Later bookmarks and control changes must carry this selection too.
+                        checkpointed_index = snapshot.queue.index;
                         current = Some(*snapshot);
                     }
                     let library = match &mut current {
@@ -1232,6 +1256,10 @@ impl LibraryWriter {
                             }
                         },
                     };
+                    if let Some(controls) = request.controls {
+                        dirty |= controls != PlaybackControls::from(&*library);
+                        controls.apply(library);
+                    }
                     if let Some(preferences) = request.preferences {
                         dirty |= preferences != Preferences::from(&*library);
                         preferences.apply(library);
@@ -1247,9 +1275,9 @@ impl LibraryWriter {
                     }
                     if !closing
                         && checkpoint
-                        && let Checkpoint::Ready(id) = store.checkpoint
+                        && let Checkpoint::Ready { id, controls } = store.checkpoint
                     {
-                        match store.save_progress(library, id, checkpointed_index) {
+                        match store.save_progress(library, id, controls, checkpointed_index) {
                             Ok(()) => {
                                 has_checkpoint = true;
                                 continue;
@@ -1307,16 +1335,19 @@ impl LibraryWriter {
 
     /// Save settings without cloning queue or library collections on the UI thread.
     pub fn save_preferences(&self, library: &Library) {
-        self.write_preferences(library, SaveWhen::Now);
-    }
-
-    pub fn save_preferences_after_input(&self, library: &Library) {
-        self.write_preferences(library, SaveWhen::AfterInput(Instant::now()));
-    }
-
-    fn write_preferences(&self, library: &Library, when: SaveWhen) {
         let preferences = Preferences::from(library);
-        self.enqueue(when, |request| request.preferences = Some(preferences));
+        let controls = PlaybackControls::from(library);
+        self.enqueue(SaveWhen::Now, |request| {
+            request.preferences = Some(preferences);
+            request.controls = Some(controls);
+        });
+    }
+
+    pub fn save_controls_after_input(&self, library: &Library) {
+        let controls = PlaybackControls::from(library);
+        self.enqueue(SaveWhen::AfterInput(Instant::now()), |request| {
+            request.controls = Some(controls)
+        });
     }
 
     pub fn save_positions(&self, library: &Library) {
@@ -1667,11 +1698,11 @@ mod tests {
             pending.request.as_ref().unwrap().when
         };
         writer.save_positions_after_input(&library);
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         assert!(matches!(pending_save(), SaveWhen::AfterInput(_)));
 
         writer.save_positions(&library);
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         writer.save_after_input(&library);
         assert!(
             matches!(pending_save(), SaveWhen::Checkpoint(_)),
@@ -1689,7 +1720,7 @@ mod tests {
         writer.save(&library);
         writer.save_after_input(&library);
         library.volume = 55.;
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         assert!(
             matches!(pending_save(), SaveWhen::Now),
             "queued input must not delay an explicit save"
@@ -1897,7 +1928,7 @@ mod tests {
             .positions
             .set("account", &episode, 75., 3600., false);
         store.save(&library)?;
-        let Checkpoint::Ready(id) = store.checkpoint else {
+        let Checkpoint::Ready { id, controls } = store.checkpoint else {
             panic!("missing checkpoint ID");
         };
         let track = library.queue.current().unwrap().clone();
@@ -1907,7 +1938,7 @@ mod tests {
             seconds: 95.,
             duration: Some(3600.),
         });
-        store.save_progress(&library, id, None)?;
+        store.save_progress(&library, id, controls, None)?;
         let (store, saved) = Store::open(path.clone())?;
         assert_eq!(saved.last_position.as_ref().unwrap().seconds, 95.);
         assert_eq!(saved.positions.get("guest", &track), 95.);
@@ -1938,6 +1969,51 @@ mod tests {
     }
 
     #[test]
+    fn playback_controls_recover_with_later_skips_and_fold_into_settings() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("library.json");
+        let mut library = Library::new();
+        library.queue.replace([track("one"), track("two")], 0);
+        library.muted = true;
+        Store::new(path.clone()).save(&library)?;
+        let original = fs::read(&path)?;
+        let (store, mut library) = Store::open(path.clone())?;
+        let progress = store.progress_path();
+        let (writer, errors) = LibraryWriter::with_initial(store, library.clone());
+
+        library.volume = 14.;
+        library.muted = false;
+        library.speed = PlaybackSpeed::try_from(1.25).unwrap();
+        library.repeat = Repeat::One;
+        writer.save_controls_after_input(&library);
+        wait_for_save(|| {
+            Store::open(path.clone()).is_ok_and(|(_, saved)| saved.effective_volume() == 14.)
+        });
+        assert!(progress.exists(), "adjusting volume rewrote the library");
+
+        library.queue.select(1);
+        writer.save_after_input(&library);
+        wait_for_save(|| {
+            Store::open(path.clone()).is_ok_and(|(_, saved)| saved.queue.index == Some(1))
+        });
+        let (_, saved) = Store::open(path.clone())?;
+        assert_eq!(saved.effective_volume(), 14.);
+        assert_eq!(saved.speed, library.speed);
+        assert_eq!(saved.repeat, Repeat::One);
+        assert_eq!(fs::read(&path)?, original);
+
+        library.pause_history = true;
+        writer.save_preferences(&library);
+        wait_for_save(|| !progress.exists());
+        let saved: Library = serde_json::from_slice(&fs::read(path)?)?;
+        assert!(saved.pause_history);
+        assert_eq!(saved.effective_volume(), 14.);
+        assert_eq!(saved.queue.index, Some(1));
+        assert!(errors.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn reverted_input_leaves_the_file_alone_but_new_bookmarks_are_saved() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
@@ -1946,9 +2022,9 @@ mod tests {
         let (store, mut library) = Store::open(path.clone()).unwrap();
         let (writer, errors) = LibraryWriter::with_initial(store, library.clone());
         library.volume = 41.;
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         library.volume = 31.;
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         writer.save_positions_after_input(&library);
         drop(writer);
         assert!(errors.is_empty());
@@ -1961,7 +2037,7 @@ mod tests {
         episode.duration = Some(3600);
         library.positions.set("guest", &episode, 75., 3600., false);
         writer.save_positions_after_input(&library);
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         drop(writer);
         assert!(errors.is_empty());
         let (_, saved) = Store::open(path).unwrap();
@@ -1986,7 +2062,7 @@ mod tests {
         library.queue.replace(vec![track("first")], 0);
         writer.save(&library);
         first_attempt.recv_timeout(Duration::from_secs(5)).unwrap();
-        writer.save_preferences_after_input(&library);
+        writer.save_controls_after_input(&library);
         drop(writer);
         assert_eq!(errors.try_recv().unwrap().as_deref(), Some("disk full"));
         assert_eq!(errors.try_recv().unwrap(), None);
