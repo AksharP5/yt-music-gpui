@@ -1367,6 +1367,39 @@ fn a_reply_or_leaving_the_field_keeps_text_an_ime_is_composing() -> anyhow::Resu
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn cancelling_composition_over_a_selected_query_clears_its_suggestions() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        type_with_suggestions(window, ui.cx).await;
+        let requests = ui.update(|music, _, cx| {
+            music
+                .search
+                .update(cx, |search, _| search.intercept_requests())
+        });
+        ui.key(crate::input::secondary!("a")).await;
+        for text in ["き", ""] {
+            ui.update(|music, window, cx| {
+                music
+                    .search
+                    .update(cx, |search, cx| search.compose(text, window, cx));
+            });
+            ui.frame().await;
+        }
+        assert_eq!(field(window, ui.cx), "");
+        assert_eq!(requests().unwrap().0, "", "Ask for recent searches");
+        ui.key("down").await;
+        assert_eq!(
+            field(window, ui.cx),
+            "",
+            "Down restored the old query's suggestion"
+        );
+        ui.key(crate::input::secondary!("z")).await;
+        assert_eq!(field(window, ui.cx), "typed query");
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn arrows_preview_suggestions_and_escape_closes_in_one_press() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
