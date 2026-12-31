@@ -4714,7 +4714,8 @@ fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> 
                 .map(|line| TimedLine {
                     start_seconds: f64::from(line) * 5. + 0.5,
                     text: format!(
-                        "Line {line}: a long synthetic verse that wraps across the lyrics pane"
+                        "Line {line} {}",
+                        "a group of words ".repeat(if line < 20 { 12 } else { 25 })
                     ),
                 })
                 .collect();
@@ -4728,17 +4729,22 @@ fn paused_lyrics_keep_the_current_line_visible_after_rewrapping() -> Result<()> 
         });
         ui.frame().await;
         ui.frame().await;
-        for width in [990., 1240.] {
+        // Seek past several screens of wrapped lines in either direction while paused.
+        for (width, current) in [(990., 12), (1240., 12), (1240., 30), (1240., 8)] {
             let requested = size(px(width), px(700.));
-            ui.update(|_, window, _| window.resize(requested));
+            ui.update(|music, window, cx| {
+                music.position = current as f64 * 5. + 1.;
+                window.resize(requested);
+                cx.notify();
+            });
             ui.frame().await;
             ui.frame().await;
             ui.update(|music, window, _| {
                 super::assert_viewport(window, requested);
                 let follow = &music.player_page.lyrics_follow;
-                assert_eq!(follow.line, Some(30));
+                assert_eq!(follow.line, Some(current));
                 let pane = follow.list.viewport_bounds();
-                let line = follow.list.bounds_for_item(30).unwrap();
+                let line = follow.list.bounds_for_item(current).expect("current line");
                 assert!(
                     line.top() >= pane.top() && line.bottom() <= pane.bottom(),
                     "Current lyric at {width}px: {line:?} outside {pane:?}"
