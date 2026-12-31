@@ -739,9 +739,6 @@ impl Music {
         } else {
             self.cancel_playback_lookup();
         }
-        let replacing_load = matches!(self.playback, Playback::Loading { .. })
-            && self.active_id.is_some()
-            && self.active_id != self.history_track;
         // The queue may already name a different recording. Retire the old load
         // before enqueueing, including when the player has stopped accepting work.
         self.retire_stream();
@@ -794,16 +791,9 @@ impl Music {
         }
         self.extend_autoplay(cx);
         self.prefetch_queue(cx);
-        if self.active_id.is_some() && replacing_load {
+        // Selection and guest history settle together, even when each skip starts playing.
+        if self.active_id.is_some() {
             self.save_after_input();
-        } else if self.active_id.is_some() && self.account.is_none() && !self.library.pause_history
-        {
-            // A prepared song can start within the previous song's last checkpoint.
-            // Keep that deadline so Started can save the selection and history together.
-            self.shuffle_checkpoint = None;
-            if let Some(store) = &self.store {
-                store.save_with_checkpoint(&self.library);
-            }
         } else {
             self.save();
         }
@@ -1540,7 +1530,7 @@ impl Music {
                         }
                     } else {
                         if self.library.record_play(&track) {
-                            self.save();
+                            self.save_after_input();
                             if self.route == Route::Recent {
                                 self.reload_current_page(cx);
                             }
