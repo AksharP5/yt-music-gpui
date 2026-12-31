@@ -311,20 +311,31 @@ impl Music {
             active.checkpoint = Instant::now();
             let duration =
                 transport::track_duration(&active.track, self.measured_duration.as_ref());
-            if self.library.positions.set(
+            let bookmark_changed = self.library.positions.set(
                 &active.scope,
                 &active.track,
                 active.position,
                 duration,
                 false,
-            ) {
-                // A restart reads the queue position before it looks up the episode bookmark.
-                self.library.last_position = if live {
+            );
+            // Songs have no episode bookmark. Keep the queue position on
+            // pause and seek without writing periodically during a song.
+            let save_position = match checkpoint {
+                Checkpoint::Periodic => false,
+                Checkpoint::Pause => self.playback.is_paused(),
+                Checkpoint::Seek => true,
+            };
+            if bookmark_changed || save_position {
+                let position = if live {
                     None
                 } else {
                     active.queue_position(active.position, duration)
                 };
-                if let Some(store) = &self.store {
+                let changed = self.library.last_position != position;
+                self.library.last_position = position;
+                if (bookmark_changed || changed)
+                    && let Some(store) = &self.store
+                {
                     match checkpoint {
                         Checkpoint::Seek => store.save_positions_after_input(&self.library),
                         Checkpoint::Periodic | Checkpoint::Pause => {

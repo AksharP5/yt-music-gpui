@@ -1087,6 +1087,73 @@ fn quitting_during_a_seek_restores_the_position_shown_in_the_player() -> Result<
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn pausing_or_seeking_a_song_saves_the_queue_position_before_quit() -> Result<()> {
+    use crate::{
+        library::{LibraryWriter, Store},
+        player::PlayerEvent,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let mut songs = continuation_page(0..1, None).tracks();
+            songs[0].duration = Some(180);
+            view.library.queue.replace(songs, 0);
+            view.play_current(cx);
+            let track_id = view.active_id.unwrap();
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id,
+                    paused: false,
+                    captions: false,
+                    live: false,
+                },
+                cx,
+            );
+            view.player_event(
+                PlayerEvent::Position {
+                    track_id,
+                    seconds: 24.,
+                },
+                cx,
+            );
+            for (target, expected) in [(None, Some(24.)), (Some(67.), Some(67.)), (Some(0.), None)]
+            {
+                let (mut store, _) = Store::load().unwrap();
+                store.save(&view.library).unwrap();
+                view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
+                let event = match target {
+                    None => PlayerEvent::Paused {
+                        track_id,
+                        paused: true,
+                    },
+                    Some(seconds) => {
+                        view.seek_current(seconds, cx);
+                        PlayerEvent::SeekFinished {
+                            track_id,
+                            revision: view.pending_seek.unwrap().revision,
+                            result: Ok(seconds),
+                        }
+                    }
+                };
+                view.player_event(event, cx);
+                // Drain just the writer, without the final position update on quit.
+                drop(view.store.take());
+                let (_, saved) = Store::load().unwrap();
+                let song = saved.queue.current().unwrap();
+                let position = saved.last_position.as_ref().map(|p| p.seconds);
+                assert_eq!(position, expected);
+                assert_eq!(saved.positions.get("guest", song), 0.);
+            }
+        });
+    })
+}
+
 /// The UI may already display the requested position before the actor gets the load.
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]

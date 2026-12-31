@@ -53,6 +53,8 @@ Skipping tracks changes the selection immediately. Guest History adds each song 
 
 Moving through an unchanged queue can save its index and guest History alongside resume positions in `library.progress.json`. This works from the first play or seek if `library.json` already has a checkpoint ID. The player recovers the smaller file only when the IDs match. A clean quit folds the selection and History back into the library for older versions. If copying a running profile, keep both files together.
 
+Pausing or seeking saves the current song's position for the next launch. Starting that song elsewhere still plays it from the beginning. Episodes also keep individual bookmarks and update them every 30 seconds during playback.
+
 If the app can't read an existing `library.json`, it leaves the file untouched and shows a warning until you dismiss it. Hover over the warning for details. Guest likes, queue edits and preference changes last until you quit.
 
 If a song still won't open after a retry, the app stops mpv and keeps that song selected, even if mpv already started the next one.
