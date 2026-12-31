@@ -503,6 +503,37 @@ impl ResolvedStream {
     }
 }
 
+/// mpv accepts signed integer request IDs. Zero is an untagged command,
+/// positive IDs are loads or seeks, and negative IDs carry a tag and a
+/// track ID or revision. Reserve every eighth ID for requests with no tag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReplyTag(i64);
+
+impl ReplyTag {
+    const STRIDE: i64 = 8;
+    pub(super) const PREPARE: Self = Self(1);
+    const LOADED_SEEKABLE: Self = Self(2);
+    const LOADED_DURATION: Self = Self(3);
+    const OPENING_POSITION: Self = Self(4);
+    const SEEKABLE: Self = Self(5);
+    const SEEK_POSITION: Self = Self(6);
+    const PAUSE: Self = Self(7);
+
+    pub(super) fn id(self, serial: u64) -> Result<i64> {
+        i64::try_from(serial)?
+            .checked_mul(-Self::STRIDE)
+            .and_then(|base| base.checked_sub(self.0))
+            .context("mpv request ID overflow")
+    }
+
+    fn split(id: i64) -> (Self, u64) {
+        (
+            Self(-(id % Self::STRIDE)),
+            (id / Self::STRIDE).unsigned_abs(),
+        )
+    }
+}
+
 /// Owns the socket and its unread messages across both request and event reads.
 pub(super) struct MpvConnection {
     socket: IpcStream,
@@ -527,10 +558,10 @@ impl MpvConnection {
         }
     }
 
-    pub(super) fn command(&mut self, command: Value, request_id: Option<Value>) -> Result<()> {
+    pub(super) fn command(&mut self, command: Value, request_id: Option<i64>) -> Result<()> {
         let mut message = json!({ "command": command });
         if let Some(id) = request_id {
-            message["request_id"] = id;
+            message["request_id"] = id.into();
         }
         self.send(message)
     }
@@ -548,14 +579,13 @@ impl MpvConnection {
         // A no-op set produces no property-change; always acknowledge the latest intent.
         self.command(
             json!(["get_property", "pause"]),
-            Some(json!(format!("pause:{revision}"))),
+            Some(ReplyTag::PAUSE.id(revision)?),
         )
     }
 
     fn next_request_id() -> i64 {
-        // Positive IDs identify tracks and seeks. mpv uses zero for ID-less commands.
-        static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-1);
-        NEXT_REQUEST_ID.fetch_sub(1, Ordering::Relaxed)
+        static NEXT_REQUEST_ID: AtomicI64 = AtomicI64::new(-ReplyTag::STRIDE);
+        NEXT_REQUEST_ID.fetch_sub(ReplyTag::STRIDE, Ordering::Relaxed)
     }
 
     pub(super) fn request(
@@ -564,7 +594,7 @@ impl MpvConnection {
         mut on_event: impl FnMut(Value),
     ) -> Result<Value> {
         let request_id = Self::next_request_id();
-        self.command(command, Some(json!(request_id)))?;
+        self.command(command, Some(request_id))?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let value = self.read_message(deadline)?;
@@ -864,11 +894,11 @@ impl PlaybackState {
             self.metadata_requested = true;
             connection.command(
                 json!(["get_property", "seekable"]),
-                Some(json!(format!("loaded-seekable:{track_id}"))),
+                Some(ReplyTag::LOADED_SEEKABLE.id(track_id)?),
             )?;
             connection.command(
                 json!(["get_property", "duration"]),
-                Some(json!(format!("loaded-duration:{track_id}"))),
+                Some(ReplyTag::LOADED_DURATION.id(track_id)?),
             )?;
         }
         if let PauseSync::AfterLoad { target } = self.pause_sync {
@@ -1097,7 +1127,7 @@ impl PlaybackState {
             if self.restarted {
                 connection.command(
                     json!(["get_property", "time-pos"]),
-                    Some(json!(format!("opening-position:{}", seek.request.revision))),
+                    Some(ReplyTag::OPENING_POSITION.id(seek.request.revision)?),
                 )?;
                 seek.phase = SeekPhase::CheckStart;
             }
@@ -1119,7 +1149,7 @@ impl PlaybackState {
         {
             connection.command(
                 json!(["get_property", "seekable"]),
-                Some(json!(format!("seekable:{}", request.revision))),
+                Some(ReplyTag::SEEKABLE.id(request.revision)?),
             )?;
             self.seek = Some(ActiveSeek {
                 request,
@@ -1131,7 +1161,7 @@ impl PlaybackState {
         {
             connection.command(
                 json!(["seek", seek.request.seconds, "absolute"]),
-                Some(json!(seek.request.revision)),
+                Some(seek.request.revision.try_into()?),
             )?;
             seek.phase = SeekPhase::Acceptance;
         }
@@ -1144,7 +1174,7 @@ impl PlaybackState {
             connection.command(json!(["unobserve_property", old_observer]), None)?;
             connection.command(
                 json!(["observe_property", self.position_observer, "time-pos"]),
-                Some(json!(format!("seek-position:{}", seek.request.revision))),
+                Some(ReplyTag::SEEK_POSITION.id(seek.request.revision)?),
             )?;
             seek.phase = SeekPhase::Position;
         }
@@ -1161,9 +1191,8 @@ impl PlaybackState {
         events: &async_channel::Sender<PlayerEvent>,
         now: Instant,
     ) {
-        if let Some(id) = self.caption_request
-            && value["request_id"].as_i64() == Some(id)
-        {
+        let request_id = value["request_id"].as_i64().unwrap_or(0);
+        if self.caption_request == Some(request_id) {
             if value["error"] != "success" {
                 self.caption_request = None;
                 if self.captions_enabled
@@ -1174,17 +1203,10 @@ impl PlaybackState {
             }
             return;
         }
-        if let Some((kind, id)) = value["request_id"]
-            .as_str()
-            .and_then(|id| id.split_once(':'))
-            && let Ok(id) = id.parse::<u64>()
-            && self.tagged_reply(kind, id, &value, events)
-        {
+        if request_id < 0 && self.tagged_reply(request_id, &value, events) {
             return;
         }
-        if let Some(id) = value["request_id"].as_u64().filter(|id| *id > 0)
-            && self.numbered_reply(id, &value, events)
-        {
+        if request_id > 0 && self.numbered_reply(request_id.unsigned_abs(), &value, events) {
             return;
         }
         match value["event"].as_str() {
@@ -1355,17 +1377,14 @@ impl PlaybackState {
         }
     }
 
-    /// The reply to a request this player tagged `kind:id`. Returns false for
-    /// a tag it never sends.
     fn tagged_reply(
         &mut self,
-        kind: &str,
-        id: u64,
+        request_id: i64,
         value: &Value,
         events: &async_channel::Sender<PlayerEvent>,
     ) -> bool {
-        match (kind, id) {
-            ("prepare", track_id) => {
+        match ReplyTag::split(request_id) {
+            (ReplyTag::PREPARE, track_id) => {
                 if self.upcoming == Some(track_id)
                     && let Some(entry) = value
                         .pointer("/data/playlist_entry_id")
@@ -1374,7 +1393,7 @@ impl PlaybackState {
                     self.entries.insert(entry, track_id);
                 }
             }
-            ("loaded-seekable", track_id) => {
+            (ReplyTag::LOADED_SEEKABLE, track_id) => {
                 if self.loaded && self.current == Some(track_id) && self.desired == Some(track_id) {
                     self.seekable = value["error"] == "success"
                         && value["data"].as_bool().unwrap_or(false)
@@ -1385,7 +1404,7 @@ impl PlaybackState {
                     });
                 }
             }
-            ("loaded-duration", track_id) => {
+            (ReplyTag::LOADED_DURATION, track_id) => {
                 if self.loaded
                     && self.current == Some(track_id)
                     && self.desired == Some(track_id)
@@ -1398,7 +1417,7 @@ impl PlaybackState {
                     let _ = events.send_blocking(PlayerEvent::Duration { track_id, seconds });
                 }
             }
-            ("opening-position", revision) => {
+            (ReplyTag::OPENING_POSITION, revision) => {
                 if let Some(seek) = self.seek.take_if(|seek| {
                     seek.request.revision == revision && seek.phase == SeekPhase::CheckStart
                 }) {
@@ -1418,7 +1437,7 @@ impl PlaybackState {
                     }
                 }
             }
-            ("seekable", revision) => {
+            (ReplyTag::SEEKABLE, revision) => {
                 if let Some(mut seek) = self.seek.take_if(|seek| {
                     seek.request.revision == revision && seek.phase == SeekPhase::Seekability
                 }) {
@@ -1435,7 +1454,7 @@ impl PlaybackState {
                     }
                 }
             }
-            ("seek-position", revision) => {
+            (ReplyTag::SEEK_POSITION, revision) => {
                 if value["error"] != "success"
                     && let Some(seek) = self.seek.take_if(|seek| {
                         seek.request.revision == revision && seek.phase == SeekPhase::Position
@@ -1448,7 +1467,7 @@ impl PlaybackState {
                     );
                 }
             }
-            ("pause", revision) => {
+            (ReplyTag::PAUSE, revision) => {
                 if let Some(track_id) = self.loaded_track()
                     && matches!(
                         self.pause_sync,
@@ -1786,6 +1805,12 @@ pub(super) mod tests {
             self.state.message(message, &self.events);
         }
 
+        fn reply(&mut self, tag: ReplyTag, serial: u64, data: impl Into<Value>) {
+            let id = tag.id(serial).unwrap();
+            let data = data.into();
+            self.message(json!({"request_id": id, "error": "success", "data": data}));
+        }
+
         fn start_file(&mut self, entry: u64) {
             self.message(json!({"event":"start-file","playlist_entry_id":entry}));
         }
@@ -2092,9 +2117,7 @@ pub(super) mod tests {
             entries: HashMap::from([(10, 1)]),
             ..Default::default()
         });
-        playback.message(
-            json!({"request_id":"prepare:2","error":"success","data":{"playlist_entry_id":11}}),
-        );
+        playback.reply(ReplyTag::PREPARE, 2, json!({"playlist_entry_id":11}));
         playback.end_file(10, "eof");
         playback.start_file(11);
         playback.message(json!({"event":"file-loaded"}));
@@ -2109,9 +2132,7 @@ pub(super) mod tests {
         assert_eq!(playback.state.desired, Some(2));
         assert!(playback.state.loaded);
         // A replaced preparation cannot reinsert a removed playlist entry.
-        playback.message(
-            json!({"request_id":"prepare:3","error":"success","data":{"playlist_entry_id":12}}),
-        );
+        playback.reply(ReplyTag::PREPARE, 3, json!({"playlist_entry_id":12}));
         assert!(!playback.state.entries.contains_key(&12));
     }
 
@@ -2289,15 +2310,15 @@ pub(super) mod tests {
         );
         assert_eq!(
             socket_message(&mut mpv),
-            json!({"command":["observe_property",7,"time-pos"],"request_id":"seek-position:3"})
+            json!({"command":["observe_property",7,"time-pos"],"request_id":ReplyTag::SEEK_POSITION.id(3).unwrap()})
         );
-        playback.message(json!({"request_id":"seek-position:2","error":"success","data":10.}));
+        playback.reply(ReplyTag::SEEK_POSITION, 2, 10.);
         assert!(playback.received.try_recv().is_err());
         playback.time_pos(7, 19.999);
         assert!(
             matches!(playback.received.try_recv(), Ok(PlayerEvent::SeekFinished { track_id:1, revision:3, result:Ok(seconds) }) if seconds == 19.999)
         );
-        playback.message(json!({"request_id":"seek-position:3","error":"success"}));
+        playback.reply(ReplyTag::SEEK_POSITION, 3, Value::Null);
         assert!(
             playback.received.try_recv().is_err(),
             "the initial sample can precede registration acknowledgment"
@@ -2429,7 +2450,7 @@ pub(super) mod tests {
         for _ in 0..2 {
             socket_message(&mut mpv);
         }
-        playback.message(json!({"request_id":"seek-position:2","error":"success"}));
+        playback.reply(ReplyTag::SEEK_POSITION, 2, Value::Null);
         assert!(
             playback.received.try_recv().is_err(),
             "registration alone does not confirm a position"
@@ -2517,7 +2538,7 @@ pub(super) mod tests {
         playback.state.invalidate_seeks();
         playback.state.desired = Some(6);
         playback.message(json!({"request_id":5,"error":"error"}));
-        playback.message(json!({"request_id":"seek-position:5","error":"success","data":10.}));
+        playback.reply(ReplyTag::SEEK_POSITION, 5, 10.);
         assert!(playback.received.try_recv().is_err());
         assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
         playback.seek(7, 10.);
@@ -2534,7 +2555,7 @@ pub(super) mod tests {
     #[test]
     fn seek_observer_registration_and_unavailable_initial_sample_fail_explicitly() {
         for response in [
-            json!({"request_id":"seek-position:2","error":"INVENTED_PRIVATE_DIAGNOSTIC"}),
+            json!({"request_id":ReplyTag::SEEK_POSITION.id(2).unwrap(),"error":"INVENTED_PRIVATE_DIAGNOSTIC"}),
             json!({"event":"property-change","id":7,"name":"time-pos","data":null}),
             json!({"event":"property-change","id":7,"name":"time-pos","data":-1.}),
         ] {
@@ -2579,7 +2600,7 @@ pub(super) mod tests {
                 json!(["get_property", "seekable"])
             );
             let mut response = response;
-            response["request_id"] = json!("seekable:2");
+            response["request_id"] = json!(ReplyTag::SEEKABLE.id(2).unwrap());
             playback.message(response);
             assert!(matches!(
                 playback.received.try_recv(),
@@ -2599,7 +2620,7 @@ pub(super) mod tests {
         socket_message(&mut mpv);
         playback.state.invalidate_seeks();
         playback.state.desired = Some(3);
-        playback.message(json!({"request_id":"seekable:2","error":"success","data":true}));
+        playback.reply(ReplyTag::SEEKABLE, 2, true);
         assert!(playback.state.seek.is_none() && playback.state.next_seek.is_none());
         assert!(playback.received.try_recv().is_err());
     }
@@ -2648,7 +2669,7 @@ pub(super) mod tests {
         assert!(playback.state.paused);
         assert!(playback.received.try_recv().is_err());
         playback.message(json!({"event":"property-change","name":"pause","data":true}));
-        playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
+        playback.reply(ReplyTag::PAUSE, 1, true);
         assert_eq!(
             playback.state.pause_sync,
             PauseSync::AfterLoad { target: true }
@@ -2666,7 +2687,7 @@ pub(super) mod tests {
             revision: 2,
         };
         playback.message(json!({"event":"property-change","name":"pause","data":false}));
-        playback.message(json!({"request_id":"pause:1","error":"success","data":true}));
+        playback.reply(ReplyTag::PAUSE, 1, true);
         assert!(playback.received.try_recv().is_err());
         assert_eq!(
             playback.state.pause_sync,
@@ -2675,7 +2696,7 @@ pub(super) mod tests {
                 revision: 2,
             }
         );
-        playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
+        playback.reply(ReplyTag::PAUSE, 2, true);
         assert_eq!(playback.state.pause_sync, PauseSync::Synced);
         assert!(matches!(
             playback.received.try_recv(),
@@ -2689,11 +2710,11 @@ pub(super) mod tests {
             revision: 3,
         };
         playback.state.paused = false;
-        playback.message(json!({"request_id":"pause:2","error":"success","data":true}));
+        playback.reply(ReplyTag::PAUSE, 2, true);
         playback.message(json!({"event":"property-change","name":"pause","data":true}));
         assert!(playback.received.try_recv().is_err());
         assert!(!playback.state.paused);
-        playback.message(json!({"request_id":"pause:3","error":"success","data":false}));
+        playback.reply(ReplyTag::PAUSE, 3, false);
         assert_eq!(playback.state.pause_sync, PauseSync::Synced);
         assert!(matches!(
             playback.received.try_recv(),
@@ -2713,7 +2734,7 @@ pub(super) mod tests {
             target: true,
             revision: 4,
         };
-        playback.message(json!({"request_id":"pause:4","error":"success","data":false}));
+        playback.reply(ReplyTag::PAUSE, 4, false);
         assert_eq!(playback.state.pause_sync, PauseSync::Synced);
         assert!(!playback.state.paused);
         assert!(matches!(
@@ -2905,9 +2926,9 @@ pub(super) mod tests {
             Ok(PlayerEvent::Started { track_id: 2, .. })
         ));
         assert!(playback.received.try_recv().is_err());
-        playback.message(json!({"request_id":"loaded-seekable:1","error":"success","data":true}));
+        playback.reply(ReplyTag::LOADED_SEEKABLE, 1, true);
         assert!(playback.received.try_recv().is_err());
-        playback.message(json!({"request_id":"loaded-seekable:2","error":"success","data":true}));
+        playback.reply(ReplyTag::LOADED_SEEKABLE, 2, true);
         assert!(matches!(
             playback.received.try_recv(),
             Ok(PlayerEvent::Seekable {
@@ -3105,8 +3126,7 @@ pub(super) mod tests {
             })
         ));
         playback.state.desired = Some(3);
-        playback
-            .message(json!({"request_id":"loaded-duration:2","error":"success","data":281.521}));
+        playback.reply(ReplyTag::LOADED_DURATION, 2, 281.521);
         assert!(
             playback.received.is_empty(),
             "late duration must not overwrite a replacement track"
@@ -3491,18 +3511,45 @@ pub(super) mod tests {
         again_tx.send(()).unwrap();
 
         let (sent, repeated, _mpv) = worker.join().unwrap();
+        // mpv echoes an integer. These requests are all outstanding at once,
+        // even though the track and the pause revision are both 1.
+        let id = |index: usize| sent[index]["request_id"].as_i64().unwrap();
         assert_eq!(
             sent,
             [
-                json!({"command": ["get_property", "seekable"], "request_id": "loaded-seekable:1"}),
-                json!({"command": ["get_property", "duration"], "request_id": "loaded-duration:1"}),
+                json!({"command": ["get_property", "seekable"], "request_id": id(0)}),
+                json!({"command": ["get_property", "duration"], "request_id": id(1)}),
                 json!({"command": ["set_property", "pause", true]}),
-                json!({"command": ["get_property", "pause"], "request_id": "pause:1"}),
+                json!({"command": ["get_property", "pause"], "request_id": id(3)}),
                 json!({"command": ["sub-add", captions, "select"], "async": true, "request_id": playback.state.caption_request.unwrap()}),
                 json!({"command": ["set_property", "sub-visibility", true]}),
             ]
         );
         assert!(repeated.is_empty());
+        for (index, data) in [(3, json!(true)), (1, json!(72.)), (0, json!(false))] {
+            playback.message(json!({"request_id": id(index), "error": "success", "data": data}));
+        }
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Paused {
+                track_id: 1,
+                paused: true
+            })
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Duration {
+                track_id: 1,
+                seconds: 72.
+            })
+        ));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::Seekable {
+                track_id: 1,
+                seekable: false
+            })
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -3638,7 +3685,7 @@ pub(super) mod tests {
             playback.start_file(10);
             playback.message(json!({"event": "file-loaded"}));
             playback.message(
-                json!({"request_id": "loaded-duration:1", "error": "success", "data": 240.}),
+                json!({"request_id": ReplyTag::LOADED_DURATION.id(1).unwrap(), "error": "success", "data": 240.}),
             );
             assert!(playback.state.position.is_none());
             while playback.received.try_recv().is_ok() {}

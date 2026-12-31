@@ -1,4 +1,4 @@
-use super::mpv::{MpvConnection, MpvCore, PlaybackState};
+use super::mpv::{MpvConnection, MpvCore, PlaybackState, ReplyTag};
 use super::native;
 use super::stats::PlaybackStats;
 use super::stream::{
@@ -674,7 +674,7 @@ impl Actor<'_> {
             self.resolver.cancel();
             return self.connection.command(
                 super::mpv::load_command(&url, &title, 0., options),
-                Some(json!(track_id)),
+                Some(track_id.try_into()?),
             );
         }
         if options.full_lookup
@@ -983,7 +983,7 @@ impl Actor<'_> {
         self.state.remember_stream(target.track_id, &stream);
         self.connection.command(
             stream.load_command(&title, options),
-            Some(json!(target.track_id)),
+            Some(target.track_id.try_into()?),
         )?;
         self.current_stream = Some(stream);
         if let Some(target) = self.next.resolving().cloned() {
@@ -1056,7 +1056,7 @@ impl Actor<'_> {
         self.state.remember_stream(track_id, &stream);
         self.next = NextTrack::Appended { target, stream };
         self.connection
-            .command(command, Some(json!(format!("prepare:{track_id}"))))?;
+            .command(command, Some(ReplyTag::PREPARE.id(track_id)?))?;
         #[cfg(test)]
         let _ = self
             .events
@@ -2157,7 +2157,7 @@ pub(super) mod tests {
 
         // mpv acknowledges the appended entry and transitions to it naturally.
         actor.state.message(
-            json!({"request_id": "prepare:2", "error": "success", "data": {"playlist_entry_id": 11}}),
+            json!({"request_id": sent[0]["request_id"].as_i64().unwrap(), "error": "success", "data": {"playlist_entry_id": 11}}),
             &events,
         );
         actor.state.message(
@@ -2201,13 +2201,13 @@ pub(super) mod tests {
         assert!(
             adopted
                 .iter()
-                .any(|msg| msg["request_id"] == "loaded-seekable:2"),
+                .any(|msg| msg["command"] == json!(["get_property", "seekable"])),
             "adoption must still refresh seekable: {adopted:?}"
         );
         assert!(
             adopted
                 .iter()
-                .any(|msg| msg["request_id"] == "loaded-duration:2"),
+                .any(|msg| msg["command"] == json!(["get_property", "duration"])),
             "adoption must still refresh duration: {adopted:?}"
         );
         assert_eq!(
@@ -2313,7 +2313,7 @@ pub(super) mod tests {
         // Acknowledge entry 11 and verify mismatched start reloads the resolved stream
         // at 0 directly via loadfile replace without a redundant stop command.
         actor.state.message(
-            json!({"request_id": "prepare:2", "error": "success", "data": {"playlist_entry_id": 11}}),
+            json!({"request_id": commands_sent[0]["request_id"].as_i64().unwrap(), "error": "success", "data": {"playlist_entry_id": 11}}),
             &events,
         );
         actor
@@ -2621,7 +2621,7 @@ pub(super) mod tests {
         };
         actor.append_prepared().unwrap();
         actor.state.message(
-            json!({"request_id": "prepare:2", "error": "success", "data": {"playlist_entry_id": 11}}),
+            json!({"request_id": ReplyTag::PREPARE.id(2).unwrap(), "error": "success", "data": {"playlist_entry_id": 11}}),
             &events,
         );
         let play = |actor: &mut Actor, track_id, id: &str| {

@@ -2426,7 +2426,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let mut next_id = 0;
         let mut request = |command: Value| {
             next_id += 1;
-            socket.command(command, Some(json!(next_id))).unwrap();
+            socket.command(command, Some(next_id)).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let reply = socket.read_message(deadline).unwrap();
