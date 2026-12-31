@@ -2488,6 +2488,44 @@ fn the_mobile_player_page_shows_a_playback_error() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires X11 pixel capture and isolated guest data"]
+fn a_failed_library_save_can_be_retried_inside_up_next() -> anyhow::Result<()> {
+    use crate::library::{LibraryWriter, Store};
+
+    check_cache_window(async |mut ui| {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("library.json");
+        ui.update(|view, win, cx| {
+            win.resize(size(px(400.), px(800.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.player_open = true;
+            view.player_page.sheet_open = true;
+            let (store, _) = Store::open(file.clone()).unwrap();
+            view.store = Some(LibraryWriter::new(store).0);
+            view.library_error = Some("No space left on device".into());
+            cx.notify();
+        });
+        ui.frame().await;
+        assert!(
+            !error_text(&ui.logical_frame("queue-save-error")).is_empty(),
+            "The open queue hid the save failure"
+        );
+        let retry = point(px(304.), px(153.));
+        ui.hover(retry).await;
+        ui.click(retry, MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(view.player_open && view.player_page.sheet_open);
+            drop(view.store.take());
+            let (_, saved) = Store::open(file).unwrap();
+            assert_eq!(
+                saved.queue.current().unwrap().id,
+                view.library.queue.current().unwrap().id
+            );
+        });
+    })
+}
+
 /// Below 616 wide the player page fills the window like the web's phone layout. Its tabs
 /// wait 68px above the bottom and raise a sheet of 64px Up next rows; the bar that replaces
 /// the controls lowers it.
