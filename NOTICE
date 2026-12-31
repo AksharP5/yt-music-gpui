@@ -1,7 +1,9 @@
 The native text input in src/input.rs is adapted from the GPUI input example.
 The Linux build uses gpui-pre-linux 0.3.13 with changes for late Wayland
 keymaps, input method edits and initial window transparency.
-Both are copyright Zed Industries and licensed under the Apache License 2.0
+The gpui-pre-wgpu 0.3.13 renderer is modified to sample enlarged images
+within their own texture atlas tiles.
+All three are copyright Zed Industries and licensed under the Apache License 2.0
 in LICENSE-APACHE.
 
 native/viewporter-protocol.c and native/viewporter-client-protocol.h are
