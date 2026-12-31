@@ -1764,8 +1764,9 @@ impl PlaybackState {
         // mpv recalculates the duration of buffered audio at the new
         // speed. Ignore the resulting clock shift until playback moves
         // forward or a seek supplies a fresh position.
-        if self.hold_position_after_speed_change {
-            if self.paused || self.position.is_some_and(|at| seconds < at) {
+        let speed_changed = self.hold_position_after_speed_change;
+        if speed_changed {
+            if self.paused || self.position.is_some_and(|at| seconds <= at) {
                 return;
             }
             self.hold_position_after_speed_change = false;
@@ -1787,7 +1788,8 @@ impl PlaybackState {
                 if last.seconds == seconds {
                     false
                 } else {
-                    (!last.advancing && seconds > last.seconds)
+                    speed_changed
+                        || (!last.advancing && seconds > last.seconds)
                         || seconds.floor() != last.seconds.floor()
                         || jumped
                         || (high_res
@@ -3033,9 +3035,13 @@ pub(super) mod tests {
             playback.time_pos(1, reported);
         };
 
+        playback.time_pos(1, 60.01);
         playback.time_pos(1, 60.06);
         change(&mut playback, 2., 59.82);
+        playback.time_pos(1, 60.06);
+        // The desktop needs the new clock even within the same second.
         playback.time_pos(1, 60.10);
+        playback.time_pos(1, 60.12);
         playback.message(json!({"event":"property-change","name":"pause","data":true}));
         change(&mut playback, 0.5, 60.32);
         change(&mut playback, 2., 59.67);
@@ -3049,7 +3055,7 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(positions, [60.06, 60.10, 60.15]);
+        assert_eq!(positions, [60.01, 60.06, 60.10, 60.12, 60.15]);
     }
 
     #[test]
