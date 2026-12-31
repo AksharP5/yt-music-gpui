@@ -761,7 +761,8 @@ pub(super) enum VideoRecovery {
     Checking(i64),
     Interrupted,
     Adding(i64),
-    Added,
+    Selecting,
+    NeedsSync,
     /// The replacement has its own buffer outside the original EDL.
     External,
 }
@@ -1381,7 +1382,7 @@ impl PlaybackState {
         }
         if self.video_recovery == VideoRecovery::Adding(request_id) {
             if value["error"] == "success" {
-                self.video_recovery = VideoRecovery::Added;
+                self.video_recovery = VideoRecovery::NeedsSync;
             } else {
                 self.video_interrupted(events);
             }
@@ -1422,6 +1423,9 @@ impl PlaybackState {
                 {
                     seek.phase = SeekPhase::PositionRequest;
                 }
+            }
+            Some("video-reconfig") if self.video_recovery == VideoRecovery::Selecting => {
+                self.video_recovery = VideoRecovery::NeedsSync;
             }
             Some("video-reconfig") => self.video_recovery.cancel_check(),
             Some("start-file") => {
