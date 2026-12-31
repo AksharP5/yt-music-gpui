@@ -239,13 +239,29 @@ impl Music {
         cx.notify();
     }
 
+    pub(in crate::app) fn relative_seek_origin(&self) -> f64 {
+        // Between whole-second updates the last sample trails the sound. Repeated
+        // steps during an outstanding seek still build on its requested target.
+        if self.playback.is_advancing()
+            && self.pending_seek.is_none()
+            && let Some(track_id) = self.active_id
+            && let Some(controls) = &self.media_controls
+            && let Some(position) = controls.current_position(track_id)
+        {
+            return position;
+        }
+        self.seek_position()
+    }
+
     pub(in crate::app) fn seek_by(&mut self, seconds: f64, cx: &mut Context<Self>) {
         // Like a drag, a step needs the song's length, or every step would land on 0:00.
         let duration = self.seek_duration();
         if duration <= 0. {
             return;
         }
-        let target = (self.seek_position() + seconds).min(duration).max(0.);
+        let target = (self.relative_seek_origin() + seconds)
+            .min(duration)
+            .max(0.);
         self.seek_current(target, cx);
     }
 

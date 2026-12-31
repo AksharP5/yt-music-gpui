@@ -380,6 +380,16 @@ impl MediaControls {
         self.events.clone()
     }
 
+    /// Use the same moving clock for relative seeks as for the desktop position.
+    pub fn current_position(&self, track_id: u64) -> Option<f64> {
+        let published = self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (published.state.track_id == Some(track_id) && published.state.advancing)
+            .then(|| published.seconds_at(Instant::now()))
+    }
+
     /// Frequent clock samples do not allocate metadata or wake the desktop worker.
     pub fn position_sample(&self, track_id: u64, seconds: f64) {
         if !seconds.is_finite() || seconds < 0. {

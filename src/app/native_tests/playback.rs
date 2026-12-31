@@ -2893,6 +2893,58 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn relative_seeks_use_the_running_clock_then_the_pending_target() -> Result<()> {
+    use crate::{media_controls::Event, player::PlayerEvent};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let _connection = start_test_desktop_controls(ui.window, ui.cx).await;
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.library
+                .queue
+                .replace(continuation_page(0..1, None).tracks(), 0);
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 60.));
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            view.seekable = true;
+            view.publish_desktop();
+            for seconds in [9., 10.] {
+                view.player_event(
+                    PlayerEvent::Position {
+                        track_id: 1,
+                        seconds,
+                    },
+                    cx,
+                );
+            }
+        });
+        // Playback advances between the whole-second samples delivered to the UI.
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+        ui.update(|view, _, cx| {
+            view.seek_by(1., cx);
+            let target = view.playback_position();
+            assert!(target >= 11.1, "step started at the last sample: {target}");
+            view.desktop_event(
+                Event::Seek {
+                    track_id: 1,
+                    offset: 5.,
+                },
+                cx,
+            );
+            assert_eq!(view.playback_position(), target + 5.);
+        });
+    })
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn desktop_seek_past_end_uses_next_availability() -> Result<()> {
     use crate::media_controls::Event;
 
