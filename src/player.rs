@@ -707,7 +707,12 @@ impl Player {
         self.command(mpv::observe_audio_devices())
     }
     /// Play to the output named `name`, or to the system's default.
-    pub fn set_audio_device(&self, name: Option<&str>) -> Result<()> {
+    pub fn set_audio_device(&self, name: Option<&str>, resync: bool) -> Result<()> {
+        // Switching outputs drops queued audio. Seek from mpv's live clock
+        // before the switch so it refills from the last sample heard.
+        if resync {
+            self.command(json!(["seek", 0, "relative+exact"]))?;
+        }
         self.command(json!([
             "set_property",
             "audio-device",

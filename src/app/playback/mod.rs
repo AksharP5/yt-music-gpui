@@ -1064,7 +1064,7 @@ impl Music {
             return;
         }
         self.library.audio_device = device;
-        self.sync_audio_device(cx);
+        self.sync_audio_device();
         self.save_preferences();
         cx.notify();
     }
@@ -1087,7 +1087,7 @@ impl Music {
 
     /// Follow the chosen output, falling back to the default while it is disconnected:
     /// mpv would play nothing to an output that is gone.
-    fn sync_audio_device(&mut self, cx: &mut Context<Self>) {
+    fn sync_audio_device(&mut self) {
         let wanted = self
             .library
             .audio_device
@@ -1095,21 +1095,17 @@ impl Music {
             .filter(|device| self.audio_device_connected(device))
             .map(|device| device.name.clone());
         if wanted != self.active_audio_device {
-            self.player_command(|player| player.set_audio_device(wanted.as_deref()));
-            self.active_audio_device = wanted;
-            // Replacing mpv's output discards buffered samples and can move
-            // a paused song forward. Keep the listener's place across the switch.
-            if matches!(
-                self.playback,
-                Playback::Loaded {
-                    paused: true,
-                    buffering: false
-                }
-            ) && self.seekable
+            let keep_position = self.seekable
                 && self.pending_seek.is_none()
-            {
-                self.seek_current(self.position, cx);
-            }
+                && matches!(
+                    self.playback,
+                    Playback::Loaded {
+                        buffering: false,
+                        ..
+                    }
+                );
+            self.player_command(|player| player.set_audio_device(wanted.as_deref(), keep_position));
+            self.active_audio_device = wanted;
         }
     }
 
@@ -1485,7 +1481,7 @@ impl Music {
                     *chosen = listed.clone();
                     self.save_preferences();
                 }
-                self.sync_audio_device(cx);
+                self.sync_audio_device();
             }
             PlayerEvent::Stats(stats) => {
                 self.show_stats(stats, cx);
