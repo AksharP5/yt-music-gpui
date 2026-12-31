@@ -757,7 +757,9 @@ impl Render for Music {
                 .as_ref()
                 .is_some_and(|video| video.status() == VideoStatus::Failed)
         {
-            self.video_error = Some("Video is unavailable. Try again or switch to audio.".into());
+            self.video_error = Some(video::VideoError::Surface(
+                "Video is unavailable. Try again or switch to audio.".into(),
+            ));
         }
         let page_open = self.player_open && self.library.queue.current().is_some();
         if page_open != self.player_page_shown {

@@ -207,6 +207,12 @@ impl ResolvedStream {
         })
     }
 
+    /// The first length-prefixed URL in the two-stream EDL built by parse.
+    pub(super) fn separate_video(&self) -> Option<&str> {
+        let (length, streams) = self.url.strip_prefix("edl://%")?.split_once('%')?;
+        streams.get(..length.parse::<usize>().ok()?)
+    }
+
     /// Whether the video is streaming live now, rather than a recording.
     pub(super) fn is_live(&self) -> bool {
         self.url.contains(LIVE_SOURCE)
@@ -1737,6 +1743,11 @@ YtMusicAccountIE._real_extract = extract
         )
         .unwrap();
         assert!(video.url.contains(";!new_stream;"));
+        assert_eq!(
+            video.separate_video(),
+            Some("https://rr1.googlevideo.com/video")
+        );
+        assert_eq!(stream.separate_video(), None);
     }
 
     #[test]

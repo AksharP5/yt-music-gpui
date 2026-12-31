@@ -2793,7 +2793,7 @@ fn retry_video_fits_below_the_media_buttons_in_a_short_tile() -> anyhow::Result<
             view.library.queue.replace(page(1, false).tracks(), 0);
             view.library.video = true;
             view.player_open = true;
-            view.video_error = Some(ERROR.into());
+            view.video_error = Some(crate::app::video::VideoError::Surface(ERROR.into()));
             cx.notify();
         });
         ui.frame().await;

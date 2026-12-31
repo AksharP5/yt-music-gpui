@@ -828,6 +828,10 @@ impl Music {
     }
 
     pub(in crate::app) fn notify_playback(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.video_error, Some(video::VideoError::Stream(id)) if Some(id) != self.active_id)
+        {
+            self.video_error = None;
+        }
         if let Some(ToastAction::RetryCaptions { track_id }) =
             self.toast.as_ref().and_then(|toast| toast.action.as_ref())
             && !self.wants_captions(*track_id)
@@ -1453,13 +1457,18 @@ impl Music {
             }
             PlayerEvent::Notice(message) => self.notice = Some(message),
             PlayerEvent::VideoChanged => {}
+            PlayerEvent::VideoStreamInterrupted { track_id }
+                if Some(track_id) == self.active_id =>
+            {
+                self.video_error = Some(video::VideoError::Stream(track_id));
+            }
             PlayerEvent::VideoError { message } => {
                 if self
                     .video
                     .as_ref()
                     .is_some_and(|video| video.status() == VideoStatus::Failed)
                 {
-                    self.video_error = Some(message);
+                    self.video_error = Some(video::VideoError::Surface(message));
                 } else {
                     changed = false;
                 }

@@ -1,4 +1,4 @@
-use super::mpv::{MpvConnection, MpvCore, PlaybackState, ReplyTag};
+use super::mpv::{MpvConnection, MpvCore, PlaybackState, ReplyTag, VideoRecovery};
 use super::native;
 use super::stats::PlaybackStats;
 use super::stream::{
@@ -64,6 +64,8 @@ pub(super) fn wait_for_player_input(
 }
 
 struct AttachedVideo {
+    /// An error stays put until the listener explicitly requests another surface.
+    retried: bool,
     video: Arc<NativeVideo>,
     ready: bool,
     #[cfg(target_os = "macos")]
@@ -368,7 +370,7 @@ pub(super) fn run(
         actor.append_prepared()?;
         actor.refresh_expired_preparation()?;
         actor.retry_preparation();
-        actor.enable_video(check_video_status);
+        actor.enable_video(check_video_status)?;
         check_video_status = false;
         actor.deliver_account_notice();
         ensure!(!core.is_shutdown(), "mpv stopped unexpectedly");
@@ -378,6 +380,7 @@ pub(super) fn run(
         actor.state.sync_loaded_file(&mut actor.connection)?;
         let stats_due = actor.read_stats();
         let trim_due = actor.release_video_memory();
+        let video_due = actor.check_video()?;
         let deadline = actor
             .resolver
             .deadline()
@@ -387,6 +390,7 @@ pub(super) fn run(
             .chain(actor.preparation_retry())
             .chain(stats_due)
             .chain(trim_due)
+            .chain(video_due)
             .min();
         if actor.connection.has_message() {
             if actor.state.read_messages(&mut actor.connection, events)? {
@@ -808,6 +812,7 @@ impl Actor<'_> {
                 size
             };
             let attached = AttachedVideo {
+                retried: false,
                 video: next,
                 ready: false,
                 #[cfg(target_os = "macos")]
@@ -830,6 +835,21 @@ impl Actor<'_> {
             .as_ref()
             .is_some_and(|video| Arc::ptr_eq(&video.video, current))
         {
+            self.state.video_recovery.cancel_check();
+            // An external video's EOF isn't visible in the main demuxer.
+            // Retire the selected replacement with its renderer so a later
+            // open can report another failed download.
+            if self.state.video_recovery == VideoRecovery::External
+                && self
+                    .connection
+                    .request(json!(["video-remove"]), |value| {
+                        self.state.message(value, self.events)
+                    })
+                    .is_ok()
+                && self.state.video_recovery == VideoRecovery::External
+            {
+                self.state.video_recovery = VideoRecovery::Interrupted;
+            }
             let result = self
                 .connection
                 .request(json!(["set_property", "vid", "no"]), |value| {
@@ -1106,9 +1126,17 @@ impl Actor<'_> {
 
     /// Enable mpv's video track once the attached renderer is ready, or
     /// detach a renderer that failed.
-    fn enable_video(&mut self, check_status: bool) {
+    fn enable_video(&mut self, check_status: bool) -> Result<()> {
+        if self.state.video_recovery == VideoRecovery::Added {
+            // video-add starts decoding at zero. Reselecting the track below
+            // seeks only the video to the audio clock, even when paused. The
+            // surface may also have closed during the download.
+            self.connection
+                .command(json!(["set_property", "vid", "no"]), None)?;
+            self.state.video_recovery = VideoRecovery::External;
+        }
         let Some(attached) = &mut self.video else {
-            return;
+            return Ok(());
         };
         #[cfg(target_os = "macos")]
         if attached.source_size != self.state.video_source_size {
@@ -1117,25 +1145,48 @@ impl Actor<'_> {
             attached.source_size = self.state.video_source_size;
         }
         if attached.ready && !check_status {
-            return;
+            return Ok(());
         }
         let result = attached.video.ready_for_player().and_then(|ready| {
-            if ready && !attached.ready {
-                // A native lookup can load video before EGL/libmpv finishes
-                // starting. Enabling it sooner leaves mpv with no renderer.
-                self.connection
-                    .request(json!(["set_property", "vid", "auto"]), |value| {
-                        self.state.message(value, self.events)
-                    })
-                    .map_err(|_| anyhow::anyhow!("Could not enable the video track"))?;
-                attached.ready = true;
-                let _ = self.events.send_blocking(PlayerEvent::VideoChanged);
-                // Play on a restored video loads it before the renderer is
-                // ready, so the track can turn on mid-seek.
-                if self.state.should_resync_opening_seek() {
-                    self.connection
-                        .resync_opening_seek(|value| self.state.message(value, self.events))?;
+            if !ready || attached.ready {
+                return Ok(());
+            }
+            if matches!(self.state.video_recovery, VideoRecovery::Adding(_)) {
+                return Ok(());
+            }
+            if self.state.video_recovery == VideoRecovery::Interrupted {
+                if attached.retried {
+                    return Ok(());
                 }
+                if let Some(url) = self
+                    .current_stream
+                    .as_ref()
+                    .and_then(ResolvedStream::separate_video)
+                {
+                    let request =
+                        self.connection
+                            .async_command(json!(["video-add", url, "select"]))?;
+                    self.state.video_recovery = VideoRecovery::Adding(request);
+                    attached.retried = true;
+                    let _ = self.events.send_blocking(PlayerEvent::VideoChanged);
+                    return Ok(());
+                }
+            }
+            self.state.video_recovery.expect_picture(Instant::now());
+            // A native lookup can load video before EGL/libmpv finishes
+            // starting. Enabling it sooner leaves mpv with no renderer.
+            self.connection
+                .request(json!(["set_property", "vid", "auto"]), |value| {
+                    self.state.message(value, self.events)
+                })
+                .map_err(|_| anyhow::anyhow!("Could not enable the video track"))?;
+            attached.ready = true;
+            let _ = self.events.send_blocking(PlayerEvent::VideoChanged);
+            // Play on a restored video loads it before the renderer is
+            // ready, so the track can turn on mid-seek.
+            if self.state.should_resync_opening_seek() {
+                self.connection
+                    .resync_opening_seek(|value| self.state.message(value, self.events))?;
             }
             Ok(())
         });
@@ -1151,6 +1202,27 @@ impl Actor<'_> {
             });
             let _ = self.events.send_blocking(PlayerEvent::VideoChanged);
         }
+        Ok(())
+    }
+
+    fn check_video(&mut self) -> Result<Option<Instant>> {
+        if !matches!(self.state.video_recovery, VideoRecovery::CheckAt(_)) {
+            return Ok(None);
+        }
+        if self.video.as_ref().is_some_and(|video| video.ready)
+            && self
+                .current_stream
+                .as_ref()
+                .and_then(ResolvedStream::separate_video)
+                .is_some()
+            && self.state.loaded_track().is_some()
+        {
+            return self
+                .state
+                .request_video_cache(&mut self.connection, Instant::now());
+        }
+        self.state.video_recovery.cancel_check();
+        Ok(None)
     }
 
     fn deliver_account_notice(&mut self) {

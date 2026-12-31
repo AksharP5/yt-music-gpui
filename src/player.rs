@@ -333,6 +333,9 @@ pub enum PlayerEvent {
         video_id: String,
     },
     VideoChanged,
+    VideoStreamInterrupted {
+        track_id: u64,
+    },
     VideoError {
         message: String,
     },
