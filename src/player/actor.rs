@@ -373,7 +373,10 @@ pub(super) fn run(
         actor.enable_video(check_video_status)?;
         check_video_status = false;
         actor.deliver_account_notice();
-        ensure!(!core.is_shutdown(), "mpv stopped unexpectedly");
+        let tick = core.poll_events()?;
+        actor
+            .state
+            .sync_position_clock(&mut actor.connection, tick)?;
         actor.watch_paused_stream();
         actor.state.write_seek(&mut actor.connection)?;
         actor.stop_after_failure()?;

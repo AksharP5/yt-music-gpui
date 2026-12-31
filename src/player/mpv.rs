@@ -37,6 +37,12 @@ unsafe extern "C" {
         value: *const c_char,
     ) -> c_int;
     fn mpv_initialize(handle: *mut c_void) -> c_int;
+    fn mpv_observe_property(
+        handle: *mut c_void,
+        userdata: u64,
+        name: *const c_char,
+        format: c_int,
+    ) -> c_int;
     fn mpv_wait_event(handle: *mut c_void, timeout: f64) -> *const MpvEvent;
     fn mpv_set_wakeup_callback(handle: *mut c_void, callback: WakeupCallback, data: *mut c_void);
     fn mpv_terminate_destroy(handle: *mut c_void);
@@ -46,6 +52,7 @@ struct MpvApi {
     create: unsafe extern "C" fn() -> *mut c_void,
     set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     initialize: unsafe extern "C" fn(*mut c_void) -> c_int,
+    observe_property: unsafe extern "C" fn(*mut c_void, u64, *const c_char, c_int) -> c_int,
     wait_event: unsafe extern "C" fn(*mut c_void, f64) -> *const MpvEvent,
     set_wakeup_callback: unsafe extern "C" fn(*mut c_void, WakeupCallback, *mut c_void),
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
@@ -59,6 +66,7 @@ fn api() -> Result<&'static MpvApi> {
         create: mpv_create,
         set_option_string: mpv_set_option_string,
         initialize: mpv_initialize,
+        observe_property: mpv_observe_property,
         wait_event: mpv_wait_event,
         set_wakeup_callback: mpv_set_wakeup_callback,
         terminate_destroy: mpv_terminate_destroy,
@@ -116,6 +124,7 @@ impl MpvApi {
                 create: symbol(handle, c"mpv_create", &dlerror)?,
                 set_option_string: symbol(handle, c"mpv_set_option_string", &dlerror)?,
                 initialize: symbol(handle, c"mpv_initialize", &dlerror)?,
+                observe_property: symbol(handle, c"mpv_observe_property", &dlerror)?,
                 wait_event: symbol(handle, c"mpv_wait_event", &dlerror)?,
                 set_wakeup_callback: symbol(handle, c"mpv_set_wakeup_callback", &dlerror)?,
                 terminate_destroy: symbol(handle, c"mpv_terminate_destroy", &dlerror)?,
@@ -173,6 +182,7 @@ impl MpvApi {
                 create: *library.get(b"mpv_create\0")?,
                 set_option_string: *library.get(b"mpv_set_option_string\0")?,
                 initialize: *library.get(b"mpv_initialize\0")?,
+                observe_property: *library.get(b"mpv_observe_property\0")?,
                 wait_event: *library.get(b"mpv_wait_event\0")?,
                 set_wakeup_callback: *library.get(b"mpv_set_wakeup_callback\0")?,
                 terminate_destroy: *library.get(b"mpv_terminate_destroy\0")?,
@@ -358,7 +368,7 @@ impl MpvCore {
             match IpcStream::connect(socket_path) {
                 Ok(socket) => break socket,
                 Err(_) if Instant::now() < deadline => {
-                    ensure!(!self.is_shutdown(), "mpv exited during startup");
+                    self.poll_events().context("mpv exited during startup")?;
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => return Err(error).context("mpv did not open its control socket"),
@@ -391,6 +401,22 @@ impl MpvCore {
         }
         #[cfg(target_os = "macos")]
         connection.command(json!(["observe_property", 8, "video-params"]), None)?;
+        // IPC always observes time-pos as a double. libmpv can wake the
+        // actor only when the whole second on the clock changes.
+        const MPV_FORMAT_INT64: c_int = 4;
+        let result = unsafe {
+            (self.api.observe_property)(
+                self.handle.as_ptr(),
+                1,
+                c"time-pos".as_ptr(),
+                MPV_FORMAT_INT64,
+            )
+        };
+        if result < 0 {
+            eprintln!(
+                "Could not observe whole seconds in mpv ({result}). Keeping continuous updates."
+            );
+        }
         Ok(connection)
     }
 
@@ -401,12 +427,15 @@ impl MpvCore {
         self._wake = Some(wake.clone());
     }
 
-    pub(super) fn is_shutdown(&self) -> bool {
+    /// The only property on this client is the whole-second clock.
+    pub(super) fn poll_events(&self) -> Result<bool> {
+        let mut tick = false;
         loop {
             let event = unsafe { (self.api.wait_event)(self.handle.as_ptr(), 0.) };
             match unsafe { (*event).event_id } {
-                0 => return false,
-                1 => return true,
+                0 => return Ok(tick),
+                1 => bail!("mpv stopped unexpectedly"),
+                22 => tick = true, // MPV_EVENT_PROPERTY_CHANGE
                 _ => {}
             }
         }
@@ -715,6 +744,7 @@ pub(super) struct ActiveSeek {
 
 const HIGH_RES_POSITION_INTERVAL: Duration = Duration::from_millis(200);
 const EARLY_TRACK_HIGH_RES_SECONDS: f64 = 3.5;
+const CLOCK_BUFFER_SECONDS: f64 = 3.;
 const LOW_RES_POSITION_INTERVAL: Duration = Duration::from_secs(2);
 const POSITION_JUMP_SECONDS: f64 = 0.5;
 const BUFFERED_EMIT_INTERVAL: Duration = Duration::from_millis(1000);
@@ -749,6 +779,14 @@ impl VideoRecovery {
             *self = Self::CheckAt(now + Duration::from_secs(2));
         }
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum PositionClock {
+    #[default]
+    Continuous,
+    Seconds,
+    Sampling(i64),
 }
 
 #[derive(Clone, Copy)]
@@ -815,6 +853,7 @@ pub(super) struct PlaybackState {
     /// can land at an earlier keyframe and then end at once.
     pub(super) accepted_seek_target: Option<f64>,
     pub(super) position_observer: u64,
+    pub(super) position_clock: PositionClock,
     /// Caption URLs of the loaded and upcoming tracks, by track ID.
     pub(super) captions: HashMap<u64, String>,
     /// Which of the loaded and upcoming tracks stream live.
@@ -880,6 +919,57 @@ impl PlaybackState {
     pub(super) fn loaded_track(&self) -> Option<u64> {
         self.current
             .filter(|id| self.loaded && Some(*id) == self.desired)
+    }
+
+    /// Only coalesce steady playback. Keep the precise observer when
+    /// starting, seeking, pausing, following lyrics or nearing a buffer edge.
+    pub(super) fn sync_position_clock(
+        &mut self,
+        connection: &mut MpvConnection,
+        tick: bool,
+    ) -> Result<()> {
+        // Keep the original observer until libmpv actually sends a tick.
+        if !tick && self.position_clock == PositionClock::Continuous {
+            return Ok(());
+        }
+        let steady = self.restarted
+            && !self.paused
+            && !self.high_res_position
+            && !self.hold_position_after_speed_change
+            && self.seek.is_none()
+            && self.next_seek.is_none()
+            && self.last_position.is_some_and(|last| {
+                last.advancing
+                    && last.seconds >= EARLY_TRACK_HIGH_RES_SECONDS
+                    && self.loaded_track() == Some(last.track_id)
+                    && self
+                        .buffered
+                        .is_some_and(|end| end > last.seconds + CLOCK_BUFFER_SECONDS)
+            });
+        if !steady {
+            if self.position_clock != PositionClock::Continuous {
+                self.position_clock = PositionClock::Continuous;
+                connection.command(
+                    json!(["observe_property", self.position_observer, "time-pos"]),
+                    None,
+                )?;
+            }
+            return Ok(());
+        }
+        if self.position_clock == PositionClock::Continuous {
+            let old = self.position_observer.max(1);
+            connection.command(json!(["unobserve_property", old]), None)?;
+            self.position_observer = old + 6;
+            self.position_clock = PositionClock::Seconds;
+        }
+        if tick && self.position_clock == PositionClock::Seconds {
+            // Use the exact position, including the fractional second. The
+            // socket orders the reply with track changes, seeks and pauses.
+            let id = MpvConnection::next_request_id();
+            connection.command(json!(["get_property", "time-pos"]), Some(id))?;
+            self.position_clock = PositionClock::Sampling(id);
+        }
+        Ok(())
     }
 
     pub(super) fn request_video_cache(
@@ -1095,6 +1185,9 @@ impl PlaybackState {
     }
 
     fn reset_telemetry(&mut self) {
+        if matches!(self.position_clock, PositionClock::Sampling(_)) {
+            self.position_clock = PositionClock::Seconds;
+        }
         self.hold_position_after_speed_change = false;
         self.last_position = None;
         self.last_buffered = None;
@@ -1269,6 +1362,13 @@ impl PlaybackState {
         now: Instant,
     ) {
         let request_id = value["request_id"].as_i64().unwrap_or(0);
+        if self.position_clock == PositionClock::Sampling(request_id) {
+            self.position_clock = PositionClock::Seconds;
+            if let Some(track_id) = self.loaded_track() {
+                self.update_position(track_id, &value["data"], events, now);
+            }
+            return;
+        }
         if self.video_recovery == VideoRecovery::Checking(request_id) {
             self.video_recovery = VideoRecovery::Idle;
             let cache = &value["data"];
@@ -1632,6 +1732,96 @@ impl PlaybackState {
         false
     }
 
+    fn update_position(
+        &mut self,
+        track_id: u64,
+        data: &Value,
+        events: &async_channel::Sender<PlayerEvent>,
+        now: Instant,
+    ) {
+        if self.seek.is_some() || self.next_seek.is_some() {
+            return;
+        }
+        let Some(seconds) = data
+            .as_f64()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
+        else {
+            return;
+        };
+        let seconds = if self.plays_live() {
+            if !self.restarted {
+                return;
+            }
+            let origin = *self.live_origin.get_or_insert(seconds);
+            self.start + (seconds - origin).max(0.)
+        } else {
+            seconds
+        };
+        // mpv recalculates the duration of buffered audio at the new
+        // speed. Ignore the resulting clock shift until playback moves
+        // forward or a seek supplies a fresh position.
+        if self.hold_position_after_speed_change {
+            if self.paused || self.position.is_some_and(|at| seconds < at) {
+                return;
+            }
+            self.hold_position_after_speed_change = false;
+        }
+        let prev_position = self.position.replace(seconds);
+        // With separate streams, audio can advance past the last video packet.
+        if self.video_recovery == VideoRecovery::Idle
+            && let Some(end) = self.buffered
+            && seconds > end + VIDEO_LAG_SECONDS
+            && prev_position.is_some_and(|at| at <= end + VIDEO_LAG_SECONDS)
+        {
+            self.video_recovery = VideoRecovery::CheckAt(now);
+        }
+        let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
+        let jumped =
+            prev_position.is_some_and(|prev| (seconds - prev).abs() >= POSITION_JUMP_SECONDS);
+        let emit = match self.last_position {
+            Some(last) if last.track_id == track_id => {
+                if last.seconds == seconds {
+                    false
+                } else {
+                    (!last.advancing && seconds > last.seconds)
+                        || seconds.floor() != last.seconds.floor()
+                        || jumped
+                        || (high_res
+                            && now.saturating_duration_since(last.at) >= HIGH_RES_POSITION_INTERVAL)
+                        || now.saturating_duration_since(last.at) >= LOW_RES_POSITION_INTERVAL
+                }
+            }
+            _ => true,
+        };
+        if emit {
+            let advancing = self.last_position.is_some_and(|last| {
+                last.track_id == track_id && (last.advancing || seconds > last.seconds)
+            });
+            self.last_position = Some(EmittedPosition {
+                track_id,
+                seconds,
+                at: now,
+                advancing,
+            });
+            let _ = events.send_blocking(PlayerEvent::Position { track_id, seconds });
+            if let Some(buffered) = self.buffered
+                && self
+                    .last_buffered
+                    .is_none_or(|last| last.track_id != track_id || last.seconds != buffered)
+            {
+                self.last_buffered = Some(EmittedBuffered {
+                    track_id,
+                    seconds: buffered,
+                    at: now,
+                });
+                let _ = events.send_blocking(PlayerEvent::Buffered {
+                    track_id,
+                    seconds: buffered,
+                });
+            }
+        }
+    }
+
     fn property_change_at(
         &mut self,
         value: &Value,
@@ -1711,93 +1901,11 @@ impl PlaybackState {
         else {
             return;
         };
-        let live = self.plays_live();
         match value["name"].as_str() {
             // mpv measures a live stream only as far as it has downloaded.
-            Some("duration" | "demuxer-cache-time") if live => {}
-            Some("time-pos") if live && !self.restarted => {}
-            Some("time-pos")
-                if self.seek.is_none()
-                    && self.next_seek.is_none()
-                    && value["id"].as_u64() == Some(self.position_observer.max(1)) =>
-            {
-                let Some(seconds) = value["data"]
-                    .as_f64()
-                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.)
-                else {
-                    return;
-                };
-                let seconds = if live {
-                    let origin = *self.live_origin.get_or_insert(seconds);
-                    self.start + (seconds - origin).max(0.)
-                } else {
-                    seconds
-                };
-                // mpv recalculates the duration of buffered audio at the new
-                // speed. Ignore the resulting clock shift until playback moves
-                // forward or a seek supplies a fresh position.
-                if self.hold_position_after_speed_change {
-                    if self.paused || self.position.is_some_and(|at| seconds < at) {
-                        return;
-                    }
-                    self.hold_position_after_speed_change = false;
-                }
-                let prev_position = self.position.replace(seconds);
-                // With separate streams, audio can advance past the last video packet.
-                if self.video_recovery == VideoRecovery::Idle
-                    && let Some(end) = self.buffered
-                    && seconds > end + VIDEO_LAG_SECONDS
-                    && prev_position.is_some_and(|at| at <= end + VIDEO_LAG_SECONDS)
-                {
-                    self.video_recovery = VideoRecovery::CheckAt(now);
-                }
-                let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
-                let jumped = prev_position
-                    .is_some_and(|prev| (seconds - prev).abs() >= POSITION_JUMP_SECONDS);
-                let emit = match self.last_position {
-                    Some(last) if last.track_id == track_id => {
-                        if last.seconds == seconds {
-                            false
-                        } else {
-                            (!last.advancing && seconds > last.seconds)
-                                || seconds.floor() != last.seconds.floor()
-                                || jumped
-                                || (high_res
-                                    && now.saturating_duration_since(last.at)
-                                        >= HIGH_RES_POSITION_INTERVAL)
-                                || now.saturating_duration_since(last.at)
-                                    >= LOW_RES_POSITION_INTERVAL
-                        }
-                    }
-                    _ => true,
-                };
-                if emit {
-                    let advancing = self.last_position.is_some_and(|last| {
-                        last.track_id == track_id && (last.advancing || seconds > last.seconds)
-                    });
-                    self.last_position = Some(EmittedPosition {
-                        track_id,
-                        seconds,
-                        at: now,
-                        advancing,
-                    });
-                    let _ = events.send_blocking(PlayerEvent::Position { track_id, seconds });
-                    if let Some(buffered) = self.buffered
-                        && self.last_buffered.is_none_or(|last| {
-                            last.track_id != track_id || last.seconds != buffered
-                        })
-                    {
-                        self.last_buffered = Some(EmittedBuffered {
-                            track_id,
-                            seconds: buffered,
-                            at: now,
-                        });
-                        let _ = events.send_blocking(PlayerEvent::Buffered {
-                            track_id,
-                            seconds: buffered,
-                        });
-                    }
-                }
+            Some("duration" | "demuxer-cache-time") if self.plays_live() => {}
+            Some("time-pos") if value["id"].as_u64() == Some(self.position_observer.max(1)) => {
+                self.update_position(track_id, &value["data"], events, now);
             }
             Some("demuxer-cache-time") => {
                 let Some(seconds) = value["data"]
@@ -3502,6 +3610,53 @@ pub(super) mod tests {
                 seconds
             }) if seconds == 35.
         ));
+    }
+
+    #[test]
+    fn buffered_playback_samples_exact_seconds_and_resumes_precise_updates_for_lyrics() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut connection = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        let mut sync = |playback: &mut Playback, tick| {
+            playback
+                .state
+                .sync_position_clock(&mut connection, tick)
+                .unwrap()
+        };
+        playback.message(json!({"event":"property-change","name":"demuxer-cache-time","data":30.}));
+        playback.time_pos(1, 4.1);
+        playback.time_pos(1, 4.2);
+        sync(&mut playback, true);
+        assert_eq!(
+            socket_message(&mut mpv)["command"],
+            json!(["unobserve_property", 1])
+        );
+        let sample = socket_message(&mut mpv);
+        assert_eq!(sample["command"], json!(["get_property", "time-pos"]));
+        while playback.received.try_recv().is_ok() {}
+        playback.time_pos(1, 4.9);
+        playback.message(json!({"request_id":sample["request_id"],"error":"success","data":5.03}));
+        assert!(matches!(playback.received.try_recv(),
+            Ok(PlayerEvent::Position { track_id:1, seconds }) if seconds == 5.03
+        ));
+
+        sync(&mut playback, true);
+        let late = socket_message(&mut mpv);
+        playback.state.high_res_position = true;
+        sync(&mut playback, false);
+        let restored = socket_message(&mut mpv);
+        let observer = restored["command"][1].as_u64().unwrap();
+        assert_eq!(
+            restored["command"],
+            json!(["observe_property", observer, "time-pos"])
+        );
+        playback.time_pos(observer, 6.82);
+        playback.message(json!({"request_id":late["request_id"],"error":"success","data":6.02}));
+        assert!(matches!(playback.received.try_recv(),
+            Ok(PlayerEvent::Position { track_id:1, seconds }) if seconds == 6.82
+        ));
+        assert!(playback.received.is_empty());
     }
 
     #[test]

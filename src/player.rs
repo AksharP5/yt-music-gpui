@@ -2260,7 +2260,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let (mut core, mut connection) = silent_mpv(directory.path())?;
         let wake = Arc::new(Waker::new()?);
         core.wake_on_events(&wake);
-        assert!(!core.is_shutdown());
+        core.poll_events()?;
         wake.drain()?;
 
         connection.command(json!(["quit"]), None)?;
@@ -2269,7 +2269,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             let [ready] = wait_readable([Some(wake.as_waitable())], Some(deadline))?;
             assert!(ready, "mpv did not wake the player on shutdown");
             wake.drain()?;
-            if core.is_shutdown() {
+            if core.poll_events().is_err() {
                 return Ok(());
             }
         }
