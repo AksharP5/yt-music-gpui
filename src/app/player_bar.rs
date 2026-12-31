@@ -9,6 +9,13 @@ use gpui::SharedString;
 /// The seek slider's hit area extends this far above the player bar.
 pub(super) const SEEK_OVERHANG: f32 = 15.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MobileBar {
+    Collapsed,
+    Sheet,
+    Fullscreen,
+}
+
 /// Quantized seek-bar hover target: updates only when the preview label's pixel
 /// anchor or displayed whole second changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -580,11 +587,16 @@ impl Music {
     ) -> AnyElement {
         let width = f32::from(window.viewport_size().width);
         self.volume_bounds.set(Bounds::default());
+        let fullscreen = self.is_player_fullscreen(window);
         if width < MOBILE_BELOW {
             self.player_page.seek_preview.take();
-            return self.mobile_player_bar(false, cx);
+            let bar = if fullscreen {
+                MobileBar::Fullscreen
+            } else {
+                MobileBar::Collapsed
+            };
+            return self.mobile_player_bar(bar, cx);
         }
-        let fullscreen = self.is_player_fullscreen(window);
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let height = player_bar_height(width, fullscreen_overlay);
         let folded = width < COMPACT_BELOW && !expanded;
@@ -1049,14 +1061,15 @@ impl Music {
     /// The web's bar below 616px: the art, title and artist, CC when available, Play, Next and a
     /// 1px progress line along the top. The whole bar opens the player page.
     ///
-    /// With `sheet` it is the bar over the player page's tabs sheet instead: on the page's
-    /// color, without the line or art (the page's own art shrinks into that spot), and a
-    /// click lowers the sheet.
+    /// Over the tabs sheet the art shrinks into the bar. In full screen its slot exits
+    /// full screen and leaves the player page as the listener had it.
     pub(in crate::app) fn mobile_player_bar(
         &mut self,
-        sheet: bool,
+        mode: MobileBar,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let sheet = mode == MobileBar::Sheet;
+        let fullscreen = mode == MobileBar::Fullscreen;
         let theme = self.theme;
         let transport = self.transport();
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
@@ -1086,19 +1099,24 @@ impl Music {
             .id("player-bar")
             .when(!sheet, |bar| {
                 bar.role(Role::Button)
-                    .aria_label("Open player page")
+                    .aria_label(if fullscreen {
+                        "Exit full screen"
+                    } else {
+                        "Open player page"
+                    })
                     .bg(theme.panel)
             })
+            .when(fullscreen, |bar| bar.occlude())
             .h(px(64.))
             .flex_shrink_0()
             .relative()
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.focus, cx);
-                if sheet {
-                    view.set_sheet(false, cx);
-                } else {
-                    view.toggle_player_page(cx);
+                match mode {
+                    MobileBar::Sheet => view.set_sheet(false, cx),
+                    MobileBar::Collapsed => view.toggle_player_page(cx),
+                    MobileBar::Fullscreen => view.toggle_video_fullscreen(window, cx),
                 }
             }))
             .when(!sheet, |bar| {
@@ -1121,13 +1139,27 @@ impl Music {
                     .pr(px(4.))
                     .flex()
                     .items_center()
-                    .child(div().size(px(48.)).flex_shrink_0().overflow_hidden().when(
-                        !sheet,
-                        |slot| match self.square_art(48.) {
-                            Some(art) => slot.bg(gpui::black()).child(art),
-                            None => slot.child(self.art(None, 48., ArtworkShape::Rounded(0.))),
-                        },
-                    ))
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .when(fullscreen, |slot| {
+                                slot.flex().items_center().justify_center().child(icon(
+                                    "exit-fullscreen",
+                                    24.,
+                                    theme.text,
+                                ))
+                            })
+                            .when(mode == MobileBar::Collapsed, |slot| {
+                                match self.square_art(48.) {
+                                    Some(art) => slot.bg(gpui::black()).child(art),
+                                    None => {
+                                        slot.child(self.art(None, 48., ArtworkShape::Rounded(0.)))
+                                    }
+                                }
+                            }),
+                    )
                     .child(
                         div()
                             .flex_1()
