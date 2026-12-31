@@ -1559,12 +1559,14 @@ impl Carets {
     /// The caret's x before the character at this offset. Between runs of different
     /// directions, it stays with the run that reads the line's way, as Chrome's does.
     fn x(&self, index: usize) -> Pixels {
+        let next = self.clusters.partition_point(|c| c.range.start < index);
+        self.x_with_next_cluster(index, next)
+    }
+
+    fn x_with_next_cluster(&self, index: usize, next: usize) -> Pixels {
         if index >= self.len {
             return if self.rtl { px(0.) } else { self.width };
         }
-        let next = self
-            .clusters
-            .partition_point(|cluster| cluster.range.start < index);
         let after = self
             .clusters
             .get(next)
@@ -1584,13 +1586,17 @@ impl Carets {
 
     /// The caret offset within these bounds whose caret is nearest to x.
     fn closest(&self, x: Pixels, stops: RangeInclusive<usize>) -> usize {
+        let (start, end) = stops.into_inner();
+        let first = self.clusters.partition_point(|c| c.range.start < start);
         self.clusters
             .iter()
-            .map(|cluster| cluster.range.start)
-            .filter(|start| stops.contains(start))
-            .chain([*stops.start(), *stops.end()])
-            .min_by_key(|&index| (self.x(index) - x).abs())
-            .unwrap_or(*stops.start())
+            .enumerate()
+            .skip(first)
+            .take_while(|(_, c)| c.range.start <= end)
+            .map(|(slot, c)| (c.range.start, self.x_with_next_cluster(c.range.start, slot)))
+            .chain([(start, self.x(start)), (end, self.x(end))])
+            .min_by_key(|(_, at)| (*at - x).abs())
+            .map_or(start, |(index, _)| index)
     }
 
     /// The horizontal stretches a range covers, left to right. A range that
@@ -2327,6 +2333,11 @@ mod tests {
             [1., 14., 24., 39.].map(|x| carets.closest(px(x), 0..=8)),
             [8, 6, 4, 0],
             "A click lands on the nearest edge between letters"
+        );
+        assert_eq!(
+            [1., 20., 39.].map(|x| carets.closest(px(x), 2..=6)),
+            [6, 4, 2],
+            "Dragging beyond a wrapped row stops at its own edges"
         );
         assert_eq!(carets.spans(2..6), [(px(10.), px(30.))]);
     }
