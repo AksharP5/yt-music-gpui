@@ -1643,6 +1643,19 @@ impl Music {
                 }
                 match result {
                     Ok(seconds) => {
+                        // mpv confirms the seek after playback restarts. A paused
+                        // stream won't send a moving position to cancel the retry.
+                        if latest
+                            && matches!(
+                                self.playback,
+                                Playback::Loaded {
+                                    buffering: false,
+                                    ..
+                                }
+                            )
+                        {
+                            self.outage = None;
+                        }
                         self.set_seek_position(track_id, seconds);
                         self.sample_listening(Checkpoint::Seek);
                         return self.notify_seek(displayed, cx);

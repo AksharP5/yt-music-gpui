@@ -1910,14 +1910,49 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
             view.stalled(track_id, true, cx);
             assert_eq!(requests(), []);
 
-            // Seeking past the buffer while offline. mpv stops calling it buffering, and the
-            // song reopens where the listener seeked.
+            // Pause while a seek waits for the connection. mpv gets there first,
+            // but there won't be a moving position to show that it recovered.
+            view.seek_current(250., cx);
+            view.stalled(track_id, false, cx);
+            view.toggle_play(cx);
+            view.player_event(
+                PlayerEvent::Buffering {
+                    track_id,
+                    buffering: false,
+                },
+                cx,
+            );
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id,
+                    revision: view.pending_seek.unwrap().revision,
+                    result: Ok(250.),
+                },
+                cx,
+            );
+            view.back_online(cx);
+            assert!(view.playback.is_paused());
+            assert_eq!(view.playback_position(), 250.);
+            assert!(requests().is_empty(), "The paused seek already recovered");
+
+            // Only the latest seek counts. A newer one still needs reopening.
+            view.toggle_play(cx);
+            view.seek_current(280., cx);
+            let revision = view.pending_seek.unwrap().revision;
             view.seek_current(300., cx);
             view.stalled(track_id, false, cx);
             view.player_event(
                 PlayerEvent::Buffering {
                     track_id,
                     buffering: false,
+                },
+                cx,
+            );
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id,
+                    revision,
+                    result: Ok(280.),
                 },
                 cx,
             );
