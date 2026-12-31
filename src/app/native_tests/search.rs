@@ -911,6 +911,27 @@ fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn typing_after_composing_the_same_selection_has_its_own_undo_step() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
+        for key in ["a", "b", "shift-left"] {
+            ui.key(key).await;
+        }
+        ui.update(|music, window, cx| {
+            music
+                .search
+                .update(cx, |search, cx| search.compose("b", window, cx));
+        });
+        ui.key("b").await;
+        ui.key("c").await;
+        assert_eq!(field(ui.window, ui.cx), "abc");
+        ui.key(crate::input::secondary!("z")).await;
+        assert_eq!(field(ui.window, ui.cx), "ab");
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn cancelling_composition_at_the_caret_keeps_undo_and_redo() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
@@ -1227,6 +1248,43 @@ fn an_edited_playlist_shows_its_new_privacy_and_links() -> anyhow::Result<()> {
             deliver_page(view, older_read, Ok(original), cx);
             check(&view.page);
         });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn undo_restores_a_held_delete_in_one_step_and_keeps_taps_separate() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
+        for (key, after_hold, after_tap) in [("backspace", "ab", "a"), ("delete", "de", "e")] {
+            ui.key(crate::input::secondary!("a")).await;
+            for ch in ["a", "b", "c", "d", "e"] {
+                ui.key(ch).await;
+            }
+            if key == "delete" {
+                ui.key("home").await;
+            }
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            let press = |is_held| {
+                PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held,
+                    prefer_character_input: false,
+                })
+            };
+            ui.dispatch([press(false), press(true), press(true)]);
+            ui.dispatch([PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })]);
+            assert_eq!(field(window, ui.cx), after_hold);
+            ui.key(key).await;
+            assert_eq!(field(window, ui.cx), after_tap);
+            ui.key(crate::input::secondary!("z")).await;
+            assert_eq!(field(window, ui.cx), after_hold);
+            ui.key(crate::input::secondary!("z")).await;
+            assert_eq!(field(window, ui.cx), "abcde");
+            ui.key(crate::input::secondary!("shift-z")).await;
+            assert_eq!(field(window, ui.cx), after_hold);
+        }
     })
 }
 
