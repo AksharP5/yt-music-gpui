@@ -776,11 +776,82 @@ pub enum ImeInput {
     DeleteText,
 }
 
+// Deletion lengths count UTF-8 bytes outside the old preedit or selection.
+// The same number of UTF-16 units always covers at least that many bytes.
+fn surrounding_range(
+    mut range: Range<usize>,
+    before: usize,
+    after: usize,
+    mut read: impl FnMut(Range<usize>) -> Option<String>,
+) -> Option<Range<usize>> {
+    if before > 0 {
+        let left = read(range.start.saturating_sub(before)..range.start)?;
+        let deleted = left.get(left.len().checked_sub(before)?..)?;
+        range.start = range.start.checked_sub(deleted.encode_utf16().count())?;
+    }
+    if after > 0 {
+        let right = read(range.end..range.end.saturating_add(after))?;
+        range.end += right.get(..after)?.encode_utf16().count();
+    }
+    Some(range)
+}
+
 impl ImeInput {
     pub(super) fn dead_key(text: String) -> Self {
         let end = text.encode_utf16().count();
         Self::SetMarkedText(text, Some(end..end))
     }
+
+    fn apply(self, input: &mut PlatformInputHandler, before: usize, after: usize) -> Option<()> {
+        let mut replacement = None;
+        if before != 0 || after != 0 {
+            let marked = input.marked_text_range();
+            let selection = match &marked {
+                Some(range) => range.clone(),
+                None => input.selected_text_range(false)?.range,
+            };
+            replacement = surrounding_range(selection.clone(), before, after, |part| {
+                input.text_for_range(part, &mut None)
+            });
+            if matches!(self, Self::DeleteText) && marked.is_none() && !selection.is_empty() {
+                // A deletion alone leaves an ordinary selection intact.
+                let range = replacement?;
+                let selected = input.text_for_range(selection.clone(), &mut None)?;
+                input.replace_and_mark_text_in_range(
+                    Some(range),
+                    &selected,
+                    Some(0..selection.len()),
+                );
+                input.unmark_text();
+                return Some(());
+            }
+        }
+        match self {
+            Self::InsertText(text) => input.replace_text_in_range(replacement, &text),
+            Self::SetMarkedText(text, selection) => {
+                input.replace_and_mark_text_in_range(replacement, &text, selection);
+            }
+            Self::UnmarkText => input.unmark_text(),
+            Self::DeleteText => {
+                let range = replacement.or_else(|| input.marked_text_range())?;
+                input.replace_text_in_range(Some(range), "");
+            }
+        }
+        Some(())
+    }
+}
+
+#[test]
+fn surrounding_deletions_skip_the_composition_and_preserve_whole_characters() {
+    let units: Vec<_> = "A𝄞し猫!".encode_utf16().collect();
+    let read = |range: Range<usize>| {
+        String::from_utf16(&units[range.start..range.end.min(units.len())]).ok()
+    };
+    assert_eq!(surrounding_range(3..4, 4, 3, read), Some(1..5));
+    assert_eq!(surrounding_range(3..3, 0, 3, read), Some(3..4));
+    assert_eq!(surrounding_range(3..4, 3, 0, read), None);
+    assert_eq!(surrounding_range(3..4, 0, 2, read), None);
+    assert_eq!(surrounding_range(3..4, 6, 0, read), None);
 }
 
 impl Drop for WaylandWindow {
@@ -1502,28 +1573,17 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn handle_ime(&self, ime: ImeInput) {
+        self.handle_ime_edit(ime, 0, 0);
+    }
+
+    pub(super) fn handle_ime_edit(&self, ime: ImeInput, before: usize, after: usize) {
         if self.is_blocked() {
             return;
         }
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            match ime {
-                ImeInput::InsertText(text) => {
-                    input_handler.replace_text_in_range(None, &text);
-                }
-                ImeInput::SetMarkedText(text, selection) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, selection);
-                }
-                ImeInput::UnmarkText => {
-                    input_handler.unmark_text();
-                }
-                ImeInput::DeleteText => {
-                    if let Some(marked) = input_handler.marked_text_range() {
-                        input_handler.replace_text_in_range(Some(marked), "");
-                    }
-                }
-            }
+            ime.apply(&mut input_handler, before, after);
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
     }
