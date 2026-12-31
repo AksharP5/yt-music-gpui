@@ -1017,19 +1017,35 @@ struct TextElement {
 }
 
 #[derive(PartialEq)]
-struct Wrap {
+enum FieldKind {
+    Single,
+    SearchHint,
+    Multiline,
+}
+
+#[derive(PartialEq)]
+struct FieldText {
+    kind: FieldKind,
     text: SharedString,
     style: gpui::TextStyle,
     font_size: Pixels,
     scale: f32,
 }
 
-impl Wrap {
+impl FieldText {
     fn new(input: &SearchInput, window: &Window) -> Self {
         let mut style = window.text_style();
         let (text, color) = input.display_text(style.color);
         style.color = color;
+        let kind = if input.multiline {
+            FieldKind::Multiline
+        } else if input.content.is_empty() && text == SEARCH_HINT {
+            FieldKind::SearchHint
+        } else {
+            FieldKind::Single
+        };
         Self {
+            kind,
             text,
             font_size: style.font_size.to_pixels(window.rem_size()),
             style,
@@ -1043,7 +1059,7 @@ impl Wrap {
         line_height: Pixels,
     ) -> Option<(Pixels, &'a Rows)> {
         let rows = input.rows.as_ref()?;
-        (rows.line_height == line_height && rows.wrap.as_deref() == Some(self))
+        (rows.line_height == line_height && rows.source.as_deref() == Some(self))
             .then_some((input.last_bounds?.size.width, rows))
     }
 
@@ -1065,15 +1081,37 @@ impl Wrap {
             .sum()
     }
 
-    fn shape(self, width: Pixels, window: &Window) -> Rows {
-        let mut rows = if let Some(ranges) = editor_rows(&self.text, &self.style, width, window) {
-            let run = self.style.to_run(self.text.len());
-            Rows::from_ranges(&self.text, ranges, self.font_size, run, window)
+    fn shape(self, width: Pixels, line_height: Pixels, window: &Window) -> Rows {
+        let mut rows = if self.kind == FieldKind::Multiline {
+            if let Some(ranges) = editor_rows(&self.text, &self.style, width, window) {
+                let run = self.style.to_run(self.text.len());
+                Rows::from_ranges(&self.text, ranges, self.font_size, run, window)
+            } else {
+                Rows::new(self.lines(width, window), line_height)
+            }
         } else {
-            Rows::new(self.lines(width, window), window.line_height())
+            let shape = |text: SharedString| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: self.style.font(),
+                    color: self.style.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(text, self.font_size, &[run], None)
+            };
+            let mut line = shape(self.text.clone());
+            if self.kind == FieldKind::SearchHint && line.width > width {
+                line = shape("Search".into());
+            }
+            Rows::single(line, line_height)
         };
-        if matches!(rows.text, Lines::Wrapped { .. }) {
-            rows.wrap = Some(Box::new(self));
+        // A failed multiline layout falls back to an empty line. Retry it next frame.
+        if self.kind != FieldKind::Multiline || matches!(rows.text, Lines::Wrapped { .. }) {
+            rows.source = Some(Box::new(self));
         }
         rows
     }
@@ -1089,7 +1127,7 @@ struct PrepaintState {
 
 struct Rows {
     text: Lines,
-    wrap: Option<Box<Wrap>>,
+    source: Option<Box<FieldText>>,
     /// Each line's caret positions, in the order of its lines.
     carets: Vec<Carets>,
     line_height: Pixels,
@@ -1123,7 +1161,7 @@ impl Rows {
         Self {
             carets: vec![Carets::new(&line, &line.text, 0)],
             text: Lines::Single(line),
-            wrap: None,
+            source: None,
             line_height,
         }
     }
@@ -1185,7 +1223,7 @@ impl Rows {
         }
         Self {
             text: Lines::Wrapped { lines, rows },
-            wrap: None,
+            source: None,
             carets,
             line_height: window.line_height(),
         }
@@ -1229,7 +1267,7 @@ impl Rows {
                 .map(|line| Carets::new(&line.unwrapped_layout, &line.text, 0))
                 .collect(),
             text: Lines::Wrapped { lines, rows },
-            wrap: None,
+            source: None,
             line_height,
         }
     }
@@ -1593,7 +1631,7 @@ impl Element for TextElement {
             return (window.request_layout(style, [], cx), ());
         }
         // A multi-line field is as tall as its wrapped text, up to MAX_ROWS.
-        let wrap = Wrap::new(input, window);
+        let wrap = FieldText::new(input, window);
         let line_height = window.line_height();
         let previous = wrap
             .previous(input, line_height)
@@ -1630,40 +1668,16 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let mut changed = None;
-        let rows: &Rows = if input.multiline {
-            let wrap = Wrap::new(input, window);
-            let width = bounds.size.width;
-            if let Some((_, rows)) = wrap
-                .previous(input, window.line_height())
-                .filter(|(old, _)| *old == width)
-            {
-                rows
-            } else {
-                changed.insert(wrap.shape(width, window))
-            }
+        let text = FieldText::new(input, window);
+        let width = bounds.size.width;
+        let line_height = if input.multiline {
+            window.line_height()
         } else {
-            let style = window.text_style();
-            let (display_text, text_color) = input.display_text(style.color);
-            let text_run = |len| TextRun {
-                len,
-                font: style.font(),
-                color: text_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let run = text_run(display_text.len());
-            let font_size = style.font_size.to_pixels(window.rem_size());
-            let text = window.text_system();
-            let mut line = text.shape_line(display_text, font_size, &[run], None);
-            if line.width > bounds.size.width
-                && input.content.is_empty()
-                && line.text == SEARCH_HINT
-            {
-                let hint = "Search";
-                line = text.shape_line(hint.into(), font_size, &[text_run(hint.len())], None);
-            }
-            changed.insert(Rows::single(line, bounds.size.height))
+            bounds.size.height
+        };
+        let rows: &Rows = match text.previous(input, line_height) {
+            Some((old_width, rows)) if old_width == width => rows,
+            _ => changed.insert(text.shape(width, line_height, window)),
         };
         let caret_row = rows.row_of(cursor);
         let caret_top = rows.line_height * caret_row as f32;
@@ -2383,7 +2397,7 @@ mod tests {
     fn row_end_clamps_stale_rows_to_utf8_boundaries() {
         let rows = super::Rows {
             text: super::Lines::Single(gpui::ShapedLine::default()),
-            wrap: None,
+            source: None,
             carets: Vec::new(),
             line_height: gpui::px(20.),
         };
