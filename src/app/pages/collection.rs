@@ -7,6 +7,7 @@ use crate::{
     catalog::CreditRun,
     input::{InputEvent, SearchInput},
 };
+use std::sync::OnceLock;
 
 /// Find in playlist: the bar above a playlist's songs and its text.
 pub(in crate::app) struct PlaylistFind {
@@ -14,12 +15,36 @@ pub(in crate::app) struct PlaylistFind {
     filter: PlaylistFindFilter,
     last_viewport: Rc<Cell<Size<Pixels>>>,
     _subscription: Subscription,
+    _prepare: Task<()>,
 }
 
 #[derive(Default)]
 struct PlaylistFindFilter {
     query: String,
     source_len: Option<usize>,
+    prepared: Arc<OnceLock<Vec<Option<FindTrack>>>>,
+}
+
+struct FindTrack {
+    source: Arc<Track>,
+    fields: [String; 3],
+}
+
+fn find_fields(track: &Track) -> [&str; 3] {
+    [
+        &track.title,
+        &track.artist,
+        track.album.as_deref().unwrap_or_default(),
+    ]
+}
+
+impl FindTrack {
+    fn new(track: Arc<Track>) -> Self {
+        Self {
+            fields: find_fields(&track).map(str::to_lowercase),
+            source: track,
+        }
+    }
 }
 
 /// Lines are whole pixels tall and the web's are not. Its next block of text
@@ -27,10 +52,25 @@ struct PlaylistFindFilter {
 const LOST_LINE_FRACTIONS: f32 = 0.4;
 
 impl PlaylistFindFilter {
+    fn matches(&self, index: usize, item: &Item) -> bool {
+        // The user can type before preparation finishes, and a refresh
+        // can replace or reorder songs while the field is still open.
+        if let Item::Track(track) = item
+            && let Some(Some(cached)) = self.prepared.get().and_then(|rows| rows.get(index))
+            && Arc::ptr_eq(track, &cached.source)
+        {
+            return cached
+                .fields
+                .iter()
+                .any(|field| field.contains(&self.query));
+        }
+        find_matches(&self.query, item)
+    }
+
     fn filtered_rows<'a>(&self, items: impl Iterator<Item = &'a Item>) -> Vec<ListRow> {
         let mut rows: Vec<_> = items
             .enumerate()
-            .filter(|(_, item)| find_matches(&self.query, item))
+            .filter(|(index, item)| self.matches(*index, item))
             .map(|(index, _)| ListRow::Item(index))
             .collect();
         if rows.is_empty() {
@@ -71,7 +111,7 @@ impl PlaylistFindFilter {
                 .iter()
                 .filter_map(|row| match *row {
                     ListRow::Item(index)
-                        if item_at(index).is_some_and(|item| find_matches(&self.query, item)) =>
+                        if item_at(index).is_some_and(|item| self.matches(index, item)) =>
                     {
                         Some(ListRow::Item(index))
                     }
@@ -116,13 +156,15 @@ impl PlaylistFind {
     }
 }
 
-/// Zero-allocation ASCII-fast-path case-insensitive substring match for a lowercased
-/// query, falling back to Unicode `.to_lowercase()` when either side is non-ASCII.
+/// Matches fields that have not been prepared yet.
 fn contains_ignore_case(haystack: &str, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
     }
-    if haystack.is_ascii() && query_lower.is_ascii() {
+    if haystack.is_ascii() {
+        if !query_lower.is_ascii() {
+            return false;
+        }
         let needle = query_lower.as_bytes();
         return haystack
             .as_bytes()
@@ -138,14 +180,9 @@ fn find_matches(query: &str, item: &Item) -> bool {
     let Item::Track(track) = item else {
         return false;
     };
-    [
-        Some(track.title.as_str()),
-        Some(track.artist.as_str()),
-        track.album.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|text| contains_ignore_case(text, query))
+    find_fields(track)
+        .into_iter()
+        .any(|text| contains_ignore_case(text, query))
 }
 
 /// Normalizes ASCII whitespace to single spaces over a bounded prefix sufficient for
@@ -244,9 +281,28 @@ impl Music {
                 },
             );
         window.focus(&input.focus_handle(cx), cx);
+        // Lowercase the loaded songs once while Find is open.
+        let filter = PlaylistFindFilter::default();
+        let prepared = filter.prepared.clone();
+        let tracks: Vec<_> = self
+            .rows
+            .shelf_items(&self.page.shelves)
+            .map(|item| match item {
+                Item::Track(track) => Some(track.clone()),
+                _ => None,
+            })
+            .collect();
+        let prepare = cx.background_executor().spawn(async move {
+            let fields = tracks
+                .into_iter()
+                .map(|track| track.map(FindTrack::new))
+                .collect();
+            let _ = prepared.set(fields);
+        });
         self.playlist_find = Some(PlaylistFind {
             input,
-            filter: PlaylistFindFilter::default(),
+            filter,
+            _prepare: prepare,
             last_viewport: Rc::default(),
             _subscription: subscription,
         });
@@ -1673,7 +1729,7 @@ fn compute_roboto_share(title: &str, size: f32, window: &Window) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaylistFindFilter, episode_description_preview, find_matches};
+    use super::{FindTrack, PlaylistFindFilter, episode_description_preview, find_matches};
     use crate::{
         app::ListRow,
         catalog::{Item, Track},
@@ -1718,6 +1774,32 @@ mod tests {
         assert!(find_matches("über", &song));
         assert!(find_matches("mar", &song));
         assert!(!find_matches("cafe", &song));
+    }
+
+    #[test]
+    fn playlist_find_tracks_replacements_while_the_field_is_open() {
+        let first = track("1", "Café", "One", None);
+        let second = track("2", "Late", "Two", None);
+        let mut filter = PlaylistFindFilter {
+            query: "café".into(),
+            ..Default::default()
+        };
+        let before = filter.filtered_rows([&first, &second].into_iter());
+        assert!(matches!(before.as_slice(), [ListRow::Item(0)]));
+        filter.prepared.get_or_init(|| {
+            [&first, &second]
+                .into_iter()
+                .map(|item| item.playable_track().cloned().map(FindTrack::new))
+                .collect()
+        });
+        let after = filter.filtered_rows([&first, &second].into_iter());
+        assert!(matches!(after.as_slice(), [ListRow::Item(0)]));
+
+        let edited = track("1", "Late", "One", None);
+        let changed = filter.filtered_rows([&edited, &first].into_iter());
+        assert!(matches!(changed.as_slice(), [ListRow::Item(1)]));
+        filter.query = "café one".into();
+        assert!(!filter.matches(0, &first), "matches cannot span two fields");
     }
 
     #[test]
