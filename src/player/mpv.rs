@@ -652,6 +652,8 @@ pub(super) struct SeekRequest {
 
 #[derive(PartialEq)]
 enum SeekPhase {
+    Opening,
+    CheckStart,
     Seekability,
     Command,
     Acceptance,
@@ -785,7 +787,11 @@ impl PlaybackState {
     }
 
     pub(super) fn should_resync_opening_seek(&self) -> bool {
-        self.seek.is_none() && !self.restarted
+        !self.restarted
+            && self
+                .seek
+                .as_ref()
+                .is_none_or(|seek| seek.phase == SeekPhase::Opening)
     }
 
     pub(super) fn set_desired(&mut self, desired: Option<u64>) {
@@ -1001,7 +1007,15 @@ impl PlaybackState {
         request: SeekRequest,
         events: &async_channel::Sender<PlayerEvent>,
     ) {
-        if self.loaded && self.current == Some(request.track_id) && self.current == self.desired {
+        if !self.loaded && self.desired == Some(request.track_id) {
+            self.seek = Some(ActiveSeek {
+                request,
+                phase: SeekPhase::Opening,
+            });
+        } else if self.loaded
+            && self.current == Some(request.track_id)
+            && self.current == self.desired
+        {
             self.next_seek = Some(request);
         } else {
             Self::seek_finished(
@@ -1045,6 +1059,35 @@ impl PlaybackState {
     }
 
     pub(super) fn write_seek(&mut self, connection: &mut MpvConnection) -> Result<()> {
+        if let Some(seek) = &mut self.seek
+            && seek.phase == SeekPhase::Opening
+            && self.current == Some(seek.request.track_id)
+            && self.current == self.desired
+        {
+            // mpv rejects seek commands before file-loaded, but still reads the
+            // file's start option while opening the stream. Keep the connection.
+            if !self.loaded
+                && !self.live.contains(&seek.request.track_id)
+                && self.start != seek.request.seconds
+            {
+                self.start = seek.request.seconds;
+                connection.command(
+                    json!([
+                        "set_property",
+                        "file-local-options/start",
+                        self.start.to_string()
+                    ]),
+                    None,
+                )?;
+            }
+            if self.restarted {
+                connection.command(
+                    json!(["get_property", "time-pos"]),
+                    Some(json!(format!("opening-position:{}", seek.request.revision))),
+                )?;
+                seek.phase = SeekPhase::CheckStart;
+            }
+        }
         if self.seek.is_none()
             && self.restarted
             && let Some(request) = self.next_seek.take()
@@ -1207,6 +1250,8 @@ impl PlaybackState {
                             });
                         }
                         Some("eof") => {
+                            // Reject a late seek instead of waiting for this file to open again.
+                            self.desired = None;
                             self.advancing_to = self
                                 .upcoming
                                 .filter(|next| self.entries.values().any(|id| id == next));
@@ -1313,6 +1358,26 @@ impl PlaybackState {
                 {
                     self.duration = Some(seconds);
                     let _ = events.send_blocking(PlayerEvent::Duration { track_id, seconds });
+                }
+            }
+            ("opening-position", revision) => {
+                if let Some(seek) = self.seek.take_if(|seek| {
+                    seek.request.revision == revision && seek.phase == SeekPhase::CheckStart
+                }) {
+                    if self.plays_live() {
+                        Self::seek_finished(seek.request, Ok(self.start), events);
+                    } else if let Some(seconds) = value["data"].as_f64().filter(|seconds| {
+                        *seconds >= 0.
+                            && (seconds - seek.request.seconds).abs() < POSITION_JUMP_SECONDS
+                    }) {
+                        self.position = Some(seconds);
+                        self.accepted_seek_target = Some(seek.request.seconds);
+                        Self::seek_finished(seek.request, Ok(seconds), events);
+                    } else {
+                        // The file could have opened before mpv applied the option.
+                        // Use a regular seek unless a newer one is already queued.
+                        self.next_seek.get_or_insert(seek.request);
+                    }
                 }
             }
             ("seekable", revision) => {
@@ -2212,6 +2277,54 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn seeking_while_a_stream_opens_checks_the_start_before_seeking_again() {
+        for (landed, newer) in [(30.01, false), (0., false), (0., true)] {
+            let (socket, mut mpv) = IpcStream::pair().unwrap();
+            mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut socket = MpvConnection::new(socket);
+            let mut playback = Playback::new(PlaybackState {
+                desired: Some(1),
+                entries: HashMap::from([(10, 1)]),
+                ..Default::default()
+            });
+            playback.seek(2, 10.);
+            playback.start_file(10);
+            playback.seek(3, 30.);
+            playback.state.write_seek(&mut socket).unwrap();
+            assert_eq!(
+                socket_message(&mut mpv)["command"],
+                json!(["set_property", "file-local-options/start", "30"])
+            );
+            playback.message(json!({"event":"file-loaded"}));
+            assert!(playback.state.should_resync_opening_seek());
+            assert!(matches!(
+                playback.received.try_recv(),
+                Ok(PlayerEvent::Started { .. })
+            ));
+            playback.message(json!({"event":"playback-restart"}));
+            playback.state.write_seek(&mut socket).unwrap();
+            let check = socket_message(&mut mpv);
+            assert_eq!(check["command"], json!(["get_property", "time-pos"]));
+            if newer {
+                playback.seek(4, 40.);
+            }
+            playback
+                .message(json!({"request_id":check["request_id"],"error":"success","data":landed}));
+            if landed == 0. {
+                let seek = playback.accepted_seek_command(&mut socket, &mut mpv);
+                let target = if newer { 40. } else { 30. };
+                assert_eq!(seek["command"], json!(["seek", target, "absolute"]));
+            } else {
+                assert!(
+                    matches!(playback.received.try_recv(), Ok(PlayerEvent::SeekFinished {
+                    revision: 3, result: Ok(seconds), ..
+                }) if seconds == landed)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rapid_seeks_coalesce_behind_one_in_flight_seek_and_no_op_is_acknowledged() {
         let (socket, mut mpv) = IpcStream::pair().unwrap();
         let mut socket = MpvConnection::new(socket);
@@ -2316,6 +2429,7 @@ pub(super) mod tests {
                 && playback.state.current.is_none()
         );
 
+        playback.state.set_desired(Some(1));
         playback.state.current = Some(1);
         playback.state.loaded = true;
         playback.state.restarted = true;
@@ -3437,7 +3551,7 @@ pub(super) mod tests {
 
     #[test]
     fn resync_opening_seek_guards_active_seek_restarted_and_null_time_pos() {
-        // 1. should_resync_opening_seek is true only before playback-restart and with no active seek.
+        // Only the file's opening seek needs a resync when enabling video.
         let mut playback = Playback::with_loaded_track(false);
         assert!(playback.state.should_resync_opening_seek());
         playback.message(json!({"event": "playback-restart"}));

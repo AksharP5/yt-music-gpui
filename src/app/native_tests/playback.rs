@@ -1856,7 +1856,6 @@ fn a_song_retried_after_a_live_stream_plays() -> Result<()> {
     })
 }
 
-/// Seeking while a dropped stream reopens starts another reload of the same song.
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
@@ -1895,14 +1894,22 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                 cx,
             );
             requests();
+            let reopening = view.active_id.unwrap();
+            view.seek_current(400., cx);
             view.seek_current(300., cx);
             view.seek_current(300., cx);
-            assert_eq!(
-                requests(),
-                [(300., false)],
-                "the same seek must not restart a pending load"
-            );
+            assert_eq!(view.seek_position(), 300.);
+            assert!(requests().is_empty(), "seeking must not reopen the stream");
             let track_id = started(view, cx);
+            assert_eq!(track_id, reopening);
+            view.player_event(
+                PlayerEvent::SeekFinished {
+                    track_id,
+                    revision: view.pending_seek.unwrap().revision,
+                    result: Ok(300.),
+                },
+                cx,
+            );
             view.player_event(
                 PlayerEvent::StreamInterrupted {
                     track_id,

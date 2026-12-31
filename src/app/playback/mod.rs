@@ -626,35 +626,19 @@ impl Music {
             }
             return;
         };
-        if matches!(self.playback, Playback::Loading { .. }) {
-            // Key repeat at 0:00 must not keep replacing the same in-flight load.
-            if seconds == displayed {
-                return;
-            }
-            let previous = self.position;
-            let pending = self.pending_seek.take();
-            self.position = seconds;
-            match self.reload_stream() {
-                Ok(()) => {
-                    if !self.listening.is_active() {
-                        self.seek_before_start(seconds);
-                    }
-                    if let Some((id, retry_start)) = &mut self.interruption_retry
-                        && Some(*id) == self.active_id
-                    {
-                        // A seek changes the position without playing that interval.
-                        *retry_start += seconds - previous;
-                    }
-                }
-                Err(error) => {
-                    self.position = previous;
-                    self.pending_seek = pending;
-                    self.error = Some(error.to_string());
-                }
-            }
-        } else if let Some(player) = &self.player {
+        let loading = matches!(self.playback, Playback::Loading { .. });
+        if loading && seconds == displayed {
+            return;
+        }
+        if let Some(player) = &self.player {
             match player.seek(track_id, seconds) {
                 Ok(revision) => {
+                    if loading {
+                        self.set_seek_position(track_id, seconds);
+                        if !self.listening.is_active() {
+                            self.seek_before_start(seconds);
+                        }
+                    }
                     self.pending_seek = Some(SeekIntent {
                         track_id,
                         revision,
@@ -666,6 +650,16 @@ impl Music {
             }
         }
         self.notify_playback(cx);
+    }
+
+    fn set_seek_position(&mut self, track_id: u64, seconds: f64) {
+        if let Some((id, retry_start)) = &mut self.interruption_retry
+            && *id == track_id
+        {
+            // A seek changes the position without playing that interval.
+            *retry_start += seconds - self.position;
+        }
+        self.position = seconds;
     }
 
     pub(in crate::app) fn play_current(&mut self, cx: &mut Context<Self>) {
@@ -1586,13 +1580,7 @@ impl Music {
                 }
                 match result {
                     Ok(seconds) => {
-                        if let Some((id, retry_start)) = &mut self.interruption_retry
-                            && *id == track_id
-                        {
-                            // A seek changes the position without playing that interval.
-                            *retry_start += seconds - self.position;
-                        }
-                        self.position = seconds;
+                        self.set_seek_position(track_id, seconds);
                         self.sample_listening(Checkpoint::Seek);
                         self.notify_seek(displayed, cx);
                         if let Some(service) = &self.media_controls {

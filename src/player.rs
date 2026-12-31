@@ -3029,6 +3029,7 @@ printf 'file://%s\n' "$file"
             },
         )
         .unwrap();
+        let opening = player.seek(track_id, 5.).unwrap();
         let wait_for = |predicate: &dyn Fn(&PlayerEvent) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(8);
             events_until(&player, deadline, Duration::from_millis(10))
@@ -3041,6 +3042,12 @@ printf 'file://%s\n' "$file"
         };
         wait_for(
             &|event| matches!(event,PlayerEvent::Started{track_id:id,paused:true,..} if *id == track_id),
+        );
+        let event = wait_for(
+            &|event| matches!(event,PlayerEvent::SeekFinished{revision:id,..} if *id == opening),
+        );
+        assert!(
+            matches!(event,PlayerEvent::SeekFinished{result:Ok(seconds),..} if (4.9..5.1).contains(&seconds))
         );
         player.seek(track_id, 10.).unwrap();
         let revision = player.seek(track_id, 50.).unwrap();

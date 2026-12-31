@@ -420,7 +420,7 @@ struct Actor<'a> {
     video: Option<AttachedVideo>,
     // The paused song and when its stream must be refreshed, once per pause.
     paused_stream: Option<(u64, Option<SystemTime>)>,
-    // Retained stream for the active/loading track so seeks during loading reuse it.
+    // Keep the active stream for replays and expiry checks.
     current_stream: Option<ResolvedStream>,
     // For going back to a song without looking it up again.
     recent: RecentStreams,
@@ -615,8 +615,7 @@ impl Actor<'_> {
                     && target.key.quality == options.quality
                     && target.key.video == options.video =>
             {
-                // Reloading the current song (e.g. seek during loading or paused expiry
-                // refresh) keeps the already-resolved next song so it does not re-extract.
+                // Reloading the current song keeps the already-resolved next song.
                 // Demote Appended -> Resolved because loadfile replace clears mpv's playlist.
                 self.next = NextTrack::Resolved { target, stream };
                 (None, false)
@@ -695,8 +694,7 @@ impl Actor<'_> {
             preparing: false,
         };
         // Reuse an already-resolved stream: from next preparation (e.g. append
-        // ack still queued on Next), or from the current/pending play (e.g. seek
-        // during Playback::Loading).
+        // ack still queued on Next), or from the current or pending play.
         let mut reusable = resolved
             .map(|(_, stream)| stream)
             .filter(|stream| !self.lookup_beats_hold(stream));
@@ -2341,7 +2339,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn seeking_during_loading_reuses_retained_stream_without_reextracting() {
+    fn replaying_the_same_track_reuses_the_stream_and_keeps_the_next_song() {
         let (client, mut mpv) = IpcStream::pair().unwrap();
         let (commands, _received) = command_channel().unwrap();
         let (events, _received) = async_channel::unbounded();
@@ -2383,8 +2381,7 @@ pub(super) mod tests {
         let resolved_url = first_load[0]["command"]["url"].as_str().unwrap().to_owned();
         assert!(actor.current_stream.is_some());
 
-        // Seek while still in Playback::Loading (before file-loaded): reuses current_stream
-        // directly via loadfile replace and preserves an already-prepared next track.
+        // Play the same track again before file-loaded, with the next song prepared.
         let next_key = StreamKey {
             url: "https://music.youtube.com/watch?v=12345678901".into(),
             quality: AudioQuality::Normal,
@@ -2425,12 +2422,12 @@ pub(super) mod tests {
             NextTrack::Resolved { target, stream }
                 if target.key == next_key && stream.url == "https://rr1.googlevideo.com/next-audio"
         ));
-        let seek_load = drain_socket_commands(&mut mpv);
-        assert_eq!(seek_load.len(), 1);
-        assert_eq!(seek_load[0]["command"]["name"], "loadfile");
-        assert_eq!(seek_load[0]["command"]["flags"], "replace");
-        assert_eq!(seek_load[0]["command"]["url"], resolved_url);
-        assert_eq!(seek_load[0]["command"]["options"]["start"], "33.5");
+        let reload = drain_socket_commands(&mut mpv);
+        assert_eq!(reload.len(), 1);
+        assert_eq!(reload[0]["command"]["name"], "loadfile");
+        assert_eq!(reload[0]["command"]["flags"], "replace");
+        assert_eq!(reload[0]["command"]["url"], resolved_url);
+        assert_eq!(reload[0]["command"]["options"]["start"], "33.5");
         assert_eq!(actor.state.start, 33.5);
 
         // Pausing a loaded current_stream reads expiry directly without an IPC round-trip.
@@ -2497,7 +2494,7 @@ pub(super) mod tests {
         assert_eq!(
             requests.len(),
             2,
-            "seeking during loading must not trigger another extraction"
+            "replaying a pending song must not trigger another extraction"
         );
     }
 
