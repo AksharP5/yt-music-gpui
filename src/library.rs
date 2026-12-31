@@ -1006,6 +1006,8 @@ fn known_location<'de, D: Deserializer<'de>>(
         .and_then(Location::from_code))
 }
 
+pub(crate) const INPUT_SAVE_DELAY: Duration = Duration::from_millis(200);
+
 #[derive(Clone, Copy, Default)]
 enum SaveWhen {
     #[default]
@@ -1021,7 +1023,7 @@ impl SaveWhen {
         match self {
             Self::Now => None,
             Self::Checkpoint(at) => Some(at + Duration::from_millis(15)),
-            Self::AfterInput(at) => Some(at + Duration::from_millis(200)),
+            Self::AfterInput(at) => Some(at + INPUT_SAVE_DELAY),
         }
     }
 }

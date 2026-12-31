@@ -75,6 +75,16 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn save_shuffle_after(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        // Sharing the queue with the writer would make the next shuffle copy every row.
+        if self.store.is_some() {
+            self.shuffle_checkpoint = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = view.update(cx, |view, _| view.save());
+            }));
+        }
+    }
+
     pub(in crate::app) fn save_after_input(&mut self) {
         self.shuffle_checkpoint = None;
         if let Some(store) = &self.store {
