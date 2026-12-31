@@ -38,6 +38,19 @@ const FLOAT_NATURAL_WIDTH: f32 = 65.;
 const FLOAT_EXTRA_WIDTH: f32 = 16.;
 const FLOAT_BG: u32 = 0x212121;
 
+/// The preview follows the pointer even when the list underneath is unchanged.
+pub(super) struct DraggedRow(pub(super) WeakEntity<Music>);
+
+impl Render for DraggedRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |view, cx| view.floating_queue_row(window, cx))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
 /// A queue row being dragged from `from`, previewed at `to` until it is dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct Reorder {
@@ -208,7 +221,6 @@ impl Music {
             && !self.player_page.stacked
             && !window.is_a11y_active()
             && self.queue_focus.focused(window).is_none();
-        let floating = self.floating_queue_row(window, cx);
         let rows = self.up_next_layout().rows();
         self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
         // Playing from, Save and Autoplay scroll with the rows on the web, so the
@@ -307,8 +319,7 @@ impl Music {
                         .pt(header)
                         .pr(gutter)
                         .size_full(),
-                    )
-                    .children(floating),
+                    ),
             )
             .when_some(self.visible_queue_error(), |panel, error| {
                 panel.child(self.queue_retry_row(error, placement != QueueHeader::Full, cx))
@@ -827,10 +838,7 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let reorder = self
-            .player_page
-            .reorder
-            .filter(|_| self.player_page.press.is_none())?;
+        let reorder = self.player_page.reorder?;
         let track = self.library.queue.tracks.get(reorder.from)?.clone();
         let active = self.library.queue.index == Some(reorder.from);
         let playing = active && self.transport().status == media_controls::PlaybackStatus::Playing;
@@ -1198,9 +1206,10 @@ impl Music {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.player_page.reorder.is_none() {
+        let Some(previous) = self.player_page.reorder else {
             return;
-        }
+        };
+        let starting = self.player_page.press.is_some();
         if let Some(press) = self.player_page.press {
             let moved = position - press;
             // The web starts dragging a row once the pointer has moved more than 2px.
@@ -1210,8 +1219,12 @@ impl Music {
             self.player_page.press = None;
         }
         self.player_page.drag_pointer = position;
-        // The floating row follows every move.
-        self.content_view.update(cx, |_, cx| cx.notify());
+        self.retarget_queue_row();
+        if starting || self.player_page.reorder != Some(previous) {
+            self.content_view.update(cx, |_, cx| cx.notify());
+        } else {
+            self.dragged_row.update(cx, |_, cx| cx.notify());
+        }
         if self.queue_edge_speed() != 0. && !self.player_page.autoscrolling {
             self.player_page.autoscrolling = true;
             cx.spawn(async move |view, cx| {
