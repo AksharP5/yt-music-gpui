@@ -380,7 +380,7 @@ impl MediaControls {
         self.events.clone()
     }
 
-    /// Use the same moving clock for relative seeks as for the desktop position.
+    /// Relative seeks and resume on quit follow the desktop's moving clock.
     pub fn current_position(&self, track_id: u64) -> Option<f64> {
         let published = self
             .published

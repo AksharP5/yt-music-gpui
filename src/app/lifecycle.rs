@@ -142,10 +142,11 @@ pub(in crate::app) fn open(
         if let Some(Running(music)) = cx.try_global::<Running>() {
             let music = music.clone();
             music.update(cx, |music, _| {
-                // Stop accepting Raise before we save the library and wait for the player.
+                // Read the moving clock before we stop accepting Raise and save the library.
+                let position = music.transport_position();
                 #[cfg(target_os = "linux")]
                 music.media_controls.take();
-                music.finish_listening(false);
+                music.finish_listening_at(false, position);
                 // Windows keeps showing the icon of a process that left without removing it.
                 #[cfg(windows)]
                 music.notification_icon.take();
