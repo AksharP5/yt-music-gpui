@@ -279,28 +279,11 @@ impl Music {
                                     .retain(range.clone(), window, |stop| layout.stop_row(stop));
                                 range
                                     .map(|row| {
-                                        let element = view.up_next_list_row(row, text, cx);
-                                        if row > 0 || placement == QueueHeader::Beside {
-                                            return element;
+                                        if row == 0 {
+                                            view.first_queue_row(placement, text, cx)
+                                        } else {
+                                            view.up_next_list_row(row, text, cx)
                                         }
-                                        // The header hangs above the first row, in the list's
-                                        // top padding, so it scrolls with the rows and keeps
-                                        // its place before them in Tab order.
-                                        div()
-                                            .relative()
-                                            .child(
-                                                div()
-                                                    .absolute()
-                                                    .bottom_full()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .child(view.up_next_header(
-                                                        placement == QueueHeader::Compact,
-                                                        cx,
-                                                    )),
-                                            )
-                                            .child(element)
-                                            .into_any_element()
                                     })
                                     .collect::<Vec<_>>()
                             }),
@@ -376,6 +359,44 @@ impl Music {
                     .child(message),
             )
             .child(retry.px(px(12.)).py(px(8.)).child(label))
+    }
+
+    /// GPUI asks for row zero twice to measure the list, even far down the queue.
+    /// Its height is fixed, so only build its controls when it comes into view.
+    fn first_queue_row(&self, placement: QueueHeader, text: f32, cx: &Context<Self>) -> AnyElement {
+        canvas(
+            cx.processor(move |view, bounds: Bounds<Pixels>, window, cx| {
+                let mut row = view.up_next_list_row(0, text, cx);
+                if placement != QueueHeader::Beside {
+                    // The header hangs in the list's top padding. This keeps it before
+                    // the first row in Tab order and lets it scroll away with the row.
+                    let header = view.up_next_header(placement == QueueHeader::Compact, cx);
+                    row = div()
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_full()
+                                .left_0()
+                                .right_0()
+                                .child(header),
+                        )
+                        .child(row)
+                        .into_any_element();
+                }
+                row.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                row
+            }),
+            |_, mut row, window, cx| row.paint(window, cx),
+        )
+        .w_full()
+        .h(px(self.up_next_row_height()))
+        .into_any_element()
     }
 
     fn up_next_list_row(&mut self, row: usize, text: f32, cx: &mut Context<Self>) -> AnyElement {
