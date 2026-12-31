@@ -1166,6 +1166,10 @@ impl Render for Music {
             .children(bar_shade)
             .children(player)
             .children(slide_over_bar)
+            .when(
+                self.drag == Some(Drag::Queue) && self.player_page.press.is_none(),
+                |view| view.child(self.dragged_row.clone()),
+            )
             .when(show_network_banner, |view| {
                 view.child(self.network_banner.clone())
             })

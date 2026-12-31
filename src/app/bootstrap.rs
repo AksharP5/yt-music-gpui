@@ -478,6 +478,7 @@ impl Music {
         let content_view = cx.new(|cx| MusicContent::new(music.clone(), cx));
         let player_bar = cx.new(|cx| PlayerBar::new(music.clone(), cx));
         let player_slide_view = cx.new(|_| PlayerSlide::new(music.downgrade()));
+        let dragged_row = cx.new(|_| queue_panel::DraggedRow(music.downgrade()));
         let network_banner = cx.new(|cx| NetworkBanner::new(music.clone(), cx));
         let page_progress = cx.new(|cx| PageProgress::new(music.clone(), cx));
         let toast_view = cx.new(|cx| ToastView::new(music.clone(), cx));
@@ -495,6 +496,7 @@ impl Music {
             content_view,
             player_bar,
             player_slide_view,
+            dragged_row,
             network_banner,
             page_progress,
             toast_view,

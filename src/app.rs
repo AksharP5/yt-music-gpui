@@ -141,6 +141,7 @@ pub struct Music {
     content_view: Entity<MusicContent>,
     player_bar: Entity<PlayerBar>,
     player_slide_view: Entity<PlayerSlide>,
+    dragged_row: Entity<queue_panel::DraggedRow>,
     network_banner: Entity<NetworkBanner>,
     page_progress: Entity<PageProgress>,
     toast_view: Entity<ToastView>,
