@@ -621,7 +621,7 @@ impl Music {
         }
         let displayed = self.seek_position();
         let Some(track_id) = self.active_id else {
-            if self.seek_restored(seconds) {
+            if self.can_seek_restored() && self.seek_before_start(seconds) {
                 self.notify_seek(displayed, cx);
             }
             return;
@@ -636,6 +636,9 @@ impl Music {
             self.position = seconds;
             match self.reload_stream() {
                 Ok(()) => {
+                    if !self.listening.is_active() {
+                        self.seek_before_start(seconds);
+                    }
                     if let Some((id, retry_start)) = &mut self.interruption_retry
                         && Some(*id) == self.active_id
                     {
@@ -1382,6 +1385,7 @@ impl Music {
     }
 
     fn playback_failed(&mut self, message: Option<String>) {
+        self.pending_seek = None;
         self.finish_listening(false);
         // mpv may already have started the appended entry.
         self.stop_stream();
