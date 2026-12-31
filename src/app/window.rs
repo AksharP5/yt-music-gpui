@@ -778,7 +778,11 @@ impl Render for Music {
         }
         let transparent =
             native_video && self.player_slide.is_none() && crate::video::SHOWS_THROUGH_WINDOW;
-        if self.video_transparent != transparent {
+        // The slide paints an opaque background. Changing the Wayland surface
+        // to opaque as well leaves a black picture if the slide reverses
+        // while the same video surface is still attached.
+        let keep_surface = native_video && self.player_slide.is_some();
+        if !keep_surface && self.video_transparent != transparent {
             window.set_background_appearance(if transparent {
                 WindowBackgroundAppearance::Transparent
             } else {
