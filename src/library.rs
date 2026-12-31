@@ -1794,6 +1794,39 @@ mod tests {
     }
 
     #[test]
+    fn replaying_a_playlist_can_checkpoint_only_the_same_rows_in_the_same_order() {
+        use crate::queue_source::{PageRequest, Worker, tests::page};
+
+        let (mut source, _events) = Worker::start();
+        let playlist = page(&["one", "two", "one"], None);
+        let mut play = |library: &mut Library, index| {
+            source.replace_queue(
+                &mut library.queue,
+                &playlist,
+                index,
+                PageRequest::Browse,
+                None,
+            );
+        };
+        let mut library = Library::new();
+        play(&mut library, 0);
+        let saved = library.clone();
+        play(&mut library, 2);
+        assert_eq!(library.queue.index, Some(2));
+        assert!(library.can_checkpoint_selection(&saved));
+
+        library.queue.track_mut(0).title = "Live version".into();
+        let edited = library.clone();
+        play(&mut library, 1);
+        assert_eq!(library.queue.tracks[0].title, saved.queue.tracks[0].title);
+        assert!(!library.can_checkpoint_selection(&edited));
+
+        assert!(library.queue.move_track(1, 0));
+        play(&mut library, 2);
+        assert_eq!(library.queue.tracks, saved.queue.tracks);
+    }
+
+    #[test]
     fn seeking_and_pausing_save_only_bookmarks_until_quit() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("library.json");

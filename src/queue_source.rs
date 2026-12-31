@@ -591,9 +591,19 @@ impl Worker {
         request: PageRequest,
         session: Option<Arc<Session>>,
     ) {
-        let tracks = page.playable_tracks().cloned().collect();
+        // Replaying the same page can keep the saved order and checkpoint
+        // just the new selection. Matching IDs alone would miss edited rows.
+        let tracks = if page
+            .playable_tracks()
+            .map(Arc::as_ptr)
+            .eq(queue.tracks.iter().map(Arc::as_ptr))
+        {
+            queue.tracks.clone()
+        } else {
+            Arc::new(page.playable_tracks().cloned().collect())
+        };
         let previous = queue.source.take();
-        queue.replace_tracks(Arc::new(tracks), selected);
+        queue.replace_tracks(tracks, selected);
         queue.playing_from = Some(page.title.clone()).filter(|title| !title.is_empty());
         if let PageRequest::Collection(id) = &request
             && (page.continuation.is_some() || page.saved_without_rest)
@@ -1204,7 +1214,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn page(ids: &[&str], token: Option<&str>) -> Page {
+    pub(crate) fn page(ids: &[&str], token: Option<&str>) -> Page {
         let mut response = json!({"contents": []});
         if let Some(token) = token {
             response["continuations"] = json!([{"nextContinuationData":{"continuation":token}}]);
