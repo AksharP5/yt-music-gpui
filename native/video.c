@@ -450,12 +450,24 @@ static void *render_worker(void *data) {
     eglBindAPI(EGL_OPENGL_ES_API);
     if (!eglMakeCurrent(v->egl_display, v->egl_surface, v->egl_surface, v->context)) goto done;
     eglSwapInterval(v->egl_display, 0);
-    /* libmpv loads every hwdec interop while creating a renderer, even with
-       hwdec=no. Without a render node, libva's Wayland probe can crash. */
-    if (!v->x11 && !can_open_render_node() &&
-        (fn_set_option_string(v->core, "gpu-hwdec-interop", "no") < 0 ||
-         fn_set_option_string(v->core, "hwdec", "no") < 0))
-        goto done;
+    int cuda_interop = 0;
+    if (!v->x11) {
+        if (!can_open_render_node()) {
+            /* libmpv probes interop even with hwdec=no. Without a render node,
+               libva's Wayland probe can crash. */
+            if (fn_set_option_string(v->core, "gpu-hwdec-interop", "no") < 0 ||
+                fn_set_option_string(v->core, "hwdec", "no") < 0)
+                goto done;
+        } else {
+            /* Probing every backend on NVIDIA stalls each reopen. Select by
+               the current GL context, since a laptop may also have a Mesa GPU.
+               hwdec stays on auto-safe for decoder and software fallback. */
+            const char *vendor = (const char *)glGetString(GL_VENDOR);
+            int nvidia = vendor && !strcmp(vendor, "NVIDIA Corporation");
+            int result = fn_set_option_string(v->core, "gpu-hwdec-interop", nvidia ? "cuda" : "auto");
+            cuda_interop = nvidia && result >= 0;
+        }
+    }
     mpv_opengl_init_params gl = {get_proc_address, NULL};
     int advanced = 1;
     mpv_render_param init[] = {
@@ -467,6 +479,9 @@ static void *render_worker(void *data) {
         {MPV_RENDER_PARAM_INVALID, NULL}
     };
     int error = fn_render_context_create(&render, v->core, init);
+    if (error < 0 && cuda_interop &&
+        fn_set_option_string(v->core, "gpu-hwdec-interop", "auto") >= 0)
+        error = fn_render_context_create(&render, v->core, init);
     if (error < 0) {
         goto done;
     }
