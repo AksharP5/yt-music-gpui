@@ -1,4 +1,4 @@
-# Font matching
+# Font matching and text layout
 
 The library, manifest and licenses come from
 [cosmic-text 0.19.0](https://crates.io/crates/cosmic-text/0.19.0).
@@ -13,8 +13,13 @@ family or style can then reuse this information without reopening every
 font on disk. Accessing the mutable font database clears the ranges
 alongside the existing match cache.
 
-When updating GPUI, drop this patch if upstream already reuses the
+[Text layout](src/shape.rs) looks up the style spans that overlap each
+word or directional run. Scanning the entire line for each word slowed
+editing when a long paste switched fonts often.
+
+When updating GPUI, drop the font patch if upstream already reuses the
 weight ranges. Compare the first launch and first press of `?` on Linux
 with a large font collection. Check mixed-script titles, including at
 fractional scale, and run the upstream variable font test with its Inter
-fixture.
+fixture. Check the layout patch with the upstream rendering and wrapping
+tests, then time edits in a long query mixing Latin and non-Latin scripts.
