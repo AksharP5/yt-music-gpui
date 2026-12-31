@@ -303,6 +303,21 @@ impl SearchInput {
         self.typing = false;
         cx.notify();
     }
+    /// Resume in another window without a suggestion preview or an unfinished IME edit.
+    pub(crate) fn resume_edit(&mut self, typed: &str, cx: &mut Context<Self>) {
+        if self.marked_range.is_some()
+            && let Some(original) = self.undo.pop()
+        {
+            self.restore(original);
+        }
+        if self.value() != typed {
+            self.set_value(typed.to_owned(), cx);
+        }
+        self.typing = false;
+        self.is_selecting = false;
+        self.last_bounds = None;
+        self.rows = None;
+    }
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Submit);
     }

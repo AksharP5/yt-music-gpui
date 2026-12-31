@@ -148,7 +148,7 @@ impl Music {
             Option<CatalogPrefetch>,
         ) -> (CatalogRequests, PlaybackChannels),
     ) -> Self {
-        let search = Self::search_box(None, window, cx);
+        let search = Self::search_box(None, None, window, cx);
         let StartupData { home, library } = data.unwrap_or_else(|| StartupData::load(|| None));
         let (session_prefetch, catalog_prefetch, startup_cache) = match home {
             Some(prefetch) => {
@@ -718,22 +718,35 @@ impl Music {
     /// Opens Music in a new window after the last one closed, as it was left.
     pub(in crate::app) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.account.as_ref().map(|account| account.session.clone());
-        self.search = Self::search_box(session, window, cx);
-        if let Route::Search(search) = &self.route {
+        let draft = self.mini_player.as_ref().map(|_| &self.search);
+        self.search = Self::search_box(session, draft, window, cx);
+        if self.mini_player.is_none()
+            && let Route::Search(search) = &self.route
+        {
             self.search
                 .update(cx, |input, cx| input.set_query(search.query.clone(), cx));
         }
         self.search_open = false;
         self.bind_window(window, cx);
+        if self
+            .mini_player
+            .as_ref()
+            .is_some_and(|mini| mini.return_to_search)
+            && !self.search_covered(window)
+        {
+            self.fit_search(window, cx);
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
     }
 
     /// The search box listens to its window, so each window gets its own.
     fn search_box(
         session: Option<Arc<Session>>,
+        draft: Option<&Entity<SearchBox>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SearchBox> {
-        let search = cx.new(|cx| SearchBox::new(window, cx));
+        let search = cx.new(|cx| SearchBox::new(draft, window, cx));
         let weak = cx.weak_entity();
         let ratings = weak.clone();
         search.update(cx, |search, cx| {
