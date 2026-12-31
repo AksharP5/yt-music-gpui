@@ -583,7 +583,10 @@ impl WaylandWindowState {
                     width: DevicePixels(f32::from(options.bounds.size.width) as i32),
                     height: DevicePixels(f32::from(options.bounds.size.height) as i32),
                 },
-                transparent: true,
+                // GPUI requests server decorations by default. Match that first
+                // request so the opaque window doesn't rebuild its pipelines.
+                // Without the protocol, client decorations need transparent edges.
+                transparent: surface_state.decoration().is_none(),
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
             };

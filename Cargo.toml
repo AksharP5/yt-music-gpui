@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 [patch.crates-io]
-# Remove when the pinned GPUI includes zed-industries/gpui#494.
+# Wayland keymap and startup fixes. See vendor/gpui-pre-linux/README.md before upgrading.
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 
 [dependencies]
