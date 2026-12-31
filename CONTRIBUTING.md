@@ -136,7 +136,7 @@ Each run's files, including screenshots from the render checks, stay in the `/tm
 
 CI runs `bin/test-native --offline` on every pull request, on eight virtual displays. YouTube blocks GitHub’s runners. List tests that need YouTube in the `online` array in `bin/test-native`. `--offline` skips those tests and rejects a named run that includes one.
 
-On Linux with Sway 1.12 and `wtype`, run `bin/test-wayland target/debug/yt-music-gpui` after building. It opens the player on a private headless display before the keyboard layout arrives, then reconnects a keyboard and quits with Ctrl+Q.
+On Linux with Sway 1.12 and `wtype`, run `bin/test-wayland target/debug/yt-music-gpui` after building. It opens the player on a private headless display before the keyboard layout arrives, reconnects a keyboard, checks that the input method follows the search caret, then quits with Ctrl+Q.
 
 ### Performance checks
 

@@ -110,6 +110,7 @@ pub struct SearchInput {
     edit_run: Option<EditRun>,
     activation: Option<Subscription>,
     last_bounds: Option<Bounds<Pixels>>,
+    ime_caret: Option<Bounds<Pixels>>,
     is_selecting: bool,
     scroll: Point<Pixels>,
     text_size: Pixels,
@@ -229,6 +230,7 @@ impl SearchInput {
             edit_run: None,
             activation: None,
             last_bounds: None,
+            ime_caret: None,
             is_selecting: false,
             scroll: point(px(0.), px(0.)),
             text_size: px(16.),
@@ -325,6 +327,7 @@ impl SearchInput {
         self.activation = None;
         self.is_selecting = false;
         self.last_bounds = None;
+        self.ime_caret = None;
         self.rows = None;
     }
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -1163,7 +1166,7 @@ impl FieldText {
 struct PrepaintState {
     /// Scrolling and selection can reuse the rows on screen.
     rows: Option<Rows>,
-    cursor: Option<PaintQuad>,
+    caret: Bounds<Pixels>,
     selection: Vec<PaintQuad>,
     scroll: Point<Pixels>,
 }
@@ -1730,6 +1733,7 @@ impl Element for TextElement {
         };
         let caret_row = rows.row_of(cursor);
         let caret_top = rows.line_height * caret_row as f32;
+        let caret_x = rows.x(rows.row(caret_row), cursor);
         let scroll = if input.multiline {
             let mut y = input.scroll.y;
             if input.follow_caret {
@@ -1742,7 +1746,6 @@ impl Element for TextElement {
                 y.clamp(px(0.), (rows.height() - bounds.size.height).max(px(0.))),
             )
         } else {
-            let caret_x = rows.x(rows.row(caret_row), cursor);
             point(
                 single_line_scroll(
                     input.scroll.x,
@@ -1777,14 +1780,12 @@ impl Element for TextElement {
                 .map(|span| fill(span, input.theme.text_selection))
                 .collect()
         };
-        let cursor = (selected_range.is_empty()
-            && !(input.hide_marked_cursor && input.marked_range.is_some()))
-        .then(|| rows.bounds(origin, caret_row, cursor..cursor, px(2.)))
-        .and_then(|caret| caret.into_iter().next())
-        .map(|caret| fill(caret, input.color));
         PrepaintState {
+            caret: Bounds::new(
+                origin + point(caret_x, caret_top),
+                size(px(2.), rows.line_height),
+            ),
             rows: changed,
-            cursor,
             selection,
             scroll,
         }
@@ -1810,6 +1811,7 @@ impl Element for TextElement {
             window.paint_quad(selection)
         }
         let origin = bounds.origin - prepaint.scroll;
+        let focused = focus_handle.is_focused(window);
         self.input.update(cx, |input, cx| {
             if let Some(rows) = prepaint.rows.take() {
                 input.rows = Some(rows);
@@ -1823,12 +1825,23 @@ impl Element for TextElement {
             input.last_bounds = Some(bounds);
             input.scroll = prepaint.scroll;
             input.follow_caret = false;
+
+            // Let the input method anchor candidates to the active selection end.
+            // While composing, the platform positions them at the marked text.
+            let caret = (focused && input.marked_range.is_none()).then_some(prepaint.caret);
+            if input.ime_caret != caret {
+                input.ime_caret = caret;
+                if caret.is_some() {
+                    window.invalidate_character_coordinates();
+                }
+            }
+            if focused
+                && input.selected_range.is_empty()
+                && !(input.hide_marked_cursor && input.marked_range.is_some())
+            {
+                window.paint_quad(fill(prepaint.caret, input.color));
+            }
         });
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
         // A drag goes on selecting outside the field, where the field itself hears no moves.
         let input = self.input.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
