@@ -2112,9 +2112,28 @@ fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Resul
         ui.frame().await;
         ui.click(point(px(234.), px(32.)), MouseButton::Left);
         ui.frame().await;
-        ui.update(|view, _, _| {
+        ui.update(|view, _, cx| {
             assert!(view.library.captions, "Captions above Up next");
             assert!(view.player_page.sheet_open);
+            view.player_event(
+                crate::player::PlayerEvent::CaptionsFailed { track_id: 1 },
+                cx,
+            );
+            assert!(
+                view.toast
+                    .as_ref()
+                    .is_some_and(|toast| toast.action.is_some())
+            );
+            assert!(
+                view.library.captions,
+                "A download error must keep the CC preference"
+            );
+        });
+        ui.click(point(px(234.), px(32.)), MouseButton::Left);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(!view.library.captions);
+            assert!(view.toast.is_none(), "Turning CC off must retire Retry");
         });
     })
 }

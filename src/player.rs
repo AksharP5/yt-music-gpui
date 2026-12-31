@@ -314,6 +314,9 @@ pub enum PlayerEvent {
         track_id: u64,
         seekable: bool,
     },
+    CaptionsFailed {
+        track_id: u64,
+    },
     Error {
         track_id: Option<u64>,
         message: String,
@@ -2306,12 +2309,27 @@ os.kill(os.getpid(), signal.SIGSTOP)
             let mut state = PlaybackState {
                 loaded: true,
                 current: Some(1),
+                desired: Some(1),
                 captions: [(1, captions.to_str().unwrap().to_owned())].into(),
                 ..Default::default()
             };
             for (second, enabled) in [(0, true), (1, false), (1, true), (1, false), (2, true)] {
                 state.captions_enabled = enabled;
                 state.apply_captions(&mut socket)?;
+                if second == 0 {
+                    // The first seek can finish before mpv has opened the VTT.
+                    let id = state
+                        .caption_request
+                        .expect("CC must start a subtitle load");
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        let reply = socket.read_message(deadline)?;
+                        if reply["request_id"] == id {
+                            assert_eq!(reply["error"], "success", "{reply}");
+                            break;
+                        }
+                    }
+                }
                 present(
                     &mut socket,
                     json!(["seek", second, "absolute+exact"]),

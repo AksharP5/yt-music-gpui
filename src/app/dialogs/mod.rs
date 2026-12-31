@@ -561,8 +561,16 @@ impl Music {
         else {
             return false;
         };
-        self.error = None;
+        if !matches!(action, ToastAction::RetryCaptions { .. }) {
+            self.error = None;
+        }
         let accepted = match action {
+            ToastAction::RetryCaptions { track_id } => {
+                if self.wants_captions(track_id) {
+                    self.player_command(|player| player.set_captions(true));
+                }
+                true
+            }
             ToastAction::AddDuplicate { id, tracks } => self.mutate(
                 Mutation::AddToPlaylist {
                     id,
@@ -2444,6 +2452,9 @@ impl Music {
 
 #[derive(Clone)]
 pub(in crate::app) enum ToastAction {
+    RetryCaptions {
+        track_id: u64,
+    },
     AddDuplicate {
         id: String,
         tracks: SharedTracks,
@@ -2461,6 +2472,7 @@ pub(in crate::app) enum ToastAction {
 impl ToastAction {
     fn label(&self) -> &'static str {
         match self {
+            Self::RetryCaptions { .. } => "Retry",
             Self::AddDuplicate { .. } => "Add anyway",
             Self::UnhideArtist { .. } | Self::RestoreCard { .. } => "Undo",
         }

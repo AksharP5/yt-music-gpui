@@ -485,6 +485,10 @@ impl Music {
         self.library.video && self.captions_track.is_some() && self.captions_track == self.active_id
     }
 
+    pub(in crate::app) fn wants_captions(&self, track_id: u64) -> bool {
+        self.active_id == Some(track_id) && self.library.captions && self.has_captions()
+    }
+
     pub(in crate::app) fn seek_slider(
         &self,
         id: &'static str,
