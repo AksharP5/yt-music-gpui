@@ -1,3 +1,4 @@
+// Modified in yt-music-gpui to scan fonts on first use during background prewarming.
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
@@ -14,7 +15,11 @@ use gpui::{
 use itertools::Itertools;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
     zeno::{Format, Vector},
@@ -47,7 +52,8 @@ struct LoadedFontKey {
 }
 
 struct CosmicTextSystemState {
-    font_system: FontSystem,
+    font_system: LazyLock<FontSystem>,
+    pending_fonts: Vec<Cow<'static, [u8]>>,
     scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
     pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
@@ -129,29 +135,22 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
-
-        Self(RwLock::new(CosmicTextSystemState {
-            font_system,
-            scratch: ShapeBuffer::default(),
-            swash_scale_context: ScaleContext::new(),
-            pending_glyph_images: HashMap::default(),
-            loaded_fonts: Vec::new(),
-            loaded_font_ids_by_key: HashMap::default(),
-            font_ids_by_family_cache: HashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
-            missing_glyph_sink: None,
-        }))
+        Self::with_fonts(system_font_fallback, FontSystem::new)
     }
 
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new_with_locale_and_db(
-            "en-US".to_string(),
-            cosmic_text::fontdb::Database::new(),
-        );
+        Self::with_fonts(system_font_fallback, || {
+            FontSystem::new_with_locale_and_db(
+                "en-US".to_string(),
+                cosmic_text::fontdb::Database::new(),
+            )
+        })
+    }
 
+    fn with_fonts(system_font_fallback: &str, init: fn() -> FontSystem) -> Self {
         Self(RwLock::new(CosmicTextSystemState {
-            font_system,
+            font_system: LazyLock::new(init),
+            pending_fonts: Vec::new(),
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
             pending_glyph_images: HashMap::default(),
@@ -166,7 +165,15 @@ impl CosmicTextSystem {
 
 impl PlatformTextSystem for CosmicTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        self.0.write().add_fonts(fonts)
+        let mut state = self.0.write();
+        // Startup registers the bundled faces before opening a window. Let
+        // the first font lookup (normally on the prewarm worker) scan the
+        // system fonts, then install the bundled faces in the usual order.
+        state.pending_fonts.extend(fonts);
+        if LazyLock::get(&state.font_system).is_some() {
+            state.install_fonts();
+        }
+        Ok(())
     }
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
@@ -174,14 +181,15 @@ impl PlatformTextSystem for CosmicTextSystem {
     }
 
     fn all_font_names(&self) -> Vec<String> {
-        let mut result = self
-            .0
-            .read()
+        let mut state = self.0.write();
+        state.install_fonts();
+        let mut result = state
             .font_system
             .db()
             .faces()
             .filter_map(|face| face.families.first().map(|family| family.0.clone()))
             .collect_vec();
+        drop(state);
         result.sort_unstable();
         result.dedup();
         result
@@ -189,6 +197,7 @@ impl PlatformTextSystem for CosmicTextSystem {
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
         let mut state = self.0.write();
+        state.install_fonts();
         let key = FontKey::new(
             font.family.clone(),
             font.features.clone(),
@@ -325,14 +334,15 @@ impl CosmicTextSystemState {
         }
     }
 
-    #[profiling::function]
-    fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+    fn install_fonts(&mut self) {
+        if self.pending_fonts.is_empty() {
+            return;
+        }
         self.font_ids_by_family_cache.clear();
         let db = self.font_system.db_mut();
-        for bytes in fonts {
+        for bytes in self.pending_fonts.drain(..) {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
         }
-        Ok(())
     }
 
     #[profiling::function]
