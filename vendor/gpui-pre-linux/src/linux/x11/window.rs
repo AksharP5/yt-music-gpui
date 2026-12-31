@@ -722,6 +722,8 @@ impl X11WindowState {
             )?;
 
             let mut xi_event_mask = xinput::XIEventMask::MOTION
+                | xinput::XIEventMask::KEY_PRESS
+                | xinput::XIEventMask::KEY_RELEASE
                 | xinput::XIEventMask::BUTTON_PRESS
                 | xinput::XIEventMask::BUTTON_RELEASE
                 | xinput::XIEventMask::ENTER

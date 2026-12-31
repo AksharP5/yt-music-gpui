@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 [patch.crates-io]
-# Wayland input and startup fixes. See vendor/gpui-pre-linux/README.md before upgrading.
+# Linux input and startup fixes. See vendor/gpui-pre-linux/README.md before upgrading.
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 # Renderer and font loading fixes. See vendor/gpui-pre-wgpu/README.md before upgrading.
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

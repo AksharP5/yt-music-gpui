@@ -23,6 +23,11 @@ compositor is still requesting frames after focus moves away. This lets
 the player skip video rendering on a hidden workspace while keeping an
 unfocused tile playing. On v6 and later the compositor reports suspension.
 
+[The X11 client](src/linux/x11/client.rs) uses the XInput 2 repeat flag.
+It passes core key events through the input method and matches returned
+presses by window, keycode and timestamp. This keeps a held key distinct
+from a second tap, even when the input method returns several keys at once.
+
 When upgrading to a GPUI version with the keyboard fix, remove this directory
 and the Cargo patch, refresh the lockfile and run `bin/test-wayland`. Check
 startup time and mini player transparency on the new build. In a Wayland
@@ -35,3 +40,6 @@ On Sway, focus a second tile beside a video and check that both stay live.
 Switch workspaces and check that video buffer submissions stop. Pause and seek
 with desktop controls, then return and check that the paused picture matches
 the new position. Repeat with a compositor that supports xdg-shell v6.
+On X11, hold R and check that Repeat changes once. Hold Right and check that
+seeking continues. With an input method running, hold Backspace in search
+and check that one Undo restores the whole deletion.
