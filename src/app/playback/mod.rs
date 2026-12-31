@@ -1582,11 +1582,7 @@ impl Music {
                     Ok(seconds) => {
                         self.set_seek_position(track_id, seconds);
                         self.sample_listening(Checkpoint::Seek);
-                        self.notify_seek(displayed, cx);
-                        if let Some(service) = &self.media_controls {
-                            service.seeked(track_id, seconds);
-                        }
-                        return;
+                        return self.notify_seek(displayed, cx);
                     }
                     Err(error) if latest => self.error = Some(error),
                     Err(_) => changed = false,

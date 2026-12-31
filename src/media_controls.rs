@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use std::{
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[cfg(target_os = "linux")]
@@ -129,8 +129,8 @@ impl Metadata {
     }
 }
 
-/// Confirmed app state. Position is seconds, volume is 0..=100.
-/// `advancing` is false during loading, buffering, pause, and stop.
+/// Displayed app state. Position is seconds, volume is 0..=100.
+/// `advancing` is false during loading, seeking, buffering, pause, and stop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub playback: PlaybackStatus,
@@ -140,6 +140,7 @@ pub struct State {
     #[cfg(target_os = "linux")]
     pub playback_generation: u64,
     pub position: f64,
+    pub seeking: bool,
     pub advancing: bool,
     pub volume: f64,
     pub rate: PlaybackSpeed,
@@ -162,6 +163,7 @@ impl Default for State {
             #[cfg(target_os = "linux")]
             playback_generation: 0,
             position: 0.,
+            seeking: false,
             advancing: false,
             volume: 60.,
             rate: PlaybackSpeed::default(),
@@ -442,23 +444,40 @@ impl MediaControls {
             .unwrap_or_else(PoisonError::into_inner);
         let old = &published.state;
         let properties_changed = !old.same_properties(&state);
-        // Before a load there are no clock samples or player seek confirmations.
         let same_track = old.same_track(&state);
-        let seek_before_play = same_track
-            && state.track_id.is_none()
-            && old.playback == state.playback
-            && old.position != state.position;
+        let moved = old.position != state.position;
+        let finished_seek = same_track && old.seeking && !state.seeking;
+        let seeked = if !same_track {
+            false
+        } else if state.seeking {
+            !old.seeking || moved
+        } else if finished_seek {
+            // mpv can land a fraction of a millisecond short. Send a correction
+            // for a real change, or if a desktop clock ran on during a stall.
+            (old.position - state.position).abs() >= 0.0005
+                || (state.advancing
+                    && now.saturating_duration_since(published.sampled_at)
+                        >= Duration::from_millis(50))
+        } else {
+            // Before Play there is no seek confirmation.
+            state.track_id.is_none() && old.playback == state.playback && moved
+        };
         // macOS and Windows extrapolate the position from the last published
         // state, so they must hear when the clock stops or starts.
         let clock_changed =
             cfg!(any(target_os = "macos", windows)) && old.advancing != state.advancing;
-        if old.position != state.position
+        if moved
+            || old.seeking != state.seeking
             || old.advancing != state.advancing
             || old.playback != state.playback
             || old.track_id != state.track_id
         {
             published.sampled_at = now;
-            published.clock = Clock::Waiting;
+            published.clock = if finished_seek {
+                Clock::Sampled
+            } else {
+                Clock::Waiting
+            };
         } else if old.rate != state.rate && matches!(published.clock, Clock::Moving { .. }) {
             published.clock = published.clock.advance(published.seconds_at(now));
             published.sampled_at = now;
@@ -466,31 +485,13 @@ impl MediaControls {
         published.state = state;
         if !same_track {
             published.seeked = None;
-        } else if seek_before_play {
+        } else if seeked {
             published.seeked = Some(published.position_at(now));
         }
         drop(published);
-        if properties_changed || clock_changed || seek_before_play {
+        if properties_changed || clock_changed || seeked {
             self.wake.notify();
         }
-    }
-
-    /// Call after a confirmed seek, after publishing its resulting state.
-    pub fn seeked(&self, track_id: u64, seconds: f64) {
-        if !seconds.is_finite() || seconds < 0. {
-            return;
-        }
-        let mut published = self
-            .published
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if published.state.track_id != Some(track_id) {
-            return;
-        }
-        published.clock = Clock::Sampled;
-        published.seeked = Some(microseconds(seconds));
-        drop(published);
-        self.wake.notify();
     }
 }
 
@@ -501,7 +502,6 @@ fn microseconds(seconds: f64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     pub(super) fn playing() -> State {
         let track = Track {
@@ -661,7 +661,10 @@ mod tests {
 
         // Seeking to the same timestamp as the last sample still moves
         // the desktop back from its estimate.
-        controls.seeked(7, 11.875);
+        let mut seek = controls.published.lock().unwrap().state.clone();
+        seek.seeking = true;
+        seek.advancing = false;
+        controls.publish(seek);
         let mut published = controls.published.lock().unwrap();
         let at = published.sampled_at;
         assert_eq!(published.position_at(at), 11_875_000);
