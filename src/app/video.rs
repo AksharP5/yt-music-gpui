@@ -2,6 +2,20 @@
 
 use super::*;
 
+pub(super) enum VideoError {
+    Surface(String),
+    Stream(u64),
+}
+
+impl VideoError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Surface(message) => message,
+            Self::Stream(_) => "Couldn't load the video.",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FullscreenControls {
     hide_at: Option<Instant>,
@@ -424,7 +438,7 @@ impl Music {
                                     return (false, false);
                                 }
                                 if let Err(error) = video.attach(bounds, window) {
-                                    view.video_error = Some(error.to_string());
+                                    view.video_error = Some(VideoError::Surface(error.to_string()));
                                     cx.notify();
                                     return (false, false);
                                 }
@@ -464,7 +478,11 @@ impl Music {
         if !native && !sliding && !thumb {
             // Leave the top right free for the mini player and fullscreen buttons.
             let compact = height < 160.;
-            let message = match &self.video_error {
+            let error = self
+                .video_error
+                .as_ref()
+                .map(|error| error.message().to_owned());
+            let message = match &error {
                 Some(_) if compact => None,
                 Some(error) => Some(error.clone()),
                 None if current.is_some() => Some("Press play to watch".into()),
@@ -486,7 +504,7 @@ impl Music {
                     .when(!compact, |body| body.gap(px(18.)).px(px(40.)))
                     .text_color(self.theme.muted)
                     .children(message)
-                    .when_some(self.video_error.as_ref(), |body, error| {
+                    .when_some(error, |body, error| {
                         body.child(
                             div()
                                 .id("retry-video")

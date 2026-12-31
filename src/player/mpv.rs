@@ -574,6 +574,13 @@ impl MpvConnection {
             .context("Could not send the command to mpv")
     }
 
+    /// Subtitle and video downloads must not block Pause, Next or Quit.
+    pub(super) fn async_command(&mut self, command: Value) -> Result<i64> {
+        let request_id = Self::next_request_id();
+        self.send(json!({"command": command, "async": true, "request_id": request_id}))?;
+        Ok(request_id)
+    }
+
     pub(super) fn pause(&mut self, paused: bool, revision: u64) -> Result<()> {
         self.command(json!(["set_property", "pause", paused]), None)?;
         // A no-op set produces no property-change; always acknowledge the latest intent.
@@ -712,6 +719,37 @@ const LOW_RES_POSITION_INTERVAL: Duration = Duration::from_secs(2);
 const POSITION_JUMP_SECONDS: f64 = 0.5;
 const BUFFERED_EMIT_INTERVAL: Duration = Duration::from_millis(1000);
 const BUFFERED_JUMP_SECONDS: f64 = 5.;
+const VIDEO_LAG_SECONDS: f64 = 1.;
+const END_MARGIN_SECONDS: f64 = 5.;
+
+/// Only the picture failed. Leave the audio stream open through every retry.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum VideoRecovery {
+    #[default]
+    Idle,
+    CheckAt(Instant),
+    Checking(i64),
+    Interrupted,
+    Adding(i64),
+    Added,
+    /// The replacement has its own buffer outside the original EDL.
+    External,
+}
+
+impl VideoRecovery {
+    pub(super) fn cancel_check(&mut self) {
+        if matches!(self, Self::CheckAt(_) | Self::Checking(_)) {
+            *self = Self::Idle;
+        }
+    }
+
+    pub(super) fn expect_picture(&mut self, now: Instant) {
+        self.cancel_check();
+        if *self == Self::Idle {
+            *self = Self::CheckAt(now + Duration::from_secs(2));
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct EmittedPosition {
@@ -788,6 +826,7 @@ pub(super) struct PlaybackState {
     pub(super) caption_request: Option<i64>,
     /// Cleared once we've returned the detached decoder's freed memory.
     pub(super) video_detached_at: Option<Instant>,
+    pub(super) video_recovery: VideoRecovery,
     /// Set when `desired` ends with `StreamInterrupted` or `Error` so the actor
     /// synchronously clears the playlist and stops mpv before an appended track starts.
     pub(super) stop_on_failure: bool,
@@ -817,10 +856,47 @@ pub(crate) fn release_freed_memory() {
     }
 }
 
+/// Losing the picture alone does not end the file. mpv can report a full
+/// cache containing only audio, or a video stream cut short mid-play.
+fn video_ended_early(cache: &Value, seconds: f64) -> bool {
+    let Some(streams) = cache["ts-per-stream"].as_array() else {
+        return false;
+    };
+    let stream = |kind: &str| streams.iter().find(|s| s["type"] == kind);
+    let Some(audio_end) = stream("audio").and_then(|s| s["cache-end"].as_f64()) else {
+        return false;
+    };
+    if cache["eof"] != true || audio_end <= seconds + END_MARGIN_SECONDS {
+        return false;
+    }
+    stream("video").is_none_or(|v| {
+        v["cache-end"]
+            .as_f64()
+            .is_some_and(|end| seconds > end + VIDEO_LAG_SECONDS)
+    })
+}
+
 impl PlaybackState {
     pub(super) fn loaded_track(&self) -> Option<u64> {
         self.current
             .filter(|id| self.loaded && Some(*id) == self.desired)
+    }
+
+    pub(super) fn request_video_cache(
+        &mut self,
+        connection: &mut MpvConnection,
+        now: Instant,
+    ) -> Result<Option<Instant>> {
+        let VideoRecovery::CheckAt(due) = self.video_recovery else {
+            return Ok(None);
+        };
+        if now < due {
+            return Ok(Some(due));
+        }
+        let id = MpvConnection::next_request_id();
+        connection.command(json!(["get_property", "demuxer-cache-state"]), Some(id))?;
+        self.video_recovery = VideoRecovery::Checking(id);
+        Ok(None)
     }
 
     pub(super) fn should_resync_opening_seek(&self) -> bool {
@@ -833,6 +909,7 @@ impl PlaybackState {
 
     pub(super) fn set_desired(&mut self, desired: Option<u64>) {
         self.desired = desired;
+        self.video_recovery = VideoRecovery::Idle;
         self.stop_on_failure = false;
         if self.current != desired {
             self.loaded = false;
@@ -977,14 +1054,8 @@ impl PlaybackState {
             && let Some(track_id) = self.loaded_track()
             && let Some(url) = self.captions.get(&track_id)
         {
-            // A synchronous sub-add blocks even Pause and Quit on the download.
-            let request_id = MpvConnection::next_request_id();
-            connection.send(json!({
-                "command": ["sub-add", url, "select"],
-                "async": true,
-                "request_id": request_id,
-            }))?;
-            self.caption_request = Some(request_id);
+            self.caption_request =
+                Some(connection.async_command(json!(["sub-add", url, "select"]))?);
         }
         connection.command(
             json!(["set_property", "sub-visibility", self.captions_enabled]),
@@ -1180,6 +1251,13 @@ impl PlaybackState {
         Ok(())
     }
 
+    fn video_interrupted(&mut self, events: &async_channel::Sender<PlayerEvent>) {
+        if let Some(track_id) = self.loaded_track() {
+            self.video_recovery = VideoRecovery::Interrupted;
+            let _ = events.send_blocking(PlayerEvent::VideoStreamInterrupted { track_id });
+        }
+    }
+
     pub(super) fn message(&mut self, value: Value, events: &async_channel::Sender<PlayerEvent>) {
         self.message_at(value, events, Instant::now());
     }
@@ -1191,6 +1269,24 @@ impl PlaybackState {
         now: Instant,
     ) {
         let request_id = value["request_id"].as_i64().unwrap_or(0);
+        if self.video_recovery == VideoRecovery::Checking(request_id) {
+            self.video_recovery = VideoRecovery::Idle;
+            let cache = &value["data"];
+            if cache["underrun"] == true {
+                self.video_recovery.expect_picture(now);
+            } else if video_ended_early(cache, self.position.unwrap_or(self.start)) {
+                self.video_interrupted(events);
+            }
+            return;
+        }
+        if self.video_recovery == VideoRecovery::Adding(request_id) {
+            if value["error"] == "success" {
+                self.video_recovery = VideoRecovery::Added;
+            } else {
+                self.video_interrupted(events);
+            }
+            return;
+        }
         if self.caption_request == Some(request_id) {
             if value["error"] != "success" {
                 self.caption_request = None;
@@ -1210,6 +1306,7 @@ impl PlaybackState {
         }
         match value["event"].as_str() {
             Some("seek") if self.loaded && self.current == self.desired => {
+                self.video_recovery.expect_picture(now);
                 self.restarted = false;
                 if let Some(seek) = &mut self.seek
                     && seek.phase == SeekPhase::Start
@@ -1226,7 +1323,9 @@ impl PlaybackState {
                     seek.phase = SeekPhase::PositionRequest;
                 }
             }
+            Some("video-reconfig") => self.video_recovery.cancel_check(),
             Some("start-file") => {
+                self.video_recovery = VideoRecovery::Idle;
                 self.file_active = true;
                 self.advancing_to = None;
                 self.loaded = false;
@@ -1371,7 +1470,7 @@ impl PlaybackState {
             Some("eof") if self.plays_live() => resume,
             // libmpv also calls a truncated download EOF. Leave room for
             // duration rounding and a user's seek to the end of the track.
-            Some("eof") if end_position + 5. < self.duration? => resume,
+            Some("eof") if end_position + END_MARGIN_SECONDS < self.duration? => resume,
             _ => None,
         }
     }
@@ -1644,6 +1743,14 @@ impl PlaybackState {
                     self.hold_position_after_speed_change = false;
                 }
                 let prev_position = self.position.replace(seconds);
+                // With separate streams, audio can advance past the last video packet.
+                if self.video_recovery == VideoRecovery::Idle
+                    && let Some(end) = self.buffered
+                    && seconds > end + VIDEO_LAG_SECONDS
+                    && prev_position.is_some_and(|at| at <= end + VIDEO_LAG_SECONDS)
+                {
+                    self.video_recovery = VideoRecovery::CheckAt(now);
+                }
                 let high_res = self.high_res_position || seconds < EARLY_TRACK_HIGH_RES_SECONDS;
                 let jumped = prev_position
                     .is_some_and(|prev| (seconds - prev).abs() >= POSITION_JUMP_SECONDS);
@@ -1840,6 +1947,65 @@ pub(super) mod tests {
             self.message(json!({"request_id":check["request_id"],"error":"success","data":true}));
             self.state.write_seek(socket).unwrap();
             socket_message(mpv)
+        }
+    }
+
+    #[test]
+    fn report_missing_video_only_when_it_ends_before_buffered_audio() {
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut connection = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        let mut check = |playback: &mut Playback| {
+            playback
+                .state
+                .request_video_cache(&mut connection, Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            let command = socket_message(&mut mpv);
+            assert_eq!(
+                command["command"],
+                json!(["get_property", "demuxer-cache-state"])
+            );
+            command["request_id"].clone()
+        };
+        let audio = json!({"type":"audio","cache-end":74.});
+        playback.time_pos(1, 4.);
+        playback.message(json!({"event":"property-change","name":"demuxer-cache-time","data":4.9}));
+        playback.time_pos(1, 6.5);
+        while let Ok(event) = playback.received.try_recv() {
+            assert!(matches!(
+                event,
+                PlayerEvent::Position { .. } | PlayerEvent::Buffered { .. }
+            ));
+        }
+        let id = check(&mut playback);
+        playback.message(json!({"request_id":id, "error":"success", "data":{
+            "eof":true, "ts-per-stream":[{"type":"video","cache-end":4.9},audio]
+        }}));
+        assert!(matches!(
+            playback.received.try_recv(),
+            Ok(PlayerEvent::VideoStreamInterrupted { track_id: 1 })
+        ));
+        assert!(playback.received.is_empty());
+
+        // A slow response and a check overtaken by the first picture are harmless.
+        for (eof, picture) in [(false, false), (true, true), (true, false)] {
+            let mut playback = Playback::with_loaded_track(true);
+            playback.message(json!({"event":"seek"}));
+            let id = check(&mut playback);
+            if picture {
+                playback.message(json!({"event":"video-reconfig"}));
+            }
+            playback.message(json!({"request_id":id, "error":"success", "data":{
+                "eof":eof, "ts-per-stream":[audio]
+            }}));
+            if eof && !picture {
+                assert!(matches!(
+                    playback.received.try_recv(),
+                    Ok(PlayerEvent::VideoStreamInterrupted { track_id: 1 })
+                ));
+            }
+            assert!(playback.received.is_empty());
         }
     }
 

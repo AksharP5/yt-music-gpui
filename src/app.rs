@@ -289,7 +289,7 @@ pub struct Music {
     window_buttons: f32,
     #[cfg(target_os = "macos")]
     window_drag: bool,
-    video_error: Option<String>,
+    video_error: Option<video::VideoError>,
     /// Whether the last click was on the player's video or cover, so a second one is a
     /// double click on it.
     media_clicked: bool,

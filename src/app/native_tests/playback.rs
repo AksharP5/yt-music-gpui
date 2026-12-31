@@ -1555,6 +1555,62 @@ fn account_listening_stops_after_a_failed_start_and_survives_renewal() -> Result
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn retry_video_preserves_the_paused_position_after_the_picture_drops() -> Result<()> {
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, requests) = record_play_requests();
+        let track_id = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.player = Some(player);
+            view.library
+                .queue
+                .replace(continuation_page(0..2, None).tracks(), 0);
+            view.library.video = true;
+            view.player_open = true;
+            view.play_current_at(Some(31.), true, crate::watch::WatchMode::Details, cx);
+            let track_id = view.active_id.unwrap();
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id,
+                    paused: true,
+                    captions: false,
+                    live: false,
+                },
+                cx,
+            );
+            view.player_event(PlayerEvent::VideoStreamInterrupted { track_id }, cx);
+            track_id
+        });
+        ui.frame().await;
+        assert_eq!(requests(), [(31., true)], "Keep the original paused stream");
+        let retry = ui.update(|view, _, _| {
+            let center = view.player_page.video_bounds.get().unwrap().center();
+            point(center.x, center.y + px(25.))
+        });
+        ui.click(retry, gpui::MouseButton::Left);
+        ui.frame().await;
+        assert!(
+            requests().is_empty(),
+            "Retry must not replace the audio stream"
+        );
+        ui.update(|view, _, cx| {
+            assert!(view.video_error.is_none());
+            assert_eq!(view.active_id, Some(track_id));
+            assert!(view.playback.is_paused());
+            assert_eq!(view.playback_position(), 31.);
+            view.next(false, cx);
+            view.player_event(PlayerEvent::VideoStreamInterrupted { track_id }, cx);
+            assert!(
+                view.video_error.is_none(),
+                "A late error must not cover the next song"
+            );
+        });
+    })
+}
+
 /// A long stream can drop more than once. Each drop after real progress reopens it.
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
