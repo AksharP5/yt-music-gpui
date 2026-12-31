@@ -11,10 +11,13 @@ const STALL: Duration = Duration::from_secs(3);
 /// After a longer wait the song comes back paused, so music never starts unexpectedly.
 const RESUME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Outage {
     /// This playback goes on once YouTube can be reached.
-    Waiting { track_id: u64, since: Instant },
+    Waiting {
+        track_id: u64,
+        since: Instant,
+        _pause: Task<()>,
+    },
     /// This playback started again after an outage. Another failed connection ends it.
     Resumed(u64),
 }
@@ -76,7 +79,7 @@ impl Music {
             return;
         }
         if !reachable {
-            self.wait_for_connection(track_id, cx);
+            self.wait_for_connection(track_id, Instant::now(), cx);
         } else if matches!(self.playback, Playback::Loaded { .. })
             && self.progressed_since_retry(self.position)
         {
@@ -94,10 +97,28 @@ impl Music {
         })
     }
 
-    pub(super) fn wait_for_connection(&mut self, track_id: u64, cx: &mut Context<Self>) {
+    pub(in crate::app) fn wait_for_connection(
+        &mut self,
+        track_id: u64,
+        since: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        // mpv can recover on its own before the next connection check. Pause
+        // the open stream at the deadline, even if we never have to reload it.
+        let deadline = cx
+            .background_executor()
+            .timer(RESUME_LIMIT.saturating_sub(since.elapsed()));
         self.outage = Some(Outage::Waiting {
             track_id,
-            since: Instant::now(),
+            since,
+            _pause: cx.spawn(async move |view, cx| {
+                deadline.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.active_id == Some(track_id) && !view.playback.is_paused() {
+                        view.toggle_play(cx);
+                    }
+                });
+            }),
         });
         self.connection_lost(cx);
         self.notify_playback(cx);
@@ -106,7 +127,9 @@ impl Music {
     /// When this playback began to wait for the connection, if it does.
     pub(super) fn waiting_since(&self, playback: u64) -> Option<Instant> {
         match self.outage {
-            Some(Outage::Waiting { track_id, since }) if track_id == playback => Some(since),
+            Some(Outage::Waiting {
+                track_id, since, ..
+            }) if track_id == playback => Some(since),
             _ => None,
         }
     }
