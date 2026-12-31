@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Open the player before Sway has a keyboard layout, then quit with Ctrl+Q."""
+"""Open the player before Sway has a keyboard layout, check the IME caret, then quit."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,13 +63,26 @@ with tempfile.TemporaryDirectory() as home, ExitStack() as children:
     def received(event):
         return any(b"wl_keyboard" in line and event in line for line in trace.read_bytes().splitlines())
 
+    def press(*keys):
+        subprocess.run(["wtype", "-s", "100", *keys], env=env, check=True, timeout=3)
+
+    def caret():
+        positions = re.findall(rb"\.set_cursor_rectangle\((-?\d+),", trace.read_bytes())
+        return int(positions[-1]) if positions else None
+
     try:
         wait_for(app, lambda: received(b".modifiers("), "keyboard modifiers")
         if received(b".keymap("):
             sys.exit("Sway sent the layout at startup. This run did not exercise a late keymap.")
         wait_for(app, lambda: b".attach(wl_buffer" in trace.read_bytes(), "the first frame")
-        subprocess.run(["wtype", "-s", "100", "-M", "ctrl", "-k", "q", "-m", "ctrl"],
-                       env=env, check=True, timeout=3)
+        press("-M", "ctrl", "-k", "k", "-m", "ctrl")
+        wait_for(app, lambda: caret() is not None, "the search caret")
+        start_x = caret()
+        press("-k", "a")
+        wait_for(app, lambda: caret() > start_x, "the IME to follow typed text")
+        press("-k", "Left")
+        wait_for(app, lambda: caret() == start_x, "the IME to follow the left arrow")
+        press("-M", "ctrl", "-k", "q", "-m", "ctrl")
         if app.wait(timeout=5) != 0:
             sys.exit(f"Player exited with {app.returncode}")
         if not received(b".keymap(") or not received(b".key("):
