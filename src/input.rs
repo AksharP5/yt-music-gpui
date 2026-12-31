@@ -10,8 +10,8 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ScrollEvent, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
-    div, fill, point, prelude::*, px, relative, size,
+    SharedString, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -82,6 +82,12 @@ const MAX_ROWS: usize = 5;
 
 const SEARCH_HINT: &str = "Search songs, albums, artists, podcasts";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditRun {
+    Typing,
+    Deleting,
+}
+
 struct EditState {
     content: SharedString,
     selection: Range<usize>,
@@ -100,8 +106,9 @@ pub struct SearchInput {
     /// Text and selection before each edit, newest last, for Undo and Redo.
     undo: Vec<EditState>,
     redo: Vec<EditState>,
-    /// Whether the last edit inserted text at the caret, so more typing joins its undo step.
-    typing: bool,
+    /// Consecutive typing or one held deletion key forms one undo step.
+    edit_run: Option<EditRun>,
+    activation: Option<Subscription>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     scroll: Point<Pixels>,
@@ -219,7 +226,8 @@ impl SearchInput {
             hide_marked_cursor: false,
             undo: Vec::new(),
             redo: Vec::new(),
-            typing: false,
+            edit_run: None,
+            activation: None,
             last_bounds: None,
             is_selecting: false,
             scroll: point(px(0.), px(0.)),
@@ -300,7 +308,7 @@ impl SearchInput {
         // As in a browser, text the app sets starts a new undo history.
         self.undo.clear();
         self.redo.clear();
-        self.typing = false;
+        self.edit_run = None;
         cx.notify();
     }
     /// Resume in another window without a suggestion preview or an unfinished IME edit.
@@ -313,7 +321,8 @@ impl SearchInput {
         if self.value() != typed {
             self.set_value(typed.to_owned(), cx);
         }
-        self.typing = false;
+        self.edit_run = None;
+        self.activation = None;
         self.is_selecting = false;
         self.last_bounds = None;
         self.rows = None;
@@ -322,6 +331,7 @@ impl SearchInput {
         cx.emit(InputEvent::Submit);
     }
     fn blur(&mut self, _: &Blur, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit_run = None;
         cx.emit(InputEvent::Blur);
     }
 
@@ -593,7 +603,12 @@ impl SearchInput {
             range = caret.min(target)..caret.max(target);
         }
         // Undo records the actual selection before we erase this range.
-        self.edit(self.marked_range.clone().unwrap_or(range), "", false, cx);
+        self.edit(
+            self.marked_range.clone().unwrap_or(range),
+            "",
+            Some(EditRun::Deleting),
+            cx,
+        );
     }
 
     fn on_mouse_down(
@@ -636,9 +651,9 @@ impl SearchInput {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = pasted(&text, self.multiline);
-            self.typing = false;
+            self.edit_run = None;
             self.replace_text_in_range(None, &text, window, cx);
-            self.typing = false;
+            self.edit_run = None;
         }
     }
 
@@ -681,16 +696,16 @@ impl SearchInput {
         self.selected_range = state.selection;
         self.selection_reversed = state.reversed;
         self.marked_range = None;
-        self.typing = false;
+        self.edit_run = None;
         self.goal_x = None;
         self.follow_caret = true;
         current
     }
 
-    /// Save the text before an edit. A run of typing and an IME composition each form
-    /// one step, as in a browser's text field.
-    fn remember(&mut self, join_typing: bool) {
-        if self.marked_range.is_some() || (join_typing && self.typing) {
+    fn remember(&mut self, run: Option<EditRun>) {
+        if self.marked_range.is_some()
+            || (run.is_some() && run == self.edit_run && self.selected_range.is_empty())
+        {
             return;
         }
         // Retyping the same text can leave a different selection for the next edit.
@@ -714,6 +729,7 @@ impl SearchInput {
                 .is_some_and(|state| state.content == self.content)
         {
             self.undo.pop();
+            self.edit_run = None;
         } else {
             self.redo.clear();
             cx.emit(InputEvent::Changed);
@@ -779,7 +795,7 @@ impl SearchInput {
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
-        self.typing = false;
+        self.edit_run = None;
         self.goal_x = None;
         self.follow_caret = true;
         cx.notify()
@@ -804,7 +820,7 @@ impl SearchInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.typing = false;
+        self.edit_run = None;
         self.goal_x = None;
         self.follow_caret = true;
         if self.selection_reversed {
@@ -831,7 +847,7 @@ impl SearchInput {
         &mut self,
         range: Range<usize>,
         text: &str,
-        insertion: bool,
+        run: Option<EditRun>,
         cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
         if self.read_only {
@@ -858,17 +874,23 @@ impl SearchInput {
             return None;
         }
         content.push_str(after);
-        self.remember(insertion && self.selected_range.is_empty());
+        self.remember(run);
         self.content = content.into();
-        self.typing = insertion;
+        self.edit_run = run;
         self.goal_x = None;
         self.follow_caret = true;
         self.selection_reversed = false;
         Some(inserted)
     }
 
-    fn edit(&mut self, range: Range<usize>, text: &str, insertion: bool, cx: &mut Context<Self>) {
-        let Some(inserted) = self.replace(range, text, insertion, cx) else {
+    fn edit(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        run: Option<EditRun>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(inserted) = self.replace(range, text, run, cx) else {
             return;
         };
         self.selected_range = inserted.end..inserted.end;
@@ -952,8 +974,8 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let insertion = range_utf16.is_none() && !new_text.is_empty();
-        self.edit(self.edit_range(range_utf16), new_text, insertion, cx);
+        let run = (range_utf16.is_none() && !new_text.is_empty()).then_some(EditRun::Typing);
+        self.edit(self.edit_range(range_utf16), new_text, run, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -968,11 +990,11 @@ impl EntityInputHandler for SearchInput {
         // replaced is now gone, with no commit event to tell the field's owner.
         if new_text.is_empty() {
             if self.marked_range.is_some() || range_utf16.is_some() {
-                self.edit(self.edit_range(range_utf16), "", false, cx);
+                self.edit(self.edit_range(range_utf16), "", None, cx);
             }
             return;
         }
-        let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text, false, cx) else {
+        let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text, None, cx) else {
             return;
         };
         // A Wayland input method can ask the field to hide its caret while
@@ -1819,6 +1841,13 @@ impl Element for TextElement {
 
 impl Render for SearchInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Releasing a key in another field or workspace sends no KeyUp here.
+        if !self.focus_handle.is_focused(window) {
+            self.edit_run = None;
+        }
+        self.activation.get_or_insert_with(|| {
+            cx.observe_window_activation(window, |input, _, _| input.edit_run = None)
+        });
         div()
             .id("text-field")
             .role(if self.multiline {
@@ -1838,6 +1867,11 @@ impl Render for SearchInput {
             })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
+            .on_key_up(cx.listener(|input, _, _, _| {
+                if input.edit_run == Some(EditRun::Deleting) {
+                    input.edit_run = None;
+                }
+            }))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
