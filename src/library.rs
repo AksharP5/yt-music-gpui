@@ -764,6 +764,37 @@ struct Progress {
     checkpoint_id: u64,
     positions: crate::listening::ResumePositions,
     last_position: Option<LastPosition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<Selection>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Selection {
+    index: usize,
+    recent: SharedTracks,
+}
+
+impl Library {
+    // A checkpoint can replace the selection, history and resume positions.
+    // The library file must still describe everything else. The shared lists
+    // detach on edit, including when just one song's details change.
+    fn can_checkpoint_selection(&self, saved: &Self) -> bool {
+        let queue = &self.queue;
+        let previous = &saved.queue;
+        queue.current().is_some()
+            && Arc::ptr_eq(&queue.tracks, &previous.tracks)
+            && Arc::ptr_eq(&self.liked.tracks, &saved.liked.tracks)
+            && Arc::ptr_eq(&self.saved, &saved.saved)
+            && queue.incomplete == previous.incomplete
+            && queue.playing_from == previous.playing_from
+            && queue.playlist == previous.playlist
+            && queue.shuffled == previous.shuffled
+            && queue.placed == previous.placed
+            && queue.collection == previous.collection
+            && queue.source == previous.source
+            && queue.chips == previous.chips
+            && Preferences::from(self) == Preferences::from(saved)
+    }
 }
 
 impl Store {
@@ -844,10 +875,15 @@ impl Store {
                     self.recovered_progress = true;
                     library.positions = progress.positions;
                     library.last_position = progress.last_position;
+                    if let Some(selection) = progress.selection
+                        && library.queue.select(selection.index)
+                    {
+                        library.recent = selection.recent;
+                    }
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => eprintln!("Could not restore the last podcast checkpoint: {error}"),
+                Err(error) => eprintln!("Could not restore the last playback checkpoint: {error}"),
             }
         }
         Ok(library)
@@ -882,18 +918,27 @@ impl Store {
         if let Err(error) = fs::remove_file(self.progress_path())
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!("Could not remove the previous podcast checkpoint: {error}");
+            eprintln!("Could not remove the previous playback checkpoint: {error}");
         }
         Ok(checkpoint_id)
     }
 
-    fn save_progress(&self, library: &Library, checkpoint_id: u64) -> Result<()> {
+    fn save_progress(
+        &self,
+        library: &Library,
+        checkpoint_id: u64,
+        selection: Option<usize>,
+    ) -> Result<()> {
         Self::write(
             &self.progress_path(),
             &Progress {
                 checkpoint_id,
                 positions: library.positions.clone(),
                 last_position: library.last_position.clone(),
+                selection: selection.map(|index| Selection {
+                    index,
+                    recent: library.recent.clone(),
+                }),
             },
         )
     }
@@ -966,7 +1011,7 @@ struct SaveRequest {
     snapshot: Option<Box<Library>>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
-    // Only an isolated periodic update may leave the full library untouched.
+    // A periodic update may leave the full library untouched.
     periodic: bool,
     when: SaveWhen,
 }
@@ -1111,9 +1156,10 @@ impl LibraryWriter {
             .spawn(move || {
                 let mut current = initial;
                 let mut checkpoint_id = None;
+                let mut checkpointed_index = None;
                 let mut save_failed = false;
                 loop {
-                    let request = {
+                    let (request, closing) = {
                         let mut pending = worker_queue
                             .pending
                             .lock()
@@ -1142,16 +1188,30 @@ impl LibraryWriter {
                             }
                             break;
                         }
-                        let Some(request) = pending.request.take() else {
-                            break;
-                        };
-                        request
+                        match pending.request.take() {
+                            Some(request) => (request, pending.closed),
+                            // Fold the last selection into library.json on a clean quit.
+                            None if checkpointed_index.is_some() => (SaveRequest::default(), true),
+                            None => break,
+                        }
                     };
-                    let progress_only = request.periodic
+                    let mut checkpoint = request.periodic
                         && request.snapshot.is_none()
                         && request.preferences.is_none();
                     let mut dirty = request.snapshot.is_some();
                     if let Some(snapshot) = request.snapshot {
+                        if !closing
+                            && checkpoint_id.is_some()
+                            && matches!(request.when, SaveWhen::AfterInput(_))
+                            && request.preferences.is_none()
+                            && current
+                                .as_ref()
+                                .is_some_and(|saved| snapshot.can_checkpoint_selection(saved))
+                        {
+                            // The next periodic bookmark must carry this selection too.
+                            checkpointed_index = snapshot.queue.index;
+                            checkpoint = true;
+                        }
                         current = Some(*snapshot);
                     }
                     let library = match &mut current {
@@ -1177,14 +1237,15 @@ impl LibraryWriter {
                     if !dirty && !save_failed && matches!(request.when, SaveWhen::AfterInput(_)) {
                         continue;
                     }
-                    if progress_only && let Some(id) = checkpoint_id {
-                        match store.save_progress(library, id) {
+                    if checkpoint && let Some(id) = checkpoint_id {
+                        match store.save_progress(library, id, checkpointed_index) {
                             Ok(()) => continue,
                             Err(error) => eprintln!(
                                 "Saving the full library after a checkpoint failed: {error:#}"
                             ),
                         }
                     }
+                    checkpointed_index = None;
                     match save(&store, library) {
                         Ok(id) => {
                             checkpoint_id = id;
@@ -1657,6 +1718,74 @@ mod tests {
             "shutdown must write a pending checkpoint"
         );
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn track_changes_recover_the_selected_occurrence_and_history_until_quit() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("library.json");
+        let (store, mut library) = Store::open(path.clone())?;
+        let progress = store.progress_path();
+        let (writer, errors) = LibraryWriter::new(store);
+        let wait_for = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready() {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for the library writer"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mut episode = track("episode");
+        episode.details.episode = Some(Box::default());
+        library
+            .queue
+            .replace([episode.clone(), track("song"), episode.clone()], 1);
+        writer.save(&library);
+        wait_for(&|| path.exists());
+        let original = fs::read(&path)?;
+
+        library.queue.select(2);
+        library.record_play(&episode);
+        writer.save_after_input(&library);
+        wait_for(&|| progress.exists());
+        let (_, recovered) = Store::open(path.clone())?;
+        assert_eq!(recovered.queue.index, Some(2));
+        assert_eq!(recovered.recent[0].id, "episode");
+
+        library.positions.set("guest", &episode, 30., 3600., false);
+        writer.save_progress(&library);
+        wait_for(&|| {
+            Store::open(path.clone())
+                .is_ok_and(|(_, saved)| saved.positions.get("guest", &episode) == 30.)
+        });
+        assert_eq!(fs::read(&path)?, original);
+        let (_, recovered) = Store::open(path.clone())?;
+        assert_eq!(recovered.queue.index, Some(2));
+        assert_eq!(recovered.recent[0].id, "episode");
+
+        drop(writer);
+        assert!(errors.is_empty());
+        assert!(!progress.exists());
+        let saved: Library = serde_json::from_slice(&fs::read(path)?)?;
+        assert_eq!(saved.queue.index, Some(2));
+        assert_eq!(saved.recent[0].id, "episode");
+        assert_eq!(saved.positions.get("guest", &episode), 30.);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_queue_source_or_song_details_requires_a_full_save() {
+        let mut saved = Library::new();
+        saved.queue.replace([track("one"), track("two")], 0);
+        let mut selected = saved.clone();
+        selected.queue.select(1);
+        let mut different_source = selected.clone();
+        different_source.queue.playing_from = Some("Another playlist".into());
+        assert!(!different_source.can_checkpoint_selection(&saved));
+        selected.queue.track_mut(1).title = "Corrected title".into();
+        assert!(!selected.can_checkpoint_selection(&saved));
     }
 
     #[test]

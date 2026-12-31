@@ -241,7 +241,7 @@ impl CollectionPlayback {
 
 /// Only public request fields and consumed track IDs, never continuation tokens,
 /// visitor data or credentials. Queue edits do not change the consumed source.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SavedSource {
     target: SavedTarget,
     loaded: Arc<Vec<String>>,
@@ -276,7 +276,7 @@ impl SavedSource {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum SavedTarget {
     Browse(String),
     Watch(WatchTarget),

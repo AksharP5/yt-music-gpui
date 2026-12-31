@@ -51,6 +51,8 @@ Playback sockets and the extractor live in a private directory under `$XDG_RUNTI
 
 Skipping tracks changes the selection immediately. Guest History adds each song when playback starts. The library writer groups these changes into one save after 200 ms without further input. Quitting flushes pending changes. An abrupt exit during a burst of skips can lose the latest selection and History entries. Episode bookmarks and explicit library edits keep their earlier save deadlines.
 
+Once the writer has saved the full library, moving through an unchanged queue can save its index and guest History alongside resume positions in `library.progress.json`. The player recovers this file only when its checkpoint ID matches `library.json`. A clean quit folds the selection and History back into the library for older versions. If copying a running profile, keep both files together.
+
 If the app can't read an existing `library.json`, it leaves the file untouched and shows a warning until you dismiss it. Hover over the warning for details. Guest likes, queue edits and preference changes last until you quit.
 
 If a song still won't open after a retry, the app stops mpv and keeps that song selected, even if mpv already started the next one.
