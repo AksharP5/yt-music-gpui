@@ -100,6 +100,12 @@ impl Music {
             // The song waiting for the connection must not start when it returns.
             let intent = pending.intent_mut();
             intent.playback = intent.playback.with_pause(true);
+        } else if let Some(AccountOperation::RefreshFailed {
+            resume: Some(intent),
+        }) = &mut self.account_operation
+        {
+            // A later account edit can retry playback even while the player shows Stopped.
+            intent.set_paused(true);
         }
     }
 
