@@ -4741,6 +4741,15 @@ fn playback_state_machines_clear_empty_player_open_can_pause_chip_and_reload() -
             "a play deferred by account recovery must accept the desktop's Pause"
         );
         ui.update(|view, _, _| {
+            view.playback = Playback::Stopped;
+            view.publish_desktop();
+        });
+        assert!(mpris.get_property::<bool>("CanPlay").unwrap());
+        assert!(
+            !mpris.get_property::<bool>("CanPause").unwrap(),
+            "while stopped, the desktop can retry Play but cannot pause the reconnect"
+        );
+        ui.update(|view, _, _| {
             view.account_operation = None;
         });
     })

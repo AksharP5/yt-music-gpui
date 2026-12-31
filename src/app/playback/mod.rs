@@ -218,16 +218,6 @@ impl PendingAdvance {
         }
     }
 
-    pub(in crate::app) fn is_active(self) -> bool {
-        !matches!(
-            self,
-            Self::Queue {
-                failed_at: Some(_),
-                ..
-            }
-        )
-    }
-
     pub(in crate::app) fn is_autoplay(self) -> bool {
         matches!(self, Self::Autoplay(_))
     }
@@ -446,6 +436,7 @@ impl Playback {
                 full_lookup,
             },
             Self::Loaded { buffering, .. } => Self::Loaded { paused, buffering },
+            Self::Stopped if paused => Self::Stopped,
             Self::Stopped => Self::Loaded {
                 paused,
                 buffering: false,
@@ -501,18 +492,40 @@ pub(in crate::app) enum PlaybackIntent {
     },
 }
 impl PlaybackIntent {
-    pub(in crate::app) fn is_paused(&self) -> bool {
+    pub(in crate::app) fn waiting_playback(&self) -> Playback {
         match self {
-            Self::Track(track) => track.paused,
-            Self::Advance(intent) => intent.playback.is_paused(),
-            Self::Queue { paused, .. } => *paused,
+            Self::Advance(intent) => intent.waiting_playback(),
+            Self::Track(PlaybackResume {
+                paused, advance, ..
+            })
+            | Self::Queue {
+                paused, advance, ..
+            } => advance.map_or_else(
+                || Playback::loading(*paused),
+                QueueAdvance::waiting_playback,
+            ),
         }
     }
+
     pub(in crate::app) fn set_paused(&mut self, paused: bool) {
-        match self {
-            Self::Advance(intent) => intent.playback = intent.playback.with_pause(paused),
-            Self::Track(track) => track.paused = paused,
-            Self::Queue { paused: queue, .. } => *queue = paused,
+        let advance = match self {
+            Self::Advance(intent) => Some(intent),
+            Self::Track(PlaybackResume {
+                paused: start,
+                advance,
+                ..
+            })
+            | Self::Queue {
+                paused: start,
+                advance,
+                ..
+            } => {
+                *start = paused;
+                advance.as_mut()
+            }
+        };
+        if let Some(intent) = advance {
+            intent.playback = intent.playback.with_pause(paused);
         }
     }
 }
@@ -615,7 +628,9 @@ impl Music {
         if let Some(resume) = self.deferred_track() {
             let position = seconds.max(0.);
             resume.position = Some(position);
-            resume.advance = None;
+            if let Some(advance) = resume.advance.take() {
+                resume.paused = advance.playback.is_paused();
+            }
             self.position = position;
             self.notify_playback(cx);
             return;
@@ -1318,15 +1333,14 @@ impl Music {
         {
             if let Some(intent) = resume {
                 // Reconnecting failed, so the player shows Play.
-                let paused = self.playback != Playback::Stopped && !intent.is_paused();
-                intent.set_paused(paused);
+                intent.set_paused(self.playback.toggled().is_paused());
             } else if self.library.queue.current().is_some() {
                 self.play_current(cx);
                 return;
             }
-            self.playback = resume.as_ref().map_or(Playback::Stopped, |intent| {
-                Playback::loading(intent.is_paused())
-            });
+            self.playback = resume
+                .as_ref()
+                .map_or(Playback::Stopped, PlaybackIntent::waiting_playback);
             self.finish_deferred_playback_input(cx);
             return;
         }

@@ -1111,7 +1111,7 @@ impl Music {
                 Some(PlaybackIntent::Advance(pending)) => *pending = intent,
                 None => *resume = Some(PlaybackIntent::Advance(intent)),
             }
-            self.playback = Playback::loading(playback.is_paused());
+            self.playback = intent.waiting_playback();
             self.stop_stream();
             self.finish_deferred_playback_input(cx);
             return;
