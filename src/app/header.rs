@@ -133,7 +133,7 @@ impl Music {
         // On search results the field stays open. Without a sidebar the guide
         // button is the only way to get back to Home with a mouse.
         let search = matches!(self.route, Route::Search(_));
-        let narrow = width < 936.;
+        let narrow = width < crate::search_box::NARROW_BELOW;
         let expanded = narrow && (search || self.search_open);
         let mobile_search = expanded && width < MINI_GUIDE_FROM;
         let keep_guide = mobile_search && search;
@@ -454,14 +454,21 @@ impl Music {
     /// Focus the search field, first opening it from its button in a narrow window.
     pub(in crate::app) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.guide_drawer = false;
-        let narrow = f32::from(window.viewport_size().width) < 936.
-            && !matches!(self.route, Route::Search(_));
-        self.search_open = narrow;
-        self.search.update(cx, |search, cx| {
-            search.set_back(narrow, cx);
-            search.activate(window, cx);
-        });
+        self.fit_search(window, cx);
+        self.search
+            .update(cx, |search, cx| search.activate(window, cx));
         cx.notify();
+    }
+
+    /// Keep the focused field in the header when tiling changes its width.
+    pub(in crate::app) fn fit_search(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let expanded = window.viewport_size().width < px(crate::search_box::NARROW_BELOW)
+            && !matches!(self.route, Route::Search(_));
+        if self.search_open != expanded {
+            self.search_open = expanded;
+            self.search
+                .update(cx, |search, cx| search.set_back(expanded, cx));
+        }
     }
 
     /// Fold the narrow window's open search field back into its button.

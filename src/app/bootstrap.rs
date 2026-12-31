@@ -877,6 +877,9 @@ impl Music {
             if viewport != window.viewport_size() {
                 viewport = window.viewport_size();
                 view.cancel_drag(window, cx);
+                if view.search.read(cx).has_focus(window, cx) {
+                    view.fit_search(window, cx);
+                }
             }
             view.artwork.set_scale(window.scale_factor());
             view.window_bounds = Some(lifecycle::restorable_bounds(window, view.window_bounds));

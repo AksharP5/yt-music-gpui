@@ -1748,6 +1748,26 @@ fn tab_reaches_the_clear_button() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn typing_continues_in_search_when_the_window_narrows() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let window = ui.window;
+        open_search(window, ui.cx).await;
+        ui.key("a").await;
+        ui.key("shift-left").await;
+        ui.update(|_, window, _| window.resize(size(px(640.), px(600.))));
+        ui.frame().await;
+        ui.key("j").await;
+        assert_eq!(field(window, ui.cx), "j");
+        ui.update(|_, window, _| window.resize(size(px(1280.), px(600.))));
+        ui.frame().await;
+        ui.key("a").await;
+        assert_eq!(field(window, ui.cx), "ja");
+        assert!(search_focused(window, ui.cx));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn escape_or_tabbing_out_folds_the_narrow_search_field() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;

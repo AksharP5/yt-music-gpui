@@ -37,6 +37,7 @@ pub type RatingLookup = Box<dyn Fn(&Track, &App) -> Rating>;
 
 /// The web's search box: 480px wide, with the dropdown joined beneath it.
 pub(crate) const WIDTH: f32 = 480.;
+pub(crate) const NARROW_BELOW: f32 = 936.;
 const HEIGHT: f32 = 42.;
 /// Below 524px the web narrows the field to leave this much of the window.
 pub(crate) const WINDOW_MARGIN: f32 = 44.;
@@ -153,7 +154,8 @@ impl SearchBox {
             });
         let blur = cx.on_blur(&focus, window, |view, window, cx| {
             view.close(cx);
-            if view.back && !view.clear_focus.is_focused(window) {
+            // Tiling can deactivate the window without moving focus out of Search.
+            if view.back && !view.has_focus(window, cx) {
                 cx.emit(SearchBoxEvent::Collapse);
             }
         });
@@ -1138,7 +1140,7 @@ impl Render for SearchBox {
         // Below 936px this field only renders in the left header overlay, where
         // the web keeps its dark fill, hides the search icon until focused, and
         // shows a back button while focused.
-        let narrow = viewport < px(936.);
+        let narrow = viewport < px(NARROW_BELOW);
         // Song, video and collection rows use 16px text from the web's 1364px breakpoint.
         let large = viewport >= px(1364.);
         let open = self.dropdown_open(window, cx);
