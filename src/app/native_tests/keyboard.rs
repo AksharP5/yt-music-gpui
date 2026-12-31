@@ -2131,7 +2131,7 @@ fn quitting_during_a_volume_drag_keeps_the_last_level() -> anyhow::Result<()> {
             let track = music.page.tracks()[0].clone();
             music.library.queue.replace([track], 0);
             music.library.volume = 10.;
-            let (store, _) = Store::load().unwrap();
+            let (mut store, _) = Store::load().unwrap();
             store.save(&music.library).unwrap();
             music.store = Some(LibraryWriter::with_initial(store, music.library.clone()).0);
             cx.notify();

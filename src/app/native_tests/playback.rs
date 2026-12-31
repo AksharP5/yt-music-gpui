@@ -601,7 +601,7 @@ fn a_song_waiting_for_play_loads_its_player_page() -> Result<()> {
                     view.stop_playback(cx);
                     view.library.queue.replace(songs[..queue].to_vec(), 0);
                     if queue == 1 {
-                        let (store, _) = Store::open(library_path.clone()).unwrap();
+                        let (mut store, _) = Store::open(library_path.clone()).unwrap();
                         store.save(&view.library).unwrap();
                         view.store = Some(LibraryWriter::new(store).0);
                     }
@@ -716,7 +716,7 @@ fn now_playing_keeps_artist_links_missing_from_watch_details() -> Result<()> {
                 );
                 let scratch = tempfile::tempdir().unwrap();
                 let file = scratch.path().join("library.json");
-                let (store, _) = crate::library::Store::open(file.clone()).unwrap();
+                let (mut store, _) = crate::library::Store::open(file.clone()).unwrap();
                 store.save(&view.library).unwrap();
                 let (_, restored) = crate::library::Store::open(file).unwrap();
                 let restored = restored.queue.current().unwrap();
@@ -1164,7 +1164,7 @@ fn play_requests_use_the_latest_listening_position() -> Result<()> {
 
             // Check the actual checkpoint before a clean shutdown can replace it.
             for (seeks, expected) in [([28., 30.], Some(30.)), ([12., 0.], None)] {
-                let (store, _) = Store::load().unwrap();
+                let (mut store, _) = Store::load().unwrap();
                 store.save(&view.library).unwrap();
                 view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
                 for seconds in seeks {
@@ -4140,7 +4140,7 @@ fn desktop_speed_and_repeat_survive_quitting_before_the_player_replies() -> Resu
 
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
-            let (store, _) = Store::load().unwrap();
+            let (mut store, _) = Store::load().unwrap();
             store.save(&view.library).unwrap();
             view.store = Some(LibraryWriter::with_initial(store, view.library.clone()).0);
             let (player, commands) = crate::player::record_mpv_commands();
