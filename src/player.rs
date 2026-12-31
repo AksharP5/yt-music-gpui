@@ -923,22 +923,32 @@ impl VideoAttachment {
         self.deferred_update.replace(false)
     }
 
-    /// Detach before the window goes, since the renderer borrows its surface. Returns
-    /// whether the window can close now; otherwise it closes once cleanup drains.
+    /// The renderer borrows the window's surface. A window switch or close
+    /// must wait until the last renderer has let go of it.
+    pub fn detach_for_close(&self) -> Option<impl Future<Output = ()> + use<>> {
+        self.detach();
+        let completions = self.cleanup.borrow().clone();
+        if completions.iter().all(async_channel::Receiver::is_closed) {
+            return None;
+        }
+        Some(async move {
+            for completion in completions {
+                let _ = completion.recv().await;
+            }
+        })
+    }
+
+    /// Returns whether the window can close now; otherwise it closes once cleanup drains.
     pub fn close(&self, window: &mut Window, cx: &mut App) -> bool {
         if self.closing.replace(true) {
             return false;
         }
-        self.detach();
-        let completions = self.cleanup.borrow().clone();
-        if completions.iter().all(async_channel::Receiver::is_closed) {
+        let Some(ready) = self.detach_for_close() else {
             return true;
-        }
+        };
         window
             .spawn(cx, async move |cx| {
-                for completion in completions {
-                    let _ = completion.recv().await;
-                }
+                ready.await;
                 let _ = cx.update(|window, _| window.remove_window());
             })
             .detach();

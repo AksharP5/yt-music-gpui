@@ -664,6 +664,7 @@ impl Music {
             window_handle: None,
             window_visible: false,
             mini_player: None,
+            opening_mini: None,
             window_bounds: None,
             idle_quit: None,
             #[cfg(windows)]
