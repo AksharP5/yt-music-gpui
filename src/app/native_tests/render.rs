@@ -7164,19 +7164,31 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
             "sub-second lyrics line change must not redraw player bar"
         );
 
-        // A drag must reach rows outside the small range laid out around line 151.
-        ui.update(|music, _, cx| {
+        // Grab the thumb near line 151 of 200. Hold it past the usual three-second
+        // follow delay, then release it while the player page is closed.
+        let pane = ui.update(|music, _, _| music.player_page.lyrics_follow.list.viewport_bounds());
+        let thumb = point(pane.right() - px(5.), pane.top() + pane.size.height * 0.75);
+        let middle = point(thumb.x, pane.center().y);
+        ui.hover(thumb).await;
+        ui.press(thumb).await;
+        ui.drag_to(middle).await;
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(3300))
+            .await;
+        let reading = ui.update(|music, _, _| {
             let list = &music.player_page.lyrics_follow.list;
-            list.scrollbar_drag_started();
-            list.set_offset_from_scrollbar(point(px(0.), -list.max_offset_for_scrollbar().y / 2.));
-            list.scrollbar_drag_ended();
-            cx.notify();
+            let line = list.bounds_for_item(100).expect("middle line");
+            assert!(list.viewport_bounds().contains(&line.center()));
+            list.logical_scroll_top()
         });
-        ui.frame().await;
+        ui.key("q").await;
+        ui.release(middle);
+        ui.key("q").await;
+        ui.hover(pane.origin + point(px(12.), px(12.))).await;
         ui.update(|music, _, _| {
             let list = &music.player_page.lyrics_follow.list;
-            let middle = list.bounds_for_item(100).expect("middle line");
-            assert!(list.viewport_bounds().contains(&middle.center()));
+            assert_eq!(list.logical_scroll_top(), reading, "hover must not drag");
         });
 
         // 2. Virtualized 200-item grid_shelf + targeted content_view repaint on carousel scroll.
