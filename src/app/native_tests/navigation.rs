@@ -553,7 +553,7 @@ fn a_press_outside_a_song_menu_closes_it_and_still_acts() -> Result<()> {
                     let bounds = view.detail_list.state.bounds_for_item(item).unwrap();
                     let left = bounds.left() + super::row_left(view, window);
                     (
-                        point(left + px(16.), bounds.center().y),
+                        point(left + px(40.), bounds.center().y),
                         point(left + px(160.), bounds.center().y),
                     )
                 })
