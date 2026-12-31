@@ -10,8 +10,8 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ScrollEvent, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
-    div, fill, point, prelude::*, px, relative, size,
+    SharedString, Style, Subscription, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -108,6 +108,7 @@ pub struct SearchInput {
     redo: Vec<EditState>,
     /// Consecutive typing or one held deletion key forms one undo step.
     edit_run: Option<EditRun>,
+    activation: Option<Subscription>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     scroll: Point<Pixels>,
@@ -226,6 +227,7 @@ impl SearchInput {
             undo: Vec::new(),
             redo: Vec::new(),
             edit_run: None,
+            activation: None,
             last_bounds: None,
             is_selecting: false,
             scroll: point(px(0.), px(0.)),
@@ -320,6 +322,7 @@ impl SearchInput {
             self.set_value(typed.to_owned(), cx);
         }
         self.edit_run = None;
+        self.activation = None;
         self.is_selecting = false;
         self.last_bounds = None;
         self.rows = None;
@@ -1838,6 +1841,13 @@ impl Element for TextElement {
 
 impl Render for SearchInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Releasing a key in another field or workspace sends no KeyUp here.
+        if !self.focus_handle.is_focused(window) {
+            self.edit_run = None;
+        }
+        self.activation.get_or_insert_with(|| {
+            cx.observe_window_activation(window, |input, _, _| input.edit_run = None)
+        });
         div()
             .id("text-field")
             .role(if self.multiline {

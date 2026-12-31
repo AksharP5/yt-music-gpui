@@ -1274,7 +1274,14 @@ fn undo_restores_a_held_delete_in_one_step_and_keeps_taps_separate() -> anyhow::
                 })
             };
             ui.dispatch([press(false), press(true), press(true)]);
-            ui.dispatch([PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })]);
+            if key == "backspace" {
+                ui.dispatch([PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })]);
+            } else {
+                // Release Delete outside the field, then return without moving the caret.
+                ui.update(|music, window, cx| window.focus(&music.focus, cx));
+                ui.frame().await;
+                ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
+            }
             assert_eq!(field(window, ui.cx), after_hold);
             ui.key(key).await;
             assert_eq!(field(window, ui.cx), after_tap);
