@@ -3,7 +3,7 @@
 //! slides them up as a sheet under a small player bar, and the art shrinks into that bar.
 
 use super::*;
-use crate::app::player_bar::{hover_fill, repeat_control, shuffle_glyph};
+use crate::app::player_bar::{MobileBar, hover_fill, repeat_control, shuffle_glyph};
 
 /// The web's mobile page measures everything from the window's edges.
 const TOP_BAR: f32 = 64.;
@@ -83,8 +83,11 @@ impl Music {
     }
 
     /// Whether the art or video is in, or sliding into, the bar above the raised sheet.
-    pub(in crate::app) fn media_in_sheet_bar(&self) -> bool {
-        self.mobile_layout && self.player_open && self.sheet_openness() > 0.
+    pub(in crate::app) fn media_in_sheet_bar(&self, window: &Window) -> bool {
+        self.mobile_layout
+            && self.player_open
+            && self.sheet_openness() > 0.
+            && !self.is_player_fullscreen(window)
     }
 
     pub(super) fn mobile_player_page(
@@ -205,7 +208,7 @@ impl Music {
                     .opacity(open)
                     // Over a video the page already paints around the thumbnail's hole.
                     .when(!media.video, |bar| bar.bg(theme.bg))
-                    .child(self.mobile_player_bar(true, cx)),
+                    .child(self.mobile_player_bar(MobileBar::Sheet, cx)),
             );
         }
         page = page.child(media_box);

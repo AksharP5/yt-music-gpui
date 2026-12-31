@@ -676,6 +676,15 @@ impl Music {
             240.
         }
     }
+
+    pub(in crate::app) fn has_player_bar(&self, width: f32, fullscreen: bool) -> bool {
+        // The narrow player page has its own controls. In full screen only the media remains.
+        self.library.queue.current().is_some()
+            && (fullscreen
+                || width >= MOBILE_BELOW
+                || !self.player_open
+                || self.player_slide.is_some())
+    }
 }
 
 /// Embeds `view` laid out at `style`, cached until it changes. While assistive technology
@@ -799,11 +808,10 @@ impl Render for Music {
         let height: f32 = window.viewport_size().height.into();
         let mobile = width < MOBILE_BELOW;
         self.mobile_layout = mobile;
-        // Below 616px the open page covers the player bar, so the bar goes once it settles.
         let player_page = page_open && self.player_slide.is_none();
-        let has_player = self.library.queue.current().is_some() && !(mobile && player_page);
         let fullscreen_overlay = self.fullscreen_video_overlay(window);
         let fullscreen = player_page && self.is_player_fullscreen(window);
+        let has_player = self.has_player_bar(width, fullscreen);
         if !fullscreen {
             self.player_page.pointer_out = false;
         }
@@ -1328,11 +1336,7 @@ impl Render for ToastView {
         };
         self.had_toast = true;
         let width: f32 = window.viewport_size().width.into();
-        let mobile = width < MOBILE_BELOW;
-        let page_open = music.player_open && music.library.queue.current().is_some();
-        let has_player = music.library.queue.current().is_some()
-            && !(mobile && page_open && music.player_slide.is_none());
-        let player_height = if has_player {
+        let player_height = if music.has_player_bar(width, music.is_player_fullscreen(window)) {
             player_bar_height(width, music.fullscreen_video_overlay(window))
         } else {
             0.

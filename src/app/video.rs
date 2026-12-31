@@ -174,7 +174,7 @@ impl Music {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         // Above the raised mobile sheet the media is the bar's thumbnail, without controls.
-        let thumb = self.media_in_sheet_bar();
+        let thumb = self.media_in_sheet_bar(window);
         let media = media
             .group("player-media")
             .relative()
@@ -307,7 +307,7 @@ impl Music {
         let current = self.library.queue.current();
         let sliding = self.player_slide.is_some();
         // Above the raised mobile sheet the video is the bar's thumbnail, without controls.
-        let thumb = self.media_in_sheet_bar();
+        let thumb = self.media_in_sheet_bar(window);
         let native = !sliding
             && self.active_id.is_some()
             && self.playback != Playback::Stopped

@@ -2511,6 +2511,11 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
             let list = view.player_page.queue_scroll.0.borrow().last_item_size;
             let rows = view.up_next_layout().rows() as f32;
             assert_eq!(list.map(|size| size.contents.height / rows), Some(px(64.)));
+            assert!(!view.player_bar_shown, "The sheet has its own play button");
+            assert!(
+                view.has_player_bar(width, true),
+                "Full screen hides the sheet and needs the playback controls back"
+            );
         });
         ui.click(point(px(width / 2.), px(32.)), MouseButton::Left);
         ui.frame().await;
