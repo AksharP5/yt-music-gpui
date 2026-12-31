@@ -826,6 +826,12 @@ impl PauseSync {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SpeedChange {
+    WaitingForProgress,
+    ResumeAt(f64),
+}
+
 #[derive(Default)]
 pub(super) struct PlaybackState {
     pub(super) file_active: bool,
@@ -841,7 +847,7 @@ pub(super) struct PlaybackState {
     pub(super) upcoming_start: f64,
     pub(super) drain_audio: bool,
     pub(super) position: Option<f64>,
-    pub(super) hold_position_after_speed_change: bool,
+    pub(super) speed_change: Option<SpeedChange>,
     pub(super) duration: Option<f64>,
     pub(super) seekable: bool,
     pub(super) paused: bool,
@@ -936,7 +942,7 @@ impl PlaybackState {
         let steady = self.restarted
             && !self.paused
             && !self.high_res_position
-            && !self.hold_position_after_speed_change
+            && self.speed_change.is_none()
             && self.seek.is_none()
             && self.next_seek.is_none()
             && self.last_position.is_some_and(|last| {
@@ -1012,8 +1018,13 @@ impl PlaybackState {
         speed: PlaybackSpeed,
         connection: &mut MpvConnection,
     ) -> Result<()> {
-        self.hold_position_after_speed_change =
-            self.loaded_track().is_some() && self.position.is_some();
+        self.speed_change = self.loaded_track().and(self.position).map(|position| {
+            if self.paused && self.pause_sync == PauseSync::Synced && self.seekable {
+                SpeedChange::ResumeAt(position)
+            } else {
+                SpeedChange::WaitingForProgress
+            }
+        });
         connection.command(speed_command(speed), None)
     }
 
@@ -1022,6 +1033,14 @@ impl PlaybackState {
         paused: bool,
         connection: &mut MpvConnection,
     ) -> Result<()> {
+        // mpv still has audio queued at the old speed. Refill once on Play,
+        // even if the user changed speed several times while paused.
+        if !paused && let Some(SpeedChange::ResumeAt(at)) = self.speed_change {
+            self.speed_change = Some(SpeedChange::WaitingForProgress);
+            if self.seekable && self.seek.is_none() && self.next_seek.is_none() {
+                connection.command(json!(["seek", at, "absolute+exact"]), None)?;
+            }
+        }
         self.pause_revision += 1;
         self.paused = paused;
         self.pause_sync = if self.loaded_track().is_some() {
@@ -1189,7 +1208,7 @@ impl PlaybackState {
         if matches!(self.position_clock, PositionClock::Sampling(_)) {
             self.position_clock = PositionClock::Seconds;
         }
-        self.hold_position_after_speed_change = false;
+        self.speed_change = None;
         self.last_position = None;
         self.last_buffered = None;
         self.buffered = None;
@@ -1764,12 +1783,12 @@ impl PlaybackState {
         // mpv recalculates the duration of buffered audio at the new
         // speed. Ignore the resulting clock shift until playback moves
         // forward or a seek supplies a fresh position.
-        let speed_changed = self.hold_position_after_speed_change;
+        let speed_changed = self.speed_change.is_some();
         if speed_changed {
             if self.paused || self.position.is_some_and(|at| seconds <= at) {
                 return;
             }
-            self.hold_position_after_speed_change = false;
+            self.speed_change = None;
         }
         let prev_position = self.position.replace(seconds);
         // With separate streams, audio can advance past the last video packet.
@@ -3056,6 +3075,42 @@ pub(super) mod tests {
             })
             .collect();
         assert_eq!(positions, [60.01, 60.06, 60.10, 60.12, 60.15]);
+    }
+
+    #[test]
+    fn resuming_after_speed_changes_refills_from_the_pause_unless_the_user_sought() {
+        for seek in [false, true] {
+            let mut playback = Playback::with_loaded_track(true);
+            playback.state.seekable = true;
+            playback.state.paused = true;
+            playback.time_pos(1, 12.25);
+            let (client, mut mpv) = IpcStream::pair().unwrap();
+            mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut connection = MpvConnection::new(client);
+            for rate in [0.5, 2.] {
+                let speed = PlaybackSpeed::try_from(rate).unwrap();
+                playback.state.set_speed(speed, &mut connection).unwrap();
+                assert_eq!(
+                    socket_message(&mut mpv)["command"],
+                    json!(["set_property", "speed", rate])
+                );
+                playback.time_pos(1, 12.55);
+            }
+            if seek {
+                playback.seek(2, 50.);
+            }
+            playback.state.set_paused(false, &mut connection).unwrap();
+            if !seek {
+                assert_eq!(
+                    socket_message(&mut mpv)["command"],
+                    json!(["seek", 12.25, "absolute+exact"])
+                );
+            }
+            assert_eq!(
+                socket_message(&mut mpv)["command"],
+                json!(["set_property", "pause", false])
+            );
+        }
     }
 
     #[test]
