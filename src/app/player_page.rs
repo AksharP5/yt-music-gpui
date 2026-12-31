@@ -74,9 +74,6 @@ const LYRICS_OVERDRAW: f32 = 320.;
 const PLAIN_GROUP: usize = 10;
 // On short songs the extra list layouts cost more than drawing the whole text.
 const PLAIN_DIRECT_LINES: usize = 80;
-/// Approximate single-line height (28px line-height + 12px vertical padding) used
-/// when jumping across unlaid-out lines far from the current viewport.
-const TIMED_LYRIC_ESTIMATE: f32 = 40.;
 
 impl LyricsFollow {
     fn new(lyrics: Option<&song_text::Lyrics>) -> Self {
@@ -1579,34 +1576,24 @@ impl Music {
         if follow.resume.is_none() && item_count > 0 {
             let target_line = current.unwrap_or(0).min(item_count - 1);
             let pane = follow.list.viewport_bounds();
-            let pane_h = f32::from(pane.size.height);
-            if resized {
-                if follow.request_layout_retry() {
-                    window.request_animation_frame();
-                }
-            } else if pane_h <= 0. {
-                let lead = ((f32::from(viewport.height) / 3.) / TIMED_LYRIC_ESTIMATE)
-                    .floor()
-                    .max(0.) as usize;
-                follow.list.scroll_to(ListOffset {
-                    item_ix: target_line.saturating_sub(lead),
-                    offset_in_item: px(0.),
-                });
-                if follow.request_layout_retry() {
-                    window.request_animation_frame();
-                }
-            } else if let Some(line) = follow.list.bounds_for_item(target_line) {
+            if !resized
+                && let Some(line) = follow.list.bounds_for_item(target_line)
+                && line.top() < pane.bottom()
+            {
                 follow.layout_retry = false;
-                // Keep the playing line a third of the way down, with the lines before it in view.
-                let desired_top = pane.top() + pane.size.height / 3.;
-                let delta = line.top() - desired_top;
+                // Leave context above the playing line without clipping it below the pane.
+                // Only the leading overdraw is guaranteed to be measured after a jump.
+                let lead = (pane.size.height / 3.)
+                    .min(px(LYRICS_OVERDRAW))
+                    .min((pane.size.height - line.size.height).max(px(0.)));
+                let delta = line.top() - pane.top() - lead;
                 if delta.abs() > px(1.) {
                     follow.list.scroll_by(delta);
                 }
             } else {
-                let lead = ((pane_h / 3.) / TIMED_LYRIC_ESTIMATE).floor().max(0.) as usize;
+                // Anchor the cue itself. Even one preceding line can wrap past the whole pane.
                 follow.list.scroll_to(ListOffset {
-                    item_ix: target_line.saturating_sub(lead),
+                    item_ix: target_line,
                     offset_in_item: px(0.),
                 });
                 if follow.request_layout_retry() {
