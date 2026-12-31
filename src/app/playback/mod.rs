@@ -568,6 +568,7 @@ impl Music {
 
     pub(in crate::app) fn retire_stream(&mut self) {
         self.active_id = None;
+        self.outage = None;
         self.seekable = false;
         self.pending_seek = None;
     }
@@ -1330,12 +1331,19 @@ impl Music {
             self.notify_playback(cx);
             return;
         }
-        if self.active_id.is_some() && self.playback != Playback::Stopped {
+        if let Some(id) = self.active_id
+            && self.playback != Playback::Stopped
+        {
             let playback = self.playback.toggled();
             if let Some(player) = &self.player {
                 match player.pause(playback.is_paused()) {
                     Ok(()) => {
                         self.playback = playback;
+                        // Play while still offline starts a new wait, even if the
+                        // previous one already timed out and paused the stream.
+                        if !playback.is_paused() && self.waiting_since(id).is_some() {
+                            return self.wait_for_connection(id, Instant::now(), cx);
+                        }
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }
@@ -1457,9 +1465,10 @@ impl Music {
                 }
                 if let Some(id) = track_id
                     && message == crate::player::CONNECTION_FAILED
-                    && self.outage != Some(Outage::Resumed(id))
+                    && !matches!(self.outage, Some(Outage::Resumed(resumed)) if resumed == id)
                 {
-                    self.wait_for_connection(id, cx);
+                    let since = self.waiting_since(id).unwrap_or_else(Instant::now);
+                    self.wait_for_connection(id, since, cx);
                     return;
                 }
                 // A failed lookup for that reopen says nothing about the output, which
@@ -1608,9 +1617,9 @@ impl Music {
             } if Some(track_id) == self.active_id => {
                 self.playback = self.playback.with_buffering(buffering);
                 self.sample_listening(Checkpoint::Periodic);
-                self.outage = self
-                    .outage
-                    .filter(|_| buffering || self.pending_seek.is_some());
+                if !buffering && self.pending_seek.is_none() {
+                    self.outage = None;
+                }
             }
             PlayerEvent::Buffered { track_id, seconds } if Some(track_id) == self.active_id => {
                 // mpv buffers about two seconds of audio a second, playing or paused, so

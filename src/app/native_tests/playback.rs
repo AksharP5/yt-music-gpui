@@ -1694,7 +1694,7 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
     use crate::player::{CONNECTION_FAILED, PlayerEvent, record_play_requests};
 
     super::navigation::check_cache_window(async |mut ui| {
-        ui.update(|view, _, cx| {
+        let (requests, hour_ago) = ui.update(|view, _, cx| {
             super::isolate_playback(view);
             view.account = None;
             view.account_operation = None;
@@ -1800,19 +1800,46 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
             );
             view.back_online(cx);
             assert_eq!(requests(), [(300., false)]);
-            let track_id = play_to(view, cx, 310.);
-
             // Music never starts unexpectedly long after it stopped.
-            view.stalled(track_id, false, cx);
-            let hour_ago = std::time::Instant::now()
-                .checked_sub(std::time::Duration::from_secs(3600))
+            let track_id = play_to(view, cx, 310.);
+            let hour_ago = Instant::now()
+                .checked_sub(Duration::from_secs(3600))
                 .unwrap();
-            view.outage = Some(crate::app::Outage::Waiting {
-                track_id,
-                since: hour_ago,
-            });
+            view.wait_for_connection(track_id, hour_ago, cx);
             view.back_online(cx);
             assert_eq!(requests(), [(310., true)]);
+
+            let track_id = play_to(view, cx, 320.);
+            view.wait_for_connection(track_id, hour_ago, cx);
+            (requests, hour_ago)
+        });
+
+        // The open stream recovers before the app detects the connection.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ui.update(|view, _, _| view.playback.is_paused()) {
+            assert!(
+                Instant::now() < deadline,
+                "mpv could resume after a long outage"
+            );
+            ui.frame().await;
+        }
+        ui.update(|view, _, cx| {
+            let track_id = view.active_id.unwrap();
+            view.player_event(
+                PlayerEvent::Buffering {
+                    track_id,
+                    buffering: false,
+                },
+                cx,
+            );
+            assert!(view.playback.is_paused());
+            view.back_online(cx);
+            assert!(requests().is_empty(), "mpv already recovered");
+
+            view.wait_for_connection(track_id, hour_ago, cx);
+            view.toggle_play(cx);
+            view.back_online(cx);
+            assert_eq!(requests(), [(320., false)], "Play renewed the wait");
         });
     })
 }
