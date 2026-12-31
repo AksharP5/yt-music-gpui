@@ -16,6 +16,10 @@ old window's surface, buffers or artwork atlas alive. A different surface
 format or alpha blending mode gets its own pipelines. A replacement
 device starts with an empty cache.
 
+On GPUs with dual-source blending, the subpixel shader module already
+includes the standard drawing functions. All pipelines on those devices
+share that module so opening a window only parses the common code once.
+
 [The text system](src/cosmic_text_system.rs) scans installed fonts at the
 first lookup. The app registers its bundled fonts first, so the
 [font warmup](../../src/assets.rs) can do this work while the graphics
