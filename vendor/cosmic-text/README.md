@@ -16,6 +16,9 @@ alongside the existing match cache.
 [Text layout](src/shape.rs) looks up the style spans that overlap each
 word or directional run. Scanning the entire line for each word slowed
 editing when a long paste switched fonts often.
+The same buffer keeps up to 32 HarfRust shaping plans. Six slots caused
+repeated plan construction even within a single line of mixed scripts.
+The plans describe how to shape a font, without storing the query text.
 
 When updating GPUI, drop the font patch if upstream already reuses the
 weight ranges. Compare the first launch and first press of `?` on Linux
