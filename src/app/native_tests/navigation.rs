@@ -4419,12 +4419,12 @@ fn playlist_picker_shows_a_rejected_save_inside_the_dialog() -> Result<()> {
         ui.key("enter").await;
         ui.frame().await;
         ui.update(|view, _, _| {
-            let Some(crate::app::Overlay::PlaylistPicker { error, .. }) = view.overlay_kind()
-            else {
-                panic!("A rejected save must keep the picker open")
-            };
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(crate::app::Overlay::PlaylistPicker { .. })
+            ));
             assert_eq!(
-                error.as_deref(),
+                view.submission_error(),
                 Some("The account connection stopped. Restart the app to reconnect.")
             );
             assert!(
@@ -4660,7 +4660,7 @@ fn a_queue_can_create_its_first_playlist_without_losing_songs() -> Result<()> {
         ui.update(|view, _, _| {
             assert!(matches!(
                 view.overlay_kind(),
-                Some(crate::app::Overlay::PlaylistPicker { tracks, .. }) if tracks.len() == 3
+                Some(crate::app::Overlay::PlaylistPicker { tracks }) if tracks.len() == 3
             ));
         });
         // With no saved playlists, the dialog has Close and New playlist as its tab stops.
@@ -6073,8 +6073,11 @@ fn an_artists_subscribed_button_asks_before_unsubscribing() -> Result<()> {
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn delete_playlist_dialog_opens_without_an_earlier_error() -> Result<()> {
+    use super::layout::DialogLayout;
+
     check_cache_window(async move |mut ui| {
         ui.update(|view, window, cx| {
+            cx.set_global(DialogLayout::default());
             view.navigate(Route::Browse(BrowseLink::new("VLPLmine", "Mine")), cx);
             reply(view, page("Mine", "mine-tail"), cx);
             view.page.editable = true;
@@ -6083,6 +6086,7 @@ fn delete_playlist_dialog_opens_without_an_earlier_error() -> Result<()> {
             view.playlist_form(true, Vec::new(), window, cx);
             assert!(view.overlay.is_none());
             assert!(view.error.is_some());
+            view.reload_current_page(cx);
             view.delete_playlist_prompt(window, cx);
             assert!(matches!(
                 view.overlay_kind(),
@@ -6096,6 +6100,23 @@ fn delete_playlist_dialog_opens_without_an_earlier_error() -> Result<()> {
         ui.frame().await;
         ui.frame().await;
         super::render::capture_frame(ui.window, ui.cx, "delete-playlist-dialog");
+        let original = ui.update(|view, _, cx| {
+            let bounds = cx.global::<DialogLayout>().0.unwrap();
+            let job = take_page_request(view);
+            deliver_page(view, job, Err("Could not refresh this playlist".into()), cx);
+            bounds
+        });
+        ui.frame().await;
+        ui.frame().await;
+        super::render::capture_frame(ui.window, ui.cx, "delete-during-refresh");
+        ui.update(|view, _, cx| {
+            assert!(view.sync.page_error.is_some());
+            assert_eq!(
+                cx.global::<DialogLayout>().0,
+                Some(original),
+                "A failed page refresh must not insert an error into Delete and move its buttons"
+            );
+        });
     })
 }
 

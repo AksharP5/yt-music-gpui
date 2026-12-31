@@ -2160,7 +2160,7 @@ fn playlist_picker_keeps_its_selection_when_the_account_reconnects() -> Result<(
                 &view.account.as_ref().unwrap().session,
                 &renewed
             ));
-            let Some(Overlay::PlaylistPicker { tracks, .. }) = view.overlay_kind() else {
+            let Some(Overlay::PlaylistPicker { tracks }) = view.overlay_kind() else {
                 panic!("Reconnecting the same account closed the destination picker");
             };
             assert_eq!(tracks[0].title, "00000000000");
@@ -2435,7 +2435,7 @@ fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         let window = ui.window;
         let (sender, commands) = async_channel::unbounded();
-        let failed_reconnect = move |view: &mut Music| {
+        let failed_reconnect = |view: &mut Music| {
             view.account_operation = Some(AccountOperation::RefreshFailed { resume: None });
             view.error = None;
             while commands.try_recv().is_ok() {}
@@ -2449,7 +2449,7 @@ fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
                 "{dialog} must start the reconnect"
             );
             assert_eq!(
-                view.error.as_deref(),
+                view.submission_error(),
                 Some(RECONNECTING),
                 "{dialog} must say why it stayed open"
             );
@@ -2480,6 +2480,20 @@ fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
         });
         ui.frame().await;
         super::render::capture_frame(window, ui.cx, "reconnect-playlist-form");
+        ui.update(|view, window, cx| {
+            let account::Command::Refresh {
+                operation,
+                expected,
+            } = commands.try_recv().unwrap()
+            else {
+                panic!("Save must have asked to reconnect");
+            };
+            view.account_event(verified_session(operation, expected), Some(window), cx);
+            assert_eq!(
+                view.submission_error(),
+                Some("Your account is connected. Retry the failed change.")
+            );
+        });
 
         ui.update(|view, window, cx| {
             view.close_overlay(window, cx);
@@ -2500,6 +2514,19 @@ fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
         super::render::capture_frame(window, ui.cx, "reconnect-delete-playlist");
 
         ui.update(|view, window, cx| {
+            let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else {
+                panic!("Delete must have asked to reconnect");
+            };
+            view.account_event(
+                account::Event::Connected {
+                    operation,
+                    result: Err("Could not reconnect".into()),
+                    save_session: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert_eq!(view.submission_error(), Some("Could not reconnect"));
             view.close_overlay(window, cx);
             failed_reconnect(view);
             view.sidebar_playlists = vec![crate::catalog::Collection {
@@ -2549,10 +2576,11 @@ fn dialogs_say_an_edit_waits_for_the_reconnect_it_started() -> Result<()> {
         }
         ui.frame().await;
         ui.update(|view, _, _| {
-            let Some(Overlay::PlaylistPicker { error, .. }) = view.overlay_kind() else {
-                panic!("Save to playlist must stay open");
-            };
-            assert_eq!(error.as_deref(), Some(RECONNECTING));
+            assert!(matches!(
+                view.overlay_kind(),
+                Some(Overlay::PlaylistPicker { .. })
+            ));
+            reconnecting(view, "Save to playlist");
         });
         super::render::capture_frame(window, ui.cx, "reconnect-save-to-playlist");
     })

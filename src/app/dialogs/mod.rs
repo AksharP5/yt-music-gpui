@@ -114,7 +114,6 @@ pub(in crate::app) enum Overlay {
     PlaylistPicker {
         /// One song from its menu, or the whole queue from Up next's Save.
         tracks: SharedTracks,
-        error: Option<String>,
     },
     PlaylistForm {
         form: Entity<PlaylistForm>,
@@ -188,6 +187,7 @@ pub(in crate::app) enum OverlayPlacement {
 
 pub(in crate::app) struct OpenOverlay {
     pub(in crate::app) kind: Overlay,
+    pub(in crate::app) submission_error: Option<String>,
     pub(in crate::app) placement: Option<OverlayPlacement>,
     /// The control focused when the overlay opened, which regains focus when it closes.
     pub(in crate::app) opener: Option<FocusHandle>,
@@ -208,6 +208,7 @@ impl OpenOverlay {
     pub(in crate::app) fn new(kind: Overlay) -> Self {
         Self {
             kind,
+            submission_error: None,
             placement: None,
             opener: None,
             opened_by_click: false,
@@ -340,9 +341,7 @@ impl Music {
                                 initial_video_ids: initial_video_ids.clone(),
                             },
                         };
-                        if view.mutate(mutation, cx) {
-                            view.close_overlay(window, cx);
-                        }
+                        view.submit_edit(mutation, window, cx);
                     }
                     PlaylistFormEvent::Cancel => {
                         view.close_overlay(window, cx);
@@ -367,7 +366,6 @@ impl Music {
             id: link.id.clone(),
         };
         self.open_overlay(delete, window, cx);
-        // The dialog shows only its own delete's error, not one left on the page.
         self.error = None;
     }
 
@@ -390,19 +388,12 @@ impl Music {
         self.error = None;
         self.picker_scroll = UniformListScrollHandle::new();
         self.picker_focus = VirtualListFocus::default();
-        self.open_overlay(
-            Overlay::PlaylistPicker {
-                tracks,
-                error: None,
-            },
-            window,
-            cx,
-        );
+        self.open_overlay(Overlay::PlaylistPicker { tracks }, window, cx);
         self.refresh_playlist_choices(cx);
     }
 
     pub(in crate::app) fn refresh_playlist_choices(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
+        let Some(Overlay::PlaylistPicker { tracks }) = self.overlay_kind() else {
             return;
         };
         self.request(Query::PlaylistChoices(tracks.clone()), cx);
@@ -439,7 +430,7 @@ impl Music {
             return ChoiceList::Server(choices);
         }
         let tracks = match self.overlay_kind() {
-            Some(Overlay::PlaylistPicker { tracks, .. }) => tracks.as_slice(),
+            Some(Overlay::PlaylistPicker { tracks }) => tracks.as_slice(),
             _ => &[],
         };
         ChoiceList::Library {
@@ -485,7 +476,7 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Overlay::PlaylistPicker { tracks, .. }) = self.overlay_kind() else {
+        let Some(Overlay::PlaylistPicker { tracks }) = self.overlay_kind() else {
             return;
         };
         let mutation = match destination {
@@ -504,17 +495,20 @@ impl Music {
                 }
             }
         };
-        if let Some(Overlay::PlaylistPicker { error, .. }) = self.overlay_kind_mut() {
-            *error = None;
-        }
+        self.submit_edit(mutation, window, cx);
+    }
+
+    fn submit_edit(&mut self, mutation: Mutation, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         if self.mutate(mutation, cx) {
             self.close_overlay(window, cx);
-        } else if let Some(overlay) = &mut self.overlay
-            && let Overlay::PlaylistPicker { error, .. } = &mut overlay.kind
-        {
-            *error = self.error.take();
+        } else if let Some(overlay) = &mut self.overlay {
+            overlay.submission_error = self.error.take();
         }
+    }
+
+    pub(in crate::app) fn submission_error(&self) -> Option<&str> {
+        self.overlay.as_ref()?.submission_error.as_deref()
     }
 
     /// The toast YouTube Music shows above the player bar, replacing any toast still showing.
@@ -1331,14 +1325,14 @@ impl Music {
                     .flex_col()
                     .gap(px(12.))
                     .child(form.clone());
-                if let Some(error) = &self.error {
+                if let Some(error) = self.submission_error() {
                     body = body.child(
                         div()
                             .flex_shrink_0()
                             .p(px(12.))
                             .bg(self.theme.panel)
                             .text_color(rgb(0xf1a6ae))
-                            .child(error.clone()),
+                            .child(error.to_owned()),
                     );
                 }
                 self.backdrop("Playlist details", body.into_any_element(), cx)
@@ -1793,7 +1787,7 @@ impl Music {
                             .child(title)
                     }))
                     .child(message)
-                    .children(self.error.as_deref().map(dialog_error)),
+                    .children(self.submission_error().map(dialog_error)),
             )
             .child(
                 div()
@@ -1808,9 +1802,7 @@ impl Music {
                     .child(
                         self.confirm_button("confirm", label, 0xf1f1f1)
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                if view.mutate(mutation.clone(), cx) {
-                                    view.close_overlay(window, cx);
-                                }
+                                view.submit_edit(mutation.clone(), window, cx);
                             })),
                     ),
             );
@@ -2087,10 +2079,6 @@ impl Music {
     fn playlist_picker_dialog(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme;
         let divider = gpui::white().opacity(0.1);
-        let submission_error = match self.overlay_kind() {
-            Some(Overlay::PlaylistPicker { error, .. }) => error.clone(),
-            _ => None,
-        };
         let choices = self.playlist_picker_choices();
         let recent = choices.recent();
         let recent_title: SharedString = choices.recent_title().to_owned().into();
@@ -2388,9 +2376,9 @@ impl Music {
                     }),
             );
         }
-        if let Some(error) = submission_error
-            .as_ref()
-            .or(self.catalog_requests.playlist_choices_error.as_ref())
+        let submission_error = self.submission_error();
+        if let Some(error) =
+            submission_error.or(self.catalog_requests.playlist_choices_error.as_deref())
         {
             body = body.child(
                 div()
@@ -2443,7 +2431,7 @@ impl Music {
                 .child(icon("plus", 24., rgb(0x0f0f0f).into()))
                 .child("New playlist")
                 .on_click(cx.listener(|view, _, window, cx| {
-                    let Some(Overlay::PlaylistPicker { tracks, .. }) = view.overlay_kind() else {
+                    let Some(Overlay::PlaylistPicker { tracks }) = view.overlay_kind() else {
                         return;
                     };
                     let video_ids = tracks.iter().map(|track| track.id.clone()).collect();
