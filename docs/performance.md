@@ -1,6 +1,6 @@
 # Performance
 
-The [v0.2.103 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.103) is **23.6 MB**.
+The [v0.2.108 Linux executable](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.108) is **23.8 MB**.
 
 [Startup and playback](#startup-and-playback) · [Playback controls](#playback-controls) · [Playlists](#playlists) · [Liked Music](#liked-music) · [Saved albums](#saved-albums) · [Saving a queue](#saving-a-queue) · [Volume and seeking](#volume-and-seeking) · [Speed and repeat](#playback-speed-and-repeat) · [Restoring a queue](#restoring-a-queue)
 
@@ -8,17 +8,18 @@ The [v0.2.103 Linux executable](https://github.com/AksharP5/yt-music-gpui/releas
 
 | Desktop | Songs liked and queued | First frame | First cached playlist title visible |
 | --- | ---: | ---: | ---: |
-| Sway | 100 | 250 ms → 253 ms | 341 ms → 304 ms |
-| Sway | 10,000 | 254 ms → 253 ms | 343 ms → 305 ms |
-| Hyprland | 10,000 | 246 ms → 243 ms | 283 ms → 280 ms |
+| Sway | 100 | 230 ms → 198 ms | 242 ms → 210 ms |
+| Sway | 10,000 | 229 ms → 202 ms | 243 ms → 219 ms |
+| Hyprland | 100 | 252 ms → 202 ms | 261 ms → 212 ms |
+| Hyprland | 10,000 | 239 ms → 206 ms | 249 ms → 213 ms |
 
-Times show [v0.2.102](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.102) → v0.2.103. We alternated the published Linux builds offline in guest mode, using a 1200 × 750 window on Sway and a 1200 × 696 window on nested Hyprland. Each median covers 12 launches per build and configuration after one warm-up.
+Times show [v0.2.107](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.107) → [v0.2.108](https://github.com/AksharP5/yt-music-gpui/releases/tag/v0.2.108). We alternated the published Linux builds offline in guest mode on Sway and nested Hyprland, each at 1200 × 752. Each median covers 12 launches per build and configuration with a warm cache. Each launch restored the same song at 0:43.
 
-The first frame sent to Wayland can arrive before any playlists appear. We checked the first playlist title against a reference image to tell when it appeared. The README reports this time on Sway with 100 songs. In v0.2.103, [libmpv starts after the second draw](https://github.com/AksharP5/yt-music-gpui/pull/1425) unless you press Play sooner.
+The first frame sent to Wayland can arrive before the playlists appear. We matched the first title against a reference image to measure when you can read it. The README reports this time on Sway with 100 songs. In v0.2.108, [the first window can open while the app scans installed fonts](https://github.com/AksharP5/yt-music-gpui/pull/1586).
 
 ### Playback
 
-On Arch Linux, v0.2.103 reported the first progress update a median of **52 ms** after the player received a play request (15 starts) and **50 ms** after switching tracks (600 changes). The test plays two silent files in turn with audio output disabled. It excludes network time.
+On Arch Linux, a benchmark build of v0.2.108 reported the first progress update a median of **52 ms** after the player received a play request (15 starts) and **50 ms** after switching tracks (600 changes). The test plays two silent files in turn with audio output disabled. It excludes network time.
 
 Follow the [performance test setup](../CONTRIBUTING.md#performance-checks) and run the test three times.
 
@@ -171,6 +172,17 @@ The [reply test](https://github.com/AksharP5/yt-music-gpui/pull/1251) starts wit
 Both tests used 5,000 songs with 10% repeats. Each figure is the median of 18 timed iterations after warm-up on Linux. We used Cargo's test profile and passed `-Copt-level=2` only to the app crate. Dependencies kept their test settings. The timings exclude drawing, time spent choosing a playlist and network requests.
 
 ## Volume and seeking
+
+With 10,000 songs liked and queued, [v0.2.107 saves volume, speed and repeat changes](https://github.com/AksharP5/yt-music-gpui/pull/1578) in a small progress file. A normal quit folds those changes into the library.
+
+| 12 changes before pressing Play | Bytes written in v0.2.106 | Bytes written in v0.2.107 | Writer CPU time |
+| --- | ---: | ---: | ---: |
+| Volume keys | 72,594,774 | 1,716 | 69.3 ms → 1.0 ms |
+| Repeat | 72,594,749 | 1,428 | 69.4 ms → 1.2 ms |
+| Playback speed | 72,594,755 | 1,500 | 71.6 ms → 1.0 ms |
+| Next, seek, volume and speed, repeated three times | 72,595,444 | 2,535 | 68.9 ms → 1.1 ms |
+
+These are medians from four runs per published Linux build in offline guest mode. We waited at least 380 ms between changes so all 12 saved separately. We counted bytes the library writer sent to the OS before quit, excluding the final save. After each run, we reopened the library with v0.2.106 and verified the selected song, position, volume, speed and repeat setting.
 
 [Dragging straight up or down on the seek bar](https://github.com/AksharP5/yt-music-gpui/pull/1412) keeps the preview at the same time. In a 400 × 800 window, the app drew **zero extra frames** during that movement, down from 99. CPU time on the UI thread fell from 91 to **7.2 ms**. We sent 80 moves at 60 per second on Sway with 10,000 tracks queued. These medians cover four runs per optimized Linux build and exclude drags that change the preview time.
 
