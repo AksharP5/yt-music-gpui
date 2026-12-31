@@ -35,9 +35,6 @@ impl Music {
             ) => resume.is_some(),
             _ => false,
         };
-        let waiting = self.pending_advance.is_some_and(PendingAdvance::is_active)
-            || self.waiting_for_watch()
-            || deferred;
         let resumable = self.pending_advance.is_some() || self.waiting_for_watch() || deferred;
         media_controls::State {
             playback: transport.status,
@@ -55,7 +52,8 @@ impl Music {
             repeat: self.library.repeat,
             shuffle: self.shuffle_state(),
             can_play: self.player.is_some() && (!queue.tracks.is_empty() || resumable),
-            can_pause: self.active_id.is_some() || waiting,
+            can_pause: self.active_id.is_some()
+                || (resumable && self.playback != Playback::Stopped),
             can_go_next: transport.can_go_next,
             can_go_previous: transport.can_go_previous,
             can_seek: self.seekable

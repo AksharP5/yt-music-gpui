@@ -175,14 +175,13 @@ impl Music {
                 {
                     self.library.queue.track_mut(index).details.watch = resume.watch;
                 }
-                if let Some(mut intent) = resume.advance {
-                    intent.playback = intent.playback.with_pause(resume.paused);
+                if let Some(intent) = resume.advance {
                     if same_queue && resume.mode == WatchMode::Issued {
                         self.pending_advance = Some(PendingAdvance::Queue {
                             intent,
                             failed_at: None,
                         });
-                        self.playback = intent.playback;
+                        self.playback = intent.waiting_playback();
                         if let Some(track) = self.library.queue.current().cloned() {
                             self.playback_request(
                                 PlaybackQuery::Watch {
@@ -227,9 +226,8 @@ impl Music {
                 self.start_queue_with_pause(query, paused, cx);
                 self.library.queue.additions = additions;
                 if self.watch_pending.is_some()
-                    && let Some(mut intent) = advance
+                    && let Some(intent) = advance
                 {
-                    intent.playback = intent.playback.with_pause(paused);
                     self.advance_queue(intent, cx);
                 }
             }
@@ -336,7 +334,7 @@ impl Music {
         }
         .or(pending);
         if let Some(intent) = &resume {
-            self.playback = Playback::loading(intent.is_paused());
+            self.playback = intent.waiting_playback();
             self.stop_stream();
         }
         self.next_session_refresh = Some(Instant::now() + Duration::from_secs(60));
@@ -1061,9 +1059,9 @@ impl Music {
                                 None
                             }
                         });
-                        self.playback = resume.as_ref().map_or(Playback::Stopped, |resume| {
-                            Playback::loading(resume.is_paused())
-                        });
+                        self.playback = resume
+                            .as_ref()
+                            .map_or(Playback::Stopped, PlaybackIntent::waiting_playback);
                         self.account_operation = Some(AccountOperation::Activating {
                             operation: operation.clone(),
                             resume,

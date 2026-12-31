@@ -711,6 +711,9 @@ fn native_recovery_preserves_playback_intent() -> Result<()> {
                             assert!(view.playback_jobs.captured().is_empty(), "Queue requests must wait for credential acknowledgment");
                             view.toggle_play(cx);
                             view.skip_next(cx);
+                            assert_eq!(view.transport().status, media_controls::PlaybackStatus::Playing);
+                            view.toggle_play(cx);
+                            assert_eq!(view.transport().status, media_controls::PlaybackStatus::Paused, "Pause after Next must pause the waiting mix");
                         }
                         "video" => {
                             view.media_pair = Some(Box::new(MediaPair { song: view.library.queue.current().unwrap().clone(), video: track("invalid-video") }));
@@ -2345,6 +2348,78 @@ fn a_link_followed_during_session_renewal_still_opens() -> Result<()> {
     })
 }
 
+fn interrupt_playlist(
+    view: &mut Music,
+    commands: &async_channel::Receiver<account::Command>,
+    window: &mut Window,
+    cx: &mut Context<Music>,
+) {
+    view.start_queue(playlist("invalid-radio"), cx);
+    let job = view.playback_jobs.captured().try_recv().unwrap();
+    view.playback_result(job.watch_result(Err(RejectedSession.into())), cx);
+    let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap() else {
+        panic!("The playlist read should ask to reconnect");
+    };
+    view.account_event(
+        account::Event::Connected {
+            operation,
+            result: Err("Offline".into()),
+            save_session: false,
+        },
+        Some(window),
+        cx,
+    );
+    assert_eq!(view.playback, Playback::Stopped);
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn next_on_a_stopped_reconnect_waits_for_play() -> Result<()> {
+    use crate::app::playback::sleep::SleepChoice;
+
+    startup_window(Startup::Guest, async |window, commands, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                let current = session("stopped-next");
+                prepare(view, current.clone());
+                view.set_sleep_timer(SleepChoice::Minutes(5), cx);
+                interrupt_playlist(view, &commands, window, cx);
+                view.skip_next(cx);
+                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
+                else {
+                    panic!("Next should retry the connection");
+                };
+                assert_eq!(
+                    view.transport().status,
+                    media_controls::PlaybackStatus::Stopped
+                );
+                view.account_event(verified_session(operation, current), Some(window), cx);
+                assert_eq!(
+                    view.transport().status,
+                    media_controls::PlaybackStatus::Stopped
+                );
+                view.sleep_minute(0, cx);
+                let retry = view.playback_jobs.captured().try_recv().unwrap();
+                let watch = Watch {
+                    current: Some(track("invalid-mix-start")),
+                    current_index: Some(0),
+                    queue: vec![track("invalid-mix-start"), track("invalid-mix-next")],
+                    ..Default::default()
+                };
+                view.playback_result(retry.watch_result(Ok(watch)), cx);
+                assert_eq!(view.library.queue.current().unwrap().id, "invalid-mix-next");
+                assert_eq!(view.playback, Playback::Stopped);
+                assert!(view.active_id.is_none());
+                assert!(
+                    view.error.is_none(),
+                    "Unexpected playback attempt: {:?}",
+                    view.error
+                );
+            })
+            .unwrap();
+    })
+}
+
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_reconnect_after_the_sleep_timer_keeps_the_waiting_playlist_paused() -> Result<()> {
@@ -2356,23 +2431,7 @@ fn a_reconnect_after_the_sleep_timer_keeps_the_waiting_playlist_paused() -> Resu
                 let current = session("sleep-reconnect");
                 prepare(view, current.clone());
                 view.set_sleep_timer(SleepChoice::Minutes(5), cx);
-                view.start_queue(playlist("invalid-radio"), cx);
-                let job = view.playback_jobs.captured().try_recv().unwrap();
-                view.playback_result(job.watch_result(Err(RejectedSession.into())), cx);
-                let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
-                else {
-                    panic!("The playlist read should ask to reconnect");
-                };
-                view.account_event(
-                    account::Event::Connected {
-                        operation,
-                        result: Err("Offline".into()),
-                        save_session: false,
-                    },
-                    Some(window),
-                    cx,
-                );
-                assert_eq!(view.playback, Playback::Stopped);
+                interrupt_playlist(view, &commands, window, cx);
                 view.sleep_minute(0, cx);
                 view.toggle_like(&track("invalid-first"), cx);
                 let account::Command::Refresh { operation, .. } = commands.try_recv().unwrap()
