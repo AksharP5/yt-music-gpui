@@ -624,6 +624,9 @@ impl SearchInput {
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.undo.pop() {
+            if self.marked_range.is_some() {
+                self.redo.clear();
+            }
             let current = self.restore(state);
             self.redo.push(current);
             cx.emit(InputEvent::Changed);
@@ -632,6 +635,9 @@ impl SearchInput {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() {
+            return;
+        }
         if let Some(state) = self.redo.pop() {
             let current = self.restore(state);
             self.undo.push(current);
@@ -667,7 +673,6 @@ impl SearchInput {
         if self.marked_range.is_some() || (join_typing && self.typing) {
             return;
         }
-        self.redo.clear();
         // Retyping the same text can leave a different selection for the next edit.
         if self
             .undo
@@ -677,6 +682,23 @@ impl SearchInput {
             self.undo.pop();
         }
         self.undo.push(self.edit_state());
+    }
+
+    fn finish_edit(&mut self, cx: &mut Context<Self>) {
+        // Preedit is provisional. Canceling at the caret leaves history and suggestions
+        // alone, but canceling over a selection can still delete the selected text.
+        if self.marked_range.take().is_some()
+            && self
+                .undo
+                .last()
+                .is_some_and(|state| state.content == self.content)
+        {
+            self.undo.pop();
+        } else {
+            self.redo.clear();
+            cx.emit(InputEvent::Changed);
+        }
+        cx.notify();
     }
 
     fn display_text(&self, color: Hsla) -> (SharedString, Hsla) {
@@ -808,10 +830,8 @@ impl SearchInput {
         self.goal_x = None;
         self.follow_caret = true;
         self.selected_range = inserted.end..inserted.end;
-        self.marked_range = None;
         self.selection_reversed = false;
-        cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.finish_edit(cx);
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -878,9 +898,8 @@ impl EntityInputHandler for SearchInput {
 
     /// Accept the composed text as typed, so owners hear about it like any other edit.
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.take().is_some() {
-            cx.emit(InputEvent::Changed);
-            cx.notify();
+        if self.marked_range.is_some() {
+            self.finish_edit(cx);
         }
     }
 

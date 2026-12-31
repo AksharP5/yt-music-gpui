@@ -890,6 +890,31 @@ fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn cancelling_composition_at_the_caret_keeps_undo_and_redo() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| window.focus(&music.search.focus_handle(cx), cx));
+        for key in ["j", "a", "z", "z"] {
+            ui.key(key).await;
+        }
+        for (key, expected) in [
+            (crate::input::secondary!("z"), ""),
+            (crate::input::secondary!("shift-z"), "jazz"),
+        ] {
+            for text in ["き", "きょ", ""] {
+                ui.update(|music, window, cx| {
+                    music
+                        .search
+                        .update(cx, |search, cx| search.compose(text, window, cx));
+                });
+            }
+            ui.key(key).await;
+            assert_eq!(field(ui.window, ui.cx), expected, "after {key}");
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn a_multi_line_field_wraps_and_moves_by_row() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|_, window, cx| crate::input::check_multiline(window, cx));
