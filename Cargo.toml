@@ -11,7 +11,7 @@ publish = false
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 # Renderer and font loading fixes. See vendor/gpui-pre-wgpu/README.md before upgrading.
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
-# Reuse font weight ranges across lookups. See vendor/cosmic-text/README.md.
+# Font matching and text layout. See vendor/cosmic-text/README.md.
 cosmic-text = { path = "vendor/cosmic-text" }
 
 [dependencies]
