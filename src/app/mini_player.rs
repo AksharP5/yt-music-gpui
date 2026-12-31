@@ -17,6 +17,7 @@ const PLACE_FILE: &str = "mini-player.json";
 
 pub(super) struct OpenMiniPlayer {
     pub(super) window: AnyWindowHandle,
+    pub(super) return_to_search: bool,
     /// Where it was moved to. Linux keeps windows where the compositor puts them.
     place: Option<SavedWindow>,
     #[cfg(target_os = "linux")]
@@ -150,6 +151,11 @@ fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Res
     music.update(cx, |music, _| {
         music.mini_player = Some(OpenMiniPlayer {
             window: window.into(),
+            // A layer moved off a disconnected display replaces the previous one.
+            return_to_search: music
+                .mini_player
+                .as_ref()
+                .is_some_and(|mini| mini.return_to_search),
             place: None,
             #[cfg(target_os = "linux")]
             layer_output,

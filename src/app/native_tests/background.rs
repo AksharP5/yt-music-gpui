@@ -751,6 +751,13 @@ fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
                 playing(&music, cx, SONGS[0])
             })
             .await;
+            for stroke in ["ctrl-k", "m", "i", "x", "left", "shift-left"] {
+                key(window, cx, stroke).await;
+            }
+            let query = |cx: &AsyncApp| {
+                music.read_with(cx, |view, cx| view.search.read(cx).value(cx).to_owned())
+            };
+            assert_eq!(query(cx), "mix");
             press(window.into(), "ctrl-shift-m", cx);
             let mini = only_window::<MiniPlayer>("the mini player alone", cx).await;
             let position = music.read_with(cx, |view, _| view.position);
@@ -793,6 +800,16 @@ fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
             let window = only_window::<Music>("the window alone", cx).await;
             assert_eq!(window.entity(cx).unwrap(), music);
             assert!(playing(&music, cx, SONGS[1]));
+            wait_for_presented_frame(window, cx).await;
+            key(window, cx, "j").await;
+            assert_eq!(
+                query(cx),
+                "mjx",
+                "J edits the selection instead of skipping"
+            );
+            assert!(playing(&music, cx, SONGS[1]));
+            key(window, cx, "ctrl-z").await;
+            assert_eq!(query(cx), "mix");
 
             press(window.into(), "ctrl-shift-m", cx);
             let mini = only_window::<MiniPlayer>("the mini player again", cx).await;

@@ -483,6 +483,9 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
         return true;
     };
     let close = music.update(cx, |music, cx| {
+        if let Some(mini) = &mut music.mini_player {
+            mini.return_to_search = music.search.focus_handle(cx).is_focused(window);
+        }
         let bounds = restorable_bounds(window, music.window_bounds);
         music.window_bounds = Some(bounds);
         SavedWindow::new(window, bounds, cx).save(WINDOW_FILE);

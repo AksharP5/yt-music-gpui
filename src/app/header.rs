@@ -451,6 +451,13 @@ impl Music {
             .into_any_element()
     }
 
+    /// On phones the player page covers the header, including the search field.
+    pub(super) fn search_covered(&self, window: &Window) -> bool {
+        self.player_open
+            && self.library.queue.current().is_some()
+            && f32::from(window.viewport_size().width) < MOBILE_BELOW
+    }
+
     /// Focus the search field, first opening it from its button in a narrow window.
     pub(in crate::app) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.guide_drawer = false;

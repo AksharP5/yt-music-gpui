@@ -122,8 +122,17 @@ pub struct SearchBox {
 impl EventEmitter<SearchBoxEvent> for SearchBox {}
 
 impl SearchBox {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(SearchInput::new);
+    pub fn new(draft: Option<&Entity<Self>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Expanding the mini player needs new window listeners, but the same edit history.
+        let (input, typed) = if let Some(draft) = draft {
+            let draft = draft.read(cx);
+            let input = draft.input.clone();
+            let typed = draft.typed.clone();
+            input.update(cx, |input, cx| input.resume_edit(&typed, cx));
+            (input, typed)
+        } else {
+            (cx.new(SearchInput::new), String::new())
+        };
         let focus = input.focus_handle(cx);
         let (jobs, completed) = suggestion_workers(|request| {
             Catalog::with_session(request.session.clone())
@@ -170,7 +179,7 @@ impl SearchBox {
             suggestions: Vec::new(),
             last_row_id: 0,
             suggestion_scroll: ScrollHandle::new(),
-            typed: String::new(),
+            typed,
             answered: String::new(),
             selected: None,
             hovered: None,
