@@ -57,7 +57,6 @@ impl Music {
         // song's reading goes when it opens again.
         let visible = self.stats_open && self.window_visible;
         if visible {
-            crate::assets::ensure_mono_font(cx);
             self.stats_view.update(cx, |view, _| view.stats = None);
         }
         self.player_command(|player| player.set_stats(visible));
