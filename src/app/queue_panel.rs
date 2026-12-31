@@ -204,6 +204,10 @@ impl Music {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let clip = self.player_slide.is_some_and(|slide| slide.can_clip)
+            && !self.player_page.stacked
+            && !window.is_a11y_active()
+            && self.queue_focus.focused(window).is_none();
         let floating = self.floating_queue_row(window, cx);
         let rows = self.up_next_layout().rows();
         self.scroll_areas.page = Some(Scroller::from(&self.player_page.queue_scroll));
@@ -277,6 +281,17 @@ impl Music {
                                 }
                                 view.queue_focus
                                     .retain(range.clone(), window, |stop| layout.stop_row(stop));
+                                // The list extends below the visible part of a slide.
+                                // Always keep row zero when GPUI requests it for measurement.
+                                let mut range = range;
+                                if clip {
+                                    let bottom = window.content_mask().bounds.bottom();
+                                    while range.len() > 1
+                                        && view.queue_row_origin(range.end - 1).y > bottom
+                                    {
+                                        range.end -= 1;
+                                    }
+                                }
                                 range
                                     .map(|row| {
                                         if row == 0 {

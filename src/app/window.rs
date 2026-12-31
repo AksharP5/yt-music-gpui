@@ -608,7 +608,8 @@ impl Music {
         let Some(slide) = self.player_slide else {
             return div().into_any_element();
         };
-        if slide.progress() < 1. {
+        let moving = slide.progress() < 1.;
+        if moving {
             window.request_animation_frame();
         } else {
             // The content view takes over where the page settled. Notifying during the
@@ -633,6 +634,10 @@ impl Music {
         } else {
             height - player_bar_height(width, false) - HEADER_HEIGHT
         };
+        let top = (1. - slide.openness()) * height;
+        if slide.can_clip && top >= body && !window.is_a11y_active() {
+            return div().into_any_element();
+        }
         // The page underneath can stay cached for the whole slide. Keep its scroll
         // targets when the player is on its way out.
         let underneath = std::mem::take(&mut self.scroll_areas);
@@ -640,10 +645,16 @@ impl Music {
         let page = div()
             .absolute()
             .left_0()
-            .top(px((1. - slide.openness()) * height))
+            .top(px(top))
             .size_full()
             .flex()
             .child(self.player_page(width, sidebar, body, window, cx));
+        if moving && !slide.can_clip {
+            self.player_slide = Some(Slide {
+                can_clip: true,
+                ..slide
+            });
+        }
         if !slide.opening {
             self.scroll_areas = underneath;
         }
@@ -1446,6 +1457,8 @@ impl Render for NetworkBanner {
 pub(super) struct Slide {
     start: Instant,
     opening: bool,
+    /// The first layout on opening starts loading all the covers that will be visible.
+    pub(super) can_clip: bool,
     /// How far open the page was at the start: partway when this slide reverses another.
     from: f32,
 }
@@ -1458,6 +1471,7 @@ impl Slide {
         Self {
             start: Instant::now(),
             opening,
+            can_clip: !opening,
             from,
         }
     }
