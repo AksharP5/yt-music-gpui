@@ -536,6 +536,7 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
 fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
     use crate::library::{LibraryWriter, Store};
     use crate::player::AudioDevice;
+    use serde_json::json;
 
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
@@ -546,19 +547,14 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
                 name: format!("pipewire/{name}"),
                 description: name.into(),
             };
-            let outputs = || {
-                commands()
-                    .into_iter()
-                    .filter(|command| command[1] == "audio-device")
-                    .map(|command| command[2].as_str().unwrap().to_owned())
-                    .collect::<Vec<_>>()
-            };
+            let output = |name: &str| json!(["set_property", "audio-device", name]);
             let both = || PlayerEvent::AudioDevices(vec![device("speakers"), device("headset")]);
+            let speakers = || PlayerEvent::AudioDevices(vec![device("speakers")]);
             view.player_event(both(), cx);
-            assert!(outputs().is_empty());
+            assert!(commands().is_empty());
 
             view.set_audio_device(Some(device("headset")), cx);
-            assert_eq!(outputs(), ["pipewire/headset"]);
+            assert_eq!(commands(), [output("pipewire/headset")]);
 
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("library.json");
@@ -573,7 +569,7 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
 
             view.player_event(both(), cx);
             assert!(
-                outputs().is_empty(),
+                commands().is_empty(),
                 "setting it again would interrupt the sound"
             );
 
@@ -581,27 +577,29 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
                 .queue
                 .replace(watch(&["aaaaaaaaaaa"], None, None).queue, 0);
             view.active_id = Some(1);
+            view.seekable = true;
+            view.position = 12.25;
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            let refill = json!(["seek", 0, "relative+exact"]);
+            view.player_event(speakers(), cx);
+            assert_eq!(commands(), [refill.clone(), output("auto")]);
+            assert_eq!(view.library.audio_device, Some(device("headset")));
+
             view.playback = Playback::Loaded {
                 paused: true,
                 buffering: false,
             };
-            view.seekable = true;
-            view.position = 12.25;
-            view.player_event(PlayerEvent::AudioDevices(vec![device("speakers")]), cx);
-            assert_eq!(outputs(), ["auto"]);
-            assert_eq!(view.library.audio_device, Some(device("headset")));
-            // mpv drops its buffered samples when the headphones disappear.
-            view.player_event(
-                PlayerEvent::Position {
-                    track_id: 1,
-                    seconds: 12.5,
-                },
-                cx,
-            );
+            view.player_event(both(), cx);
+            assert_eq!(commands(), [refill, output("pipewire/headset")]);
             assert_eq!(view.playback_position(), 12.25);
             view.seek_current(25., cx);
+            view.player_event(speakers(), cx);
+            assert_eq!(commands(), [output("auto")]);
             view.player_event(both(), cx);
-            assert_eq!(outputs(), ["pipewire/headset"]);
+            assert_eq!(commands(), [output("pipewire/headset")]);
             assert_eq!(view.playback_position(), 25., "reconnecting undid a seek");
 
             let renamed = AudioDevice {
@@ -612,7 +610,7 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
                 PlayerEvent::AudioDevices(vec![device("speakers"), renamed.clone()]),
                 cx,
             );
-            assert!(outputs().is_empty());
+            assert!(commands().is_empty());
             assert_eq!(
                 view.library.audio_device,
                 Some(renamed),
@@ -620,7 +618,7 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
             );
 
             view.set_audio_device(None, cx);
-            assert_eq!(outputs(), ["auto"]);
+            assert_eq!(commands(), [output("auto")]);
         });
     })
 }
