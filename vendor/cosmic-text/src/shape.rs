@@ -153,7 +153,13 @@ fn shape_fallback(
     let rtl = matches!(buffer.direction(), harfrust::Direction::RightToLeft);
     assert_eq!(rtl, span_rtl);
 
-    let attrs = attrs_list.get_span(start_run);
+    // A shaping run can cross style boundaries, for example a color change
+    // within a word. Reuse the first style only for glyphs it covers.
+    let (attrs, style_end) = match attrs_list.spans.get_key_value(&start_run) {
+        Some((range, attrs)) => (attrs.as_attrs(), range.end),
+        None if attrs_list.spans.is_empty() => (attrs_list.defaults(), end_run),
+        None => (attrs_list.defaults(), start_run),
+    };
     let mut rb_font_features = Vec::new();
 
     // Convert attrs::Feature to harfrust::Feature
@@ -213,7 +219,11 @@ fn shape_fallback(
             missing.push(start_glyph);
         }
 
-        let attrs = attrs_list.get_span(start_glyph);
+        let attrs = if start_glyph < style_end {
+            &attrs
+        } else {
+            &attrs_list.get_span(start_glyph)
+        };
         let x_advance = pos.x_advance as f32 / font_scale
             + attrs.letter_spacing_opt.map_or(0.0, |spacing| spacing.0);
         let y_advance = pos.y_advance as f32 / font_scale;
@@ -236,7 +246,7 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
+            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, attrs),
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -818,17 +828,13 @@ impl ShapeWord {
 
         let span_rtl = level.is_rtl();
 
-        // Fast path optimization: For simple ASCII words, skip expensive grapheme iteration
-        let is_simple_ascii =
-            word.is_ascii() && !word.chars().any(|c| c.is_ascii_control() && c != '\t');
-
-        if is_simple_ascii && !word.is_empty() && {
-            let attrs_start = attrs_list.get_span(word_range.start);
-            attrs_list
+        // A word inside one style needs no grapheme-by-grapheme font checks.
+        let uniform = attrs_list.spans.is_empty()
+            || attrs_list
                 .spans
-                .overlapping(&word_range)
-                .all(|(_, attrs)| attrs_start.compatible(&attrs.as_attrs()))
-        } {
+                .get_key_value(&word_range.start)
+                .is_some_and(|(span, _)| span.end >= word_range.end);
+        if !word.is_empty() && uniform {
             shaping.run(
                 &mut glyphs,
                 font_system,
@@ -841,8 +847,8 @@ impl ShapeWord {
         } else {
             // Complex text path: Full grapheme iteration and attribute processing
             let mut start_run = word_range.start;
-            let mut attrs = attrs_list.defaults();
-            for (egc_i, _egc) in word.grapheme_indices(true) {
+            let mut attrs = attrs_list.get_span(word_range.start);
+            for (egc_i, _egc) in word.grapheme_indices(true).skip(1) {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {

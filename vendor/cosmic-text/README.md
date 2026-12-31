@@ -13,9 +13,11 @@ family or style can then reuse this information without reopening every
 font on disk. Accessing the mutable font database clears the ranges
 alongside the existing match cache.
 
-[Text layout](src/shape.rs) looks up the style spans that overlap each
-word or directional run. Scanning the entire line for each word slowed
-editing when a long paste switched fonts often.
+[Text layout](src/shape.rs) checks whether one style covers the entire
+word, in any script. Only words that cross style boundaries need font
+checks at each grapheme. Within a run the renderer reuses the first
+style up to its boundary, preserving changes in color and spacing.
+
 The same buffer keeps up to 32 HarfRust shaping plans. Six slots caused
 repeated plan construction even within a single line of mixed scripts.
 The plans describe how to shape a font, without storing the query text.
@@ -25,4 +27,6 @@ weight ranges. Compare the first launch and first press of `?` on Linux
 with a large font collection. Check mixed-script titles, including at
 fractional scale, and run the upstream variable font test with its Inter
 fixture. Check the layout patch with the upstream rendering and wrapping
-tests, then time edits in a long query mixing Latin and non-Latin scripts.
+tests. A word with bold ends should look the same whether the middle
+uses the default font implicitly or explicitly. Time edits in a long
+query mixing Latin and non-Latin scripts.
