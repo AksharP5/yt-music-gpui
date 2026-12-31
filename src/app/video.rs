@@ -296,6 +296,21 @@ impl Music {
         )
     }
 
+    pub(super) fn keep_video(&self, cx: &App) -> bool {
+        // Wayland video sits below the opaque page. Keep it until the slide
+        // settles so reversing the animation avoids a teardown and restart.
+        let on_screen = if self.player_slide.is_some() {
+            cx.compositor_name() == "Wayland"
+        } else {
+            self.player_open
+        };
+        on_screen
+            && self.library.video
+            && self.active_id.is_some()
+            && self.playback != Playback::Stopped
+            && self.video_error.is_none()
+    }
+
     /// The video surface. libmpv draws into its bounds, through the transparent window or
     /// over it.
     pub(in crate::app) fn video_viewport(
@@ -308,14 +323,11 @@ impl Music {
         let sliding = self.player_slide.is_some();
         // Above the raised mobile sheet the video is the bar's thumbnail, without controls.
         let thumb = self.media_in_sheet_bar(window);
-        let native = !sliding
-            && self.active_id.is_some()
-            && self.playback != Playback::Stopped
-            && self.video_error.is_none()
-            && self.video.is_some();
+        let native = self.player_open && self.keep_video(cx) && self.video.is_some();
         #[cfg(target_os = "linux")]
         let native = native && window.is_visible();
         let ready = native
+            && !sliding
             && self
                 .video
                 .as_ref()
@@ -362,6 +374,14 @@ impl Music {
                                 let Some(video) = &view.video else {
                                     return (false, false);
                                 };
+                                // Start once the video fits behind the window. Its
+                                // final position commits with the transparent page.
+                                if sliding
+                                    && (video.status() != VideoStatus::Detached
+                                        || bounds.bottom() > window.viewport_size().height)
+                                {
+                                    return (false, false);
+                                }
                                 if let Err(error) = video.attach(bounds, window) {
                                     view.video_error = Some(error.to_string());
                                     cx.notify();

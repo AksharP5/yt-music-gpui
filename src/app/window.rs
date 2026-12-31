@@ -772,17 +772,12 @@ impl Render for Music {
                 Slide::new(page_open, from)
             });
         }
-        // The video window can't move with the page, so it waits for the slide to settle.
-        let native_video = self.player_open
-            && self.player_slide.is_none()
-            && self.library.video
-            && self.active_id.is_some()
-            && self.playback != Playback::Stopped
-            && self.video_error.is_none();
+        let native_video = self.keep_video(cx);
         if !native_video && let Some(video) = &self.video {
             video.detach();
         }
-        let transparent = native_video && crate::video::SHOWS_THROUGH_WINDOW;
+        let transparent =
+            native_video && self.player_slide.is_none() && crate::video::SHOWS_THROUGH_WINDOW;
         if self.video_transparent != transparent {
             window.set_background_appearance(if transparent {
                 WindowBackgroundAppearance::Transparent
