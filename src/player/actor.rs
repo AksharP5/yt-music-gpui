@@ -1130,12 +1130,15 @@ impl Actor<'_> {
     /// Enable mpv's video track once the attached renderer is ready, or
     /// detach a renderer that failed.
     fn enable_video(&mut self, check_status: bool) -> Result<()> {
-        if self.state.video_recovery == VideoRecovery::Added {
+        if self.state.video_recovery == VideoRecovery::NeedsSync {
             // video-add starts decoding at zero. Reselecting the track below
             // seeks only the video to the audio clock, even when paused. The
             // surface may also have closed during the download.
             self.connection
                 .command(json!(["set_property", "vid", "no"]), None)?;
+            if let Some(attached) = &mut self.video {
+                attached.ready = false;
+            }
             self.state.video_recovery = VideoRecovery::External;
         }
         let Some(attached) = &mut self.video else {
@@ -1174,6 +1177,12 @@ impl Actor<'_> {
                     let _ = self.events.send_blocking(PlayerEvent::VideoChanged);
                     return Ok(());
                 }
+            }
+            // A retry that finished with the renderer closed couldn't select
+            // the new track. Wait for mpv to select it before resyncing.
+            if self.state.video_recovery == VideoRecovery::External && !attached.retried {
+                attached.retried = true;
+                self.state.video_recovery = VideoRecovery::Selecting;
             }
             self.state.video_recovery.expect_picture(Instant::now());
             // A native lookup can load video before EGL/libmpv finishes
