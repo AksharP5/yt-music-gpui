@@ -285,15 +285,23 @@ fn rows_above(start: ListOffset, distance: Pixels, row: Pixels) -> ListOffset {
 
 /// GPUI's list counts a row it has not laid out as zero pixels tall, so on its own a page
 /// list would report only the rows laid out so far, and its scrollbar would grow and jump as
-/// it scrolled. Rows not laid out yet are sized like the last row that was.
+/// it scrolled. Use laid-out rows to estimate the rest.
 #[derive(Default)]
 pub(in crate::app) struct RowEstimate {
+    wrapped_text: bool,
     stale: bool,
     width: Pixels,
     redraw_requested: bool,
 }
 
 impl RowEstimate {
+    pub(in crate::app) fn for_wrapped_text() -> Self {
+        Self {
+            wrapped_text: true,
+            ..Self::default()
+        }
+    }
+
     /// Rows were added, or the list was reset.
     pub(in crate::app) fn invalidate(&mut self) {
         self.stale = true;
@@ -308,10 +316,18 @@ impl RowEstimate {
             return;
         }
         let top = list.logical_scroll_top().item_ix;
-        let Some(last) = (top..list.item_count())
+        let rows = (top..list.item_count())
             .map_while(|row| list.bounds_for_item(row))
-            .last()
-        else {
+            .map(|bounds| bounds.size.height);
+        let height = if self.wrapped_text {
+            // A single line can wrap many times. Sample all the lines already in view.
+            let (sum, count) = rows.fold((px(0.), 0), |(sum, n), h| (sum + h, n + 1));
+            (count > 0).then(|| sum / count as f32)
+        } else {
+            // Skip large headers at the start of a page of songs.
+            rows.last()
+        };
+        let Some(height) = height else {
             // Nothing is laid out after a reset. The next frame sizes the rest from the rows this
             // one lays out. Without it nothing draws again until the first input, so a long wheel
             // would stop at the rows drawn so far.
@@ -321,7 +337,7 @@ impl RowEstimate {
             return;
         };
         // Keeps the size of every row already laid out, and hints the rest.
-        list.clone().with_uniform_item_height(last.size.height);
+        list.clone().with_uniform_item_height(height);
         self.stale = false;
         self.width = width;
     }
@@ -738,7 +754,12 @@ fn scrollbar(
                             return;
                         }
                         let moved = (event.position.y - grab - track.top()) / travel;
-                        move_scroller.scroll_to_px(moved.clamp(0., 1.) * max);
+                        if moved >= 1. {
+                            // Row measurements can outgrow the height captured at drag start.
+                            move_scroller.scroll_to_end(true);
+                        } else {
+                            move_scroller.scroll_to_px(moved.max(0.) * max);
+                        }
                         notify(surface, &move_music, cx);
                     }
                     Some(Press::Track {

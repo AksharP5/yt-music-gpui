@@ -7164,6 +7164,21 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
             "sub-second lyrics line change must not redraw player bar"
         );
 
+        // A drag must reach rows outside the small range laid out around line 151.
+        ui.update(|music, _, cx| {
+            let list = &music.player_page.lyrics_follow.list;
+            list.scrollbar_drag_started();
+            list.set_offset_from_scrollbar(point(px(0.), -list.max_offset_for_scrollbar().y / 2.));
+            list.scrollbar_drag_ended();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            let list = &music.player_page.lyrics_follow.list;
+            let middle = list.bounds_for_item(100).expect("middle line");
+            assert!(list.viewport_bounds().contains(&middle.center()));
+        });
+
         // 2. Virtualized 200-item grid_shelf + targeted content_view repaint on carousel scroll.
         let mood_items: Vec<Item> = (0..200)
             .map(|i| {

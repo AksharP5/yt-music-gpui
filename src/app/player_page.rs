@@ -56,6 +56,7 @@ struct Details {
 pub(in crate::app) struct LyricsFollow {
     scroll: ScrollHandle,
     pub(in crate::app) list: ListState,
+    estimate: scrolling::RowEstimate,
     pub(in crate::app) line: Option<usize>,
     viewport: Size<Pixels>,
     /// The list scroll top after the last prepaint. A different one means the user scrolled.
@@ -88,6 +89,7 @@ impl LyricsFollow {
         Self {
             scroll: ScrollHandle::new(),
             list,
+            estimate: scrolling::RowEstimate::for_wrapped_text(),
             line: None,
             viewport: Size::default(),
             seen: Rc::new(Cell::new(None)),
@@ -1601,6 +1603,7 @@ impl Music {
                 }
             }
         }
+        follow.estimate.apply(&follow.list, window);
     }
 
     /// Tab focuses the pane so the scroll keys can move it.
