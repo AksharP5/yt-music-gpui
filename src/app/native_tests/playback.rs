@@ -2591,12 +2591,13 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
             "org.freedesktop.DBus.Properties",
         )
         .unwrap();
-        let previous = || {
-            let value: zbus::zvariant::OwnedValue = properties
-                .call("Get", &("org.mpris.MediaPlayer2.Player", "CanGoPrevious"))
-                .unwrap();
-            bool::try_from(value).unwrap()
+        let get = |name: &str| -> zbus::zvariant::OwnedValue {
+            properties
+                .call("Get", &("org.mpris.MediaPlayer2.Player", name))
+                .unwrap()
         };
+        let previous = || bool::try_from(get("CanGoPrevious")).unwrap();
+        let position = || i64::try_from(get("Position")).unwrap();
 
         ui.update(|_, _, cx| cx.notify());
         ui.frame().await;
@@ -2643,6 +2644,11 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
             !previous(),
             "The first queue row must use the pending seek position"
         );
+        assert_eq!(
+            position(),
+            0,
+            "The desktop must show the same rewind as the player"
+        );
 
         ui.update(|view, _, cx| {
             view.player_event(
@@ -2655,6 +2661,11 @@ fn desktop_previous_follows_the_restart_position() -> Result<()> {
             );
         });
         assert!(previous(), "A rejected seek restores the prior capability");
+        assert_eq!(
+            position(),
+            3_250_000,
+            "A rejected seek restores the prior position"
+        );
 
         ui.update(|view, _, _| {
             view.library.queue.select(1);

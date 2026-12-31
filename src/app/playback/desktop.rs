@@ -47,12 +47,9 @@ impl Music {
             track_id: self.active_id,
             #[cfg(target_os = "linux")]
             playback_generation: self.playback_generation.load(Ordering::Relaxed),
-            position: if self.playback == Playback::Stopped {
-                self.seek_position()
-            } else {
-                self.position
-            },
-            advancing: self.playback.is_advancing(),
+            position: self.seek_position(),
+            seeking: self.pending_seek.is_some(),
+            advancing: self.playback.is_advancing() && self.pending_seek.is_none(),
             volume: self.library.effective_volume(),
             rate: self.library.speed,
             repeat: self.library.repeat,

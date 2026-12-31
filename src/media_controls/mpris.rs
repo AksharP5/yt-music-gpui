@@ -754,7 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_survives_backend_reload_and_stop_and_seeked_requires_current_load() {
+    fn metadata_survives_backend_reload_and_stop_without_replaying_a_seek() {
         let (mpris, player, updates) = fixture();
         let mut state = playing();
         mpris.publish(state.clone());
@@ -772,11 +772,10 @@ mod tests {
         mpris.publish(state.clone());
         assert_eq!(player.metadata(), metadata);
         assert!(updates.try_recv().is_err());
-        mpris.seeked(7, 20.);
-        assert!(updates.try_recv().is_err());
         state.position = 20.;
+        state.seeking = true;
+        state.advancing = false;
         mpris.publish(state.clone());
-        mpris.seeked(8, 20.);
         updates.try_recv().unwrap();
         assert_eq!(
             mpris.published.lock().unwrap().seeked.take(),
@@ -784,13 +783,48 @@ mod tests {
         );
         state.playback = PlaybackStatus::Stopped;
         state.track_id = None;
-        state.advancing = false;
+        state.seeking = false;
         state.position = 0.;
         state.can_seek = false;
         mpris.publish(state);
         assert_eq!(player.metadata(), metadata);
         assert_eq!(player.position(), 0);
+        assert!(mpris.published.lock().unwrap().seeked.is_none());
         player.play().unwrap();
         assert_eq!(mpris.events.try_recv().unwrap(), Event::Play);
+    }
+
+    #[test]
+    fn a_seek_updates_the_clock_once_unless_playback_stalls_or_lands_elsewhere() {
+        use std::time::Duration;
+
+        let (mpris, player, updates) = fixture();
+        let mut state = playing();
+        mpris.publish(state.clone());
+        updates.try_recv().unwrap();
+        for (target, expected, landed, delay, correction) in [
+            (30., 30_000_000, 29.999875, 3, None),
+            (35., 35_000_000, 35., 2000, Some(35_000_000)),
+            (45., 45_000_000, 44., 3, Some(44_000_000)),
+        ] {
+            let at = Instant::now();
+            state.position = target;
+            state.seeking = true;
+            state.advancing = false;
+            mpris.publish_at(state.clone(), at);
+            updates.try_recv().unwrap();
+            assert_eq!(player.position(), expected);
+            assert_eq!(
+                mpris.published.lock().unwrap().seeked.take(),
+                Some(expected)
+            );
+
+            state.position = landed;
+            state.seeking = false;
+            state.advancing = true;
+            mpris.publish_at(state.clone(), at + Duration::from_millis(delay));
+            assert_eq!(updates.try_recv().is_ok(), correction.is_some());
+            assert_eq!(mpris.published.lock().unwrap().seeked.take(), correction);
+        }
     }
 }
