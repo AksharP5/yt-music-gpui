@@ -2104,7 +2104,7 @@ fn signing_out_keeps_the_place_in_the_playing_song() -> Result<()> {
             view.position = 90.;
             view.disconnect_account(cx);
             assert_eq!(view.playback, Playback::Stopped);
-            assert!(view.seek_restored(30.), "the seek bar must still work");
+            view.seek_current(30., cx);
             let current = view.library.queue.current();
             assert_eq!(view.listening.take_restored(current), Some(30.));
         });

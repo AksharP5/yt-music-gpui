@@ -131,6 +131,7 @@ impl ListeningState {
         &mut self,
         library: &mut Library,
         measured_duration: Option<&(String, f64)>,
+        resume_at: f64,
         completed: bool,
     ) -> Option<FinishedListening> {
         self.resume_candidate = None;
@@ -139,15 +140,12 @@ impl ListeningState {
         library.last_position = if completed {
             None
         } else {
-            active.queue_position(duration)
+            active.queue_position(resume_at, duration)
         };
-        let bookmark_changed = library.positions.set(
-            &active.scope,
-            &active.track,
-            active.position,
-            duration,
-            completed,
-        );
+        let bookmark_changed =
+            library
+                .positions
+                .set(&active.scope, &active.track, resume_at, duration, completed);
         Some(FinishedListening {
             bookmark_changed,
             report: active.take_report(true),
@@ -180,9 +178,9 @@ struct ActiveListening {
 }
 
 impl ActiveListening {
-    fn queue_position(&self, duration: f64) -> Option<LastPosition> {
+    fn queue_position(&self, position: f64, duration: f64) -> Option<LastPosition> {
         let duration = (duration > 0.).then_some(duration);
-        let seconds = crate::listening::normalize(self.position, duration);
+        let seconds = crate::listening::normalize(position, duration);
         (seconds > 0.).then(|| LastPosition {
             track_id: self.track.id.clone(),
             seconds,
@@ -284,6 +282,7 @@ impl Music {
             f64::from(self.library.speed),
             Instant::now(),
         );
+        self.listening.restored = None;
         self.listening.active = Some(ActiveListening {
             track: track.clone(),
             playback_id,
@@ -323,7 +322,7 @@ impl Music {
                 self.library.last_position = if live {
                     None
                 } else {
-                    active.queue_position(duration)
+                    active.queue_position(active.position, duration)
                 };
                 if let Some(store) = &self.store {
                     match checkpoint {
@@ -379,9 +378,13 @@ impl Music {
     }
 
     pub(in crate::app) fn finish_listening(&mut self, completed: bool) {
+        // Resume at the displayed seek target even if mpv hasn't confirmed it yet.
+        // Listening reports still use the last position the player actually reached.
+        let resume_at = self.playback_position();
         let finished = self.listening.finish(
             &mut self.library,
             self.measured_duration.as_ref(),
+            resume_at,
             completed,
         );
         if self.plays_live() {
@@ -460,11 +463,8 @@ impl Music {
         position
     }
 
-    /// Moves the restored position while nothing is loaded, so a seek before Play sticks.
-    pub(in crate::app) fn seek_restored(&mut self, seconds: f64) -> bool {
-        if !self.can_seek_restored() {
-            return false;
-        }
+    /// Until the stream starts there's no listening session to save the position on quit.
+    pub(super) fn seek_before_start(&mut self, seconds: f64) -> bool {
         let Some(track) = self.library.queue.current() else {
             return false;
         };
@@ -598,7 +598,7 @@ mod tests {
         listen(&mut listening, 50., 51., t0);
         assert_eq!(take(&mut listening), None);
         let finished = listening
-            .finish(&mut Library::default(), None, false)
+            .finish(&mut Library::default(), None, 51., false)
             .unwrap();
         assert!(!finished.bookmark_changed);
         assert!(finished.report.is_none());
@@ -686,8 +686,8 @@ mod tests {
             restored: None,
         };
 
-        // playback_failed finishes active listening before recording restored at the failure spot.
-        let finished = listening.finish(&mut library, None, false).unwrap();
+        // The interrupted stream's final position can be ahead of its last sample.
+        let finished = listening.finish(&mut library, None, 67., false).unwrap();
         let (_, report) = finished
             .report
             .expect("accumulated watchtime must be flushed on playback failure");
@@ -701,12 +701,12 @@ mod tests {
             library.last_position,
             Some(LastPosition {
                 track_id: song.id.clone(),
-                seconds: 65.,
+                seconds: 67.,
                 duration: Some(240.),
             })
         );
 
-        listening.restored = ListeningState::last_position_for(&song, 65., None);
+        listening.restored = ListeningState::last_position_for(&song, 67., None);
         // User seeks while stopped after the failure; library.last_position follows the seek.
         let (position, synced) = listening.seek_restored_to(&song, 20., None);
         assert_eq!(position, 20.);
@@ -721,7 +721,7 @@ mod tests {
         );
 
         // Quitting calls finish(false); with active cleared, it must not clobber the seeked spot.
-        let on_quit = listening.finish(&mut library, None, false);
+        let on_quit = listening.finish(&mut library, None, 20., false);
         assert!(on_quit.is_none());
         assert_eq!(
             library.last_position,

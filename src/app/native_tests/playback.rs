@@ -1024,6 +1024,69 @@ fn stopped_seeks_follow_the_selected_track_and_its_saved_progress() -> Result<()
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn quitting_during_a_seek_restores_the_position_shown_in_the_player() -> Result<()> {
+    use crate::library::{LibraryWriter, Store};
+    use crate::player::PlayerEvent;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let mut songs = continuation_page(0..1, None).tracks();
+            songs[0].duration = Some(360);
+            songs[0].details.episode = Some(Box::default());
+            view.library.queue.replace(songs, 0);
+            for (started, failure) in [(false, false), (true, false), (true, true)] {
+                view.play_current_at(Some(15.), true, crate::watch::WatchMode::Details, cx);
+                let (store, _) = Store::load().unwrap();
+                view.store = Some(LibraryWriter::new(store).0);
+                view.save();
+                if started {
+                    let track_id = view.active_id.unwrap();
+                    view.player_event(
+                        PlayerEvent::Started {
+                            track_id,
+                            paused: true,
+                            captions: false,
+                            live: false,
+                        },
+                        cx,
+                    );
+                }
+                let target = if started { 120. } else { 30. };
+                view.seek_current(target, cx);
+                assert_eq!(view.seek_position(), target);
+                if failure {
+                    view.player_event(
+                        PlayerEvent::Error {
+                            track_id: None,
+                            message: "Playback failed during seek".into(),
+                            lookup_failed: false,
+                        },
+                        cx,
+                    );
+                }
+                let expected = if failure { 15. } else { target };
+                assert_eq!(view.seek_position(), expected);
+                view.finish_listening(false);
+                drop(view.store.take());
+                let (_, saved) = Store::load().unwrap();
+                let episode = saved.queue.current().unwrap();
+                assert_eq!(
+                    saved.last_position.as_ref().map(|p| p.seconds),
+                    Some(expected)
+                );
+                assert_eq!(saved.positions.get("guest", episode), expected);
+                assert_eq!(saved.recent.len(), usize::from(started));
+            }
+        });
+    })
+}
+
 /// The UI may already display the requested position before the actor gets the load.
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
