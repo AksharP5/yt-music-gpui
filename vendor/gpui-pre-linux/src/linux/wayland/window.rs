@@ -135,6 +135,7 @@ pub struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    scene_prepared: bool,
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
@@ -642,6 +643,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            scene_prepared: false,
             presentation: PresentationState::Unpresented,
             pending_frame_callback: None,
             in_progress_window_controls: None,
@@ -1853,6 +1855,11 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().bounds.size
     }
 
+    fn prepare_frame(&self) -> bool {
+        self.borrow_mut().scene_prepared = true;
+        false
+    }
+
     fn resize(&mut self, size: Size<Pixels>) {
         let state = self.borrow();
         let state_ptr = self.0.clone();
@@ -2144,6 +2151,20 @@ impl PlatformWindow for WaylandWindow {
             }
 
             state.redraw_requested = true;
+            return;
+        }
+
+        // GPUI keeps presenting for a second after rapid input, even with
+        // no new draw. Wayland retains the last buffer until the next commit.
+        // Timed SVGs can move between draws, and a failed present needs a retry.
+        if !std::mem::take(&mut state.scene_prepared)
+            && state.presentation == PresentationState::Presented
+            && !state.redraw_requested
+            && scene
+                .monochrome_sprites
+                .iter()
+                .all(|sprite| sprite.animation == gpui::SpriteAnimationId::NONE)
+        {
             return;
         }
 

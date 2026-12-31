@@ -14,10 +14,15 @@ and committed text as a single edit before starting the next composition.
 [The Wayland window](src/linux/wayland/window.rs) starts the renderer opaque when
 the compositor offers server decorations. This avoids rebuilding the GPU pipelines
 before the first frame. The mini player's layer surface still starts transparent.
+It also leaves the last buffer on screen when GPUI asks to present an unchanged
+scene after rapid input. New draws, animated SVGs and presentation retries still
+submit frames.
 
 When upgrading to a GPUI version with the keyboard fix, remove this directory
 and the Cargo patch, refresh the lockfile and run `bin/test-wayland`. Check
 startup time and mini player transparency on the new build. In a Wayland
 search field, move the caret and select a segment of an unfinished composition.
 Check that an input method can replace the final letter of `cafe` with `é`
-and that undo restores `cafe`.
+and that undo restores `cafe`. With `WAYLAND_DEBUG=client`, scroll a paused
+queue quickly and stop. Check that `wl_surface.attach` calls stop with the
+scroll, a new keypress updates the window, and playing video keeps moving.
