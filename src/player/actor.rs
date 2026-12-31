@@ -377,6 +377,7 @@ pub(super) fn run(
         actor.stop_after_failure()?;
         actor.state.sync_loaded_file(&mut actor.connection)?;
         let stats_due = actor.read_stats();
+        let trim_due = actor.release_video_memory();
         let deadline = actor
             .resolver
             .deadline()
@@ -385,6 +386,7 @@ pub(super) fn run(
             .chain(actor.opens_at())
             .chain(actor.preparation_retry())
             .chain(stats_due)
+            .chain(trim_due)
             .min();
         if actor.connection.has_message() {
             if actor.state.read_messages(&mut actor.connection, events)? {
@@ -836,7 +838,7 @@ impl Actor<'_> {
             self.video.take();
             #[cfg(target_os = "macos")]
             super::mpv::release_freed_memory();
-            self.state.release_memory_on_load = true;
+            self.state.video_detached_at = Some(Instant::now());
             if result.is_err() {
                 let _ = self.events.send_blocking(PlayerEvent::VideoError {
                     message: "Could not disable the video track".into(),
@@ -844,6 +846,21 @@ impl Actor<'_> {
             }
         }
         let _ = reply.send_blocking(());
+    }
+
+    fn release_video_memory(&mut self) -> Option<Instant> {
+        if !cfg!(all(target_os = "linux", target_env = "gnu")) || self.video.is_some() {
+            return None;
+        }
+        // A paused track may never load another file. Allow a quick reopen
+        // to reuse the buffers before returning them to the OS.
+        let due = self.state.video_detached_at? + Duration::from_secs(2);
+        if Instant::now() < due {
+            return Some(due);
+        }
+        self.state.video_detached_at = None;
+        super::mpv::release_freed_memory();
+        None
     }
 
     fn stop(&mut self) -> Result<()> {

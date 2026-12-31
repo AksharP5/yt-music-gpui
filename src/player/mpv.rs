@@ -786,8 +786,8 @@ pub(super) struct PlaybackState {
     pub(super) captions_enabled: bool,
     /// Kept until the download fails or mpv drops the file, so toggling CC reuses it.
     pub(super) caption_request: Option<i64>,
-    /// Set when video detaches; the next file load returns its freed memory.
-    pub(super) release_memory_on_load: bool,
+    /// Cleared once we've returned the detached decoder's freed memory.
+    pub(super) video_detached_at: Option<Instant>,
     /// Set when `desired` ends with `StreamInterrupted` or `Error` so the actor
     /// synchronously clears the playlist and stops mpv before an appended track starts.
     pub(super) stop_on_failure: bool,
@@ -802,8 +802,7 @@ pub(super) struct PlaybackState {
 
 /// glibc and macOS libmalloc keep freed memory resident, so the decoder and
 /// renderer buffers that leaving video frees would stay in the process.
-/// Trimming waits for the next file load (or macOS video detach off the UI
-/// thread) so it never slows a UI switch frame.
+/// Keep this off the UI thread and out of the window switch.
 pub(crate) fn release_freed_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -1260,7 +1259,7 @@ impl PlaybackState {
                 self.metadata_requested = false;
                 self.caption_request = None;
                 self.reset_telemetry();
-                if std::mem::take(&mut self.release_memory_on_load) {
+                if self.video_detached_at.take().is_some() {
                     release_freed_memory();
                 }
                 let _ = events.send_blocking(PlayerEvent::Started {
