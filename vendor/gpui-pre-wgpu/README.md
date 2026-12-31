@@ -9,7 +9,17 @@ The published crate's SHA-256 is
 of the outermost pixels of each tile. Without this, an enlarged cover can
 pick up a dark edge or a strip of a neighboring image.
 
-On upgrade, compare the renderer with the original crate. Once upstream
-handles the edges, remove this patch and refresh the lockfile. Run the
-native player cover test and enlarge a small square cover on Wayland.
-Its straight edges should stay the same color as the cover.
+[The renderer](src/wgpu_renderer.rs) shares bind group layouts and render
+pipelines across windows on the same [GPU context](src/wgpu_context.rs).
+Switching to the mini player and back can reuse them without keeping the
+old window's surface, buffers or artwork atlas alive. A different surface
+format or alpha blending mode gets its own pipelines. A replacement
+device starts with an empty cache.
+
+On upgrade, compare the renderer with the original crate and drop any
+fixes included upstream. Run the native player cover test and enlarge a
+small square cover on Wayland. Its straight edges should stay the same
+color as the cover. Check the first and subsequent switches to the
+transparent mini player, back to the main window and out of background
+playback. Once all changes are upstream, remove the patch and refresh
+the lockfile.
