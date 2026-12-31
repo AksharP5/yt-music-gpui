@@ -112,7 +112,7 @@ pub struct SearchInput {
     /// Selectable and copyable, but typing, pasting and deleting change nothing.
     read_only: bool,
     /// The characters typing and pasting may insert; the rest are dropped.
-    allowed: fn(char) -> bool,
+    allowed: Option<fn(char) -> bool>,
     theme: Theme,
     /// Enter starts a new line and text wraps, as in a text area.
     multiline: bool,
@@ -227,7 +227,7 @@ impl SearchInput {
             line_height: px(24.),
             color: theme.text,
             read_only: false,
-            allowed: |_| true,
+            allowed: None,
             theme,
             multiline: false,
             rows: None,
@@ -263,7 +263,7 @@ impl SearchInput {
         self.read_only = true;
     }
     pub fn set_allowed(&mut self, allowed: fn(char) -> bool) {
-        self.allowed = allowed;
+        self.allowed = Some(allowed);
     }
     /// Select the whole text with the caret at its start, so text too long to fit
     /// keeps its start in view, as a browser's `select()` does.
@@ -801,36 +801,57 @@ impl SearchInput {
 
     fn edit_range(&self, range_utf16: Option<Range<usize>>) -> Range<usize> {
         range_utf16
-            .map(|range| byte_range(&self.content, range))
+            .map(|range| byte_range(&self.content, range, None))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.selected_range.clone())
     }
 
     /// Replace a byte range and return the byte range occupied by the inserted text.
-    fn replace(&mut self, range: Range<usize>, text: &str) -> Option<Range<usize>> {
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        insertion: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
         if self.read_only {
             return None;
         }
-        let text: String = text.chars().filter(|&ch| (self.allowed)(ch)).collect();
         let before = self.content.get(..range.start)?;
         let after = self.content.get(range.end..)?;
-        self.content = format!("{before}{text}{after}").into();
-        Some(range.start..range.start + text.len())
-    }
-
-    fn edit(&mut self, range: Range<usize>, text: &str, insertion: bool, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
+        let mut content = String::with_capacity(before.len() + text.len() + after.len());
+        content.push_str(before);
+        if let Some(allowed) = self.allowed {
+            content.extend(text.chars().filter(|&ch| allowed(ch)));
+        } else {
+            content.push_str(text);
         }
+        let inserted = range.start..content.len();
+        if inserted.is_empty() && !text.is_empty() {
+            // Rejected input isn't a deletion. Roll back any provisional text, too.
+            if self.marked_range.is_some()
+                && let Some(previous) = self.undo.pop()
+            {
+                self.restore(previous);
+                cx.notify();
+            }
+            return None;
+        }
+        content.push_str(after);
         self.remember(insertion && self.selected_range.is_empty());
-        let Some(inserted) = self.replace(range, text) else {
-            return;
-        };
+        self.content = content.into();
         self.typing = insertion;
         self.goal_x = None;
         self.follow_caret = true;
-        self.selected_range = inserted.end..inserted.end;
         self.selection_reversed = false;
+        Some(inserted)
+    }
+
+    fn edit(&mut self, range: Range<usize>, text: &str, insertion: bool, cx: &mut Context<Self>) {
+        let Some(inserted) = self.replace(range, text, insertion, cx) else {
+            return;
+        };
+        self.selected_range = inserted.end..inserted.end;
         self.finish_edit(cx);
     }
 
@@ -869,7 +890,7 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = byte_range(&self.content, range_utf16);
+        let range = byte_range(&self.content, range_utf16, None);
         actual_range.replace(self.range_to_utf16(&range));
         self.content.get(range).map(str::to_owned)
     }
@@ -922,9 +943,6 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
-            return;
-        }
         // XIM cancels composition with an empty preedit. Any selection it
         // replaced is now gone, with no commit event to tell the field's owner.
         if new_text.is_empty() {
@@ -933,15 +951,9 @@ impl EntityInputHandler for SearchInput {
             }
             return;
         }
-        self.remember(false);
-        let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text) else {
+        let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text, false, cx) else {
             return;
         };
-        // The composition replaces any selection, whichever end the caret was on.
-        self.selection_reversed = false;
-        self.typing = false;
-        self.goal_x = None;
-        self.follow_caret = true;
         // A Wayland input method can ask the field to hide its caret while
         // composing. Other platforms omit the selection to mean the end.
         #[cfg(target_os = "linux")]
@@ -953,14 +965,12 @@ impl EntityInputHandler for SearchInput {
         }
         self.selected_range = match new_selected_range_utf16 {
             Some(range) => {
-                let relative = byte_range(new_text, range);
-                // Dropped characters can leave the IME's range past the inserted text.
-                (inserted.start + relative.start).min(inserted.end)
-                    ..(inserted.start + relative.end).min(inserted.end)
+                let relative = byte_range(new_text, range, self.allowed);
+                inserted.start + relative.start..inserted.start + relative.end
             }
             None => inserted.end..inserted.end,
         };
-        self.marked_range = (!inserted.is_empty()).then_some(inserted);
+        self.marked_range = Some(inserted);
         cx.notify();
     }
 
@@ -971,7 +981,7 @@ impl EntityInputHandler for SearchInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = byte_range(&self.content, range_utf16);
+        let range = byte_range(&self.content, range_utf16, None);
         let rows = self.rows.as_ref()?;
         let index = rows.row_of(range.start);
         // An IME can ask before the newly marked text is painted. Both byte
@@ -1873,17 +1883,22 @@ fn pasted(text: &str, multiline: bool) -> String {
     }
 }
 
-/// Platform offsets inside a surrogate pair round up to the next scalar boundary.
-fn byte_range(text: &str, utf16: Range<usize>) -> Range<usize> {
+/// Count UTF-16 units in the platform text and bytes in the text the field accepts.
+/// Offsets inside a surrogate pair round up to the next scalar boundary.
+fn byte_range(text: &str, utf16: Range<usize>, allowed: Option<fn(char) -> bool>) -> Range<usize> {
     let byte_offset = |offset| {
         let mut units = 0;
-        for (byte, ch) in text.char_indices() {
+        let mut bytes = 0;
+        for ch in text.chars() {
             if units >= offset {
-                return byte;
+                break;
             }
             units += ch.len_utf16();
+            if allowed.is_none_or(|accept| accept(ch)) {
+                bytes += ch.len_utf8();
+            }
         }
-        text.len()
+        bytes
     };
     byte_offset(utf16.start)..byte_offset(utf16.end)
 }
@@ -1950,6 +1965,22 @@ pub(crate) fn check_composition(window: &mut Window, cx: &mut App) {
             selection.map(|selection| (selection.range, selection.reversed)),
             Some((0..1, false))
         );
+    });
+    cx.new(SearchInput::new).update(cx, |input, cx| {
+        input.set_allowed(|ch| ch.is_ascii_digit() || ch == ':');
+        input.set_value("2:15".into(), cx);
+        input.select_all_text(cx);
+        input.replace_text_in_range(None, "x", window, cx);
+        assert_eq!(input.selected_text(), Some("2:15"));
+
+        input.replace_and_mark_text_in_range(None, "し123", Some(1..2), window, cx);
+        assert_eq!(input.value(), "123");
+        assert_eq!(input.selected_text(), Some("1"));
+        input.replace_text_in_range(None, "白", window, cx);
+        assert_eq!(input.selected_text(), Some("2:15"));
+        assert_eq!(input.marked_text_range(window, cx), None);
+        input.replace_text_in_range(None, "", window, cx);
+        assert_eq!(input.value(), "", "an explicit deletion still applies");
     });
     cx.new(SearchInput::new).update(cx, |input, cx| {
         input.set_read_only();
