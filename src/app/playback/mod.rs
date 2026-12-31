@@ -1011,7 +1011,7 @@ impl Music {
         let folded_next = (self.player_bar_shown && self.volume_bounds.get().is_empty())
             .then(|| self.transport().can_go_next);
         self.library.repeat = repeat;
-        self.save_preferences_after_input();
+        self.save_controls_after_input();
         self.sync_playback(cx);
         if self.error.is_some() {
             cx.notify();
@@ -1039,7 +1039,7 @@ impl Music {
         }
         self.player_command(|player| player.set_speed(speed));
         self.library.speed = speed;
-        self.save_preferences_after_input();
+        self.save_controls_after_input();
         self.publish_desktop();
         if self.error.is_some()
             || matches!(
@@ -1762,7 +1762,7 @@ impl Music {
         self.library.volume = volume;
         self.library.muted = false;
         self.apply_volume_change(previous, cx);
-        self.save_preferences_after_input();
+        self.save_controls_after_input();
     }
 
     pub(in crate::app) fn step_volume(&mut self, step: f64, cx: &mut Context<Self>) {
