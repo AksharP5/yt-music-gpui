@@ -16,6 +16,27 @@ pub use harfrust;
 
 use super::fallback::{Fallback, Fallbacks, MonospaceFallbackInfo, PlatformFallback};
 
+// A weight axis belongs to the face, independent of the requested family or
+// weight. Remember static faces too, so we don't reopen them on every lookup.
+type WeightRanges = HashMap<fontdb::ID, Option<(f32, f32)>>;
+
+fn weight_range(
+    id: fontdb::ID,
+    db: &fontdb::Database,
+    ranges: &mut WeightRanges,
+) -> Option<(f32, f32)> {
+    if let Some(range) = ranges.get(&id) {
+        return *range;
+    }
+    let range = db.with_face_data(id, |data, index| {
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
+        let axis = font.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
+        Some((axis.min_value(), axis.max_value()))
+    })?;
+    ranges.insert(id, range);
+    range
+}
+
 // The fields are used in the derived Ord implementation for sorting fallback candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FontMatchKey {
@@ -30,18 +51,19 @@ pub struct FontMatchKey {
 }
 
 impl FontMatchKey {
-    fn new(attrs: &Attrs, face: &FaceInfo, db: &fontdb::Database) -> FontMatchKey {
+    fn new(
+        attrs: &Attrs,
+        face: &FaceInfo,
+        db: &fontdb::Database,
+        ranges: &mut WeightRanges,
+    ) -> FontMatchKey {
         // TODO: smarter way of detecting emoji
         let not_emoji = !face.post_script_name.contains("Emoji");
         let font_weight_diff = attrs.weight.0.abs_diff(face.weight.0);
 
         let variable_weight_match = font_weight_diff != 0
-            && db.with_face_data(face.id, |font_data, face_index| {
-                let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
-                let axis = font_ref.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
-                let w = attrs.weight.0 as f32;
-                Some(w >= axis.min_value() && w <= axis.max_value())
-            }) == Some(Some(true));
+            && weight_range(face.id, db, ranges)
+                .is_some_and(|(min, max)| (min..=max).contains(&(attrs.weight.0 as f32)));
         let font_weight = face.weight.0;
         let font_stretch_diff = attrs.stretch.to_number().abs_diff(face.stretch.to_number());
         let font_stretch = face.stretch.to_number();
@@ -152,6 +174,7 @@ pub struct FontSystem {
 
     /// Cache for font matches.
     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
+    weight_ranges: WeightRanges,
 
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
@@ -262,6 +285,7 @@ impl FontSystem {
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
             font_matches_cache: HashMap::default(),
+            weight_ranges: WeightRanges::default(),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -290,6 +314,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.weight_ranges.clear();
         &mut self.db
     }
 
@@ -370,11 +395,10 @@ impl FontSystem {
                 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
                 let now = std::time::Instant::now();
 
-                let mut font_match_keys = self
-                    .db
-                    .faces()
-                    .map(|face| FontMatchKey::new(attrs, face, &self.db))
-                    .collect::<Vec<_>>();
+                let mut key_for = |face: &FaceInfo| {
+                    FontMatchKey::new(attrs, face, &self.db, &mut self.weight_ranges)
+                };
+                let mut font_match_keys = self.db.faces().map(&mut key_for).collect::<Vec<_>>();
 
                 // Sort so we get the keys with weight_offset=0 first
                 font_match_keys.sort();
@@ -399,7 +423,7 @@ impl FontSystem {
                         font_match_keys.insert(0, match_key);
                     } else if let Some(face) = self.db.face(id) {
                         // else insert in front
-                        let match_key = FontMatchKey::new(attrs, face, &self.db);
+                        let match_key = key_for(face);
                         font_match_keys.insert(0, match_key);
                     } else {
                         log::error!("Could not get face from db, that should've been there.");
