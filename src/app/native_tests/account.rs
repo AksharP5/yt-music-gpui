@@ -1511,7 +1511,7 @@ fn guest_home_keeps_the_prefetch_with_saved_content_settings() -> Result<()> {
     use crate::catalog::{Location, content_settings};
     use std::sync::mpsc;
     super::run_window_test("Guest Home with Restricted Mode", None, |cx| {
-        let (store, mut library) = Store::load().unwrap();
+        let (mut store, mut library) = Store::load().unwrap();
         library.restricted_mode = true;
         library.location = Location::from_code("CA");
         library.volume = 0.;

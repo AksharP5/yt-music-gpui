@@ -720,7 +720,15 @@ impl Queue {
 
 pub struct Store {
     path: PathBuf,
-    recovered_progress: bool,
+    checkpoint: Checkpoint,
+}
+
+enum Checkpoint {
+    Unavailable,
+    Ready(u64),
+    // Fold the recovered selection into the library before a later
+    // bookmark can replace its checkpoint.
+    Recovered,
 }
 
 /// Hold a lock that survives atomic replacements of library.json.
@@ -801,7 +809,7 @@ impl Store {
     fn new(path: PathBuf) -> Self {
         Self {
             path,
-            recovered_progress: false,
+            checkpoint: Checkpoint::Unavailable,
         }
     }
 
@@ -849,6 +857,7 @@ impl Store {
     }
 
     fn read(&mut self, ready: impl FnOnce(ContentSettings)) -> Result<Library> {
+        self.checkpoint = Checkpoint::Unavailable;
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -870,9 +879,10 @@ impl Store {
             )
         })?;
         if let Some(id) = settings.checkpoint_id.as_u64() {
+            self.checkpoint = Checkpoint::Ready(id);
             match self.read_progress() {
                 Ok(progress) if progress.checkpoint_id == id => {
-                    self.recovered_progress = true;
+                    self.checkpoint = Checkpoint::Recovered;
                     library.positions = progress.positions;
                     library.last_position = progress.last_position;
                     if let Some(selection) = progress.selection
@@ -899,7 +909,7 @@ impl Store {
 
     /// A new ID makes a previous checkpoint obsolete even if the app exits
     /// between replacing the library and removing that checkpoint.
-    pub fn save(&self, library: &Library) -> Result<Option<u64>> {
+    pub fn save(&mut self, library: &Library) -> Result<()> {
         #[derive(Serialize)]
         struct Saved<'a> {
             #[serde(flatten)]
@@ -920,7 +930,8 @@ impl Store {
         {
             eprintln!("Could not remove the previous playback checkpoint: {error}");
         }
-        Ok(checkpoint_id)
+        self.checkpoint = checkpoint_id.map_or(Checkpoint::Unavailable, Checkpoint::Ready);
+        Ok(())
     }
 
     fn save_progress(
@@ -1121,7 +1132,7 @@ impl LibraryWriter {
     }
 
     pub fn with_initial(store: Store, initial: Library) -> (Self, SaveWarnings) {
-        if store.recovered_progress {
+        if matches!(store.checkpoint, Checkpoint::Recovered) {
             let (writer, warnings) = Self::with_save_and_initial(store, None, Store::save);
             writer.save(&initial);
             return (writer, warnings);
@@ -1132,7 +1143,7 @@ impl LibraryWriter {
     #[cfg(test)]
     fn with_save(
         store: Store,
-        save: impl FnMut(&Store, &Library) -> Result<Option<u64>> + Send + 'static,
+        save: impl FnMut(&mut Store, &Library) -> Result<()> + Send + 'static,
     ) -> (Self, SaveWarnings) {
         Self::with_save_and_initial(store, None, save)
     }
@@ -1144,7 +1155,7 @@ impl LibraryWriter {
     fn with_save_and_initial(
         mut store: Store,
         initial: Option<Library>,
-        mut save: impl FnMut(&Store, &Library) -> Result<Option<u64>> + Send + 'static,
+        mut save: impl FnMut(&mut Store, &Library) -> Result<()> + Send + 'static,
     ) -> (Self, SaveWarnings) {
         let queue = Arc::new(SaveQueue::default());
         let worker_queue = queue.clone();
@@ -1153,7 +1164,6 @@ impl LibraryWriter {
             .name("library-writer".into())
             .spawn(move || {
                 let mut current = initial;
-                let mut checkpoint_id = None;
                 let mut has_checkpoint = false;
                 let mut checkpointed_index = None;
                 let mut save_failed = false;
@@ -1199,7 +1209,7 @@ impl LibraryWriter {
                         && request.preferences.is_none();
                     let mut dirty = request.snapshot.is_some();
                     if let Some(snapshot) = request.snapshot {
-                        if checkpoint_id.is_some()
+                        if matches!(store.checkpoint, Checkpoint::Ready(_))
                             && !matches!(request.when, SaveWhen::Now)
                             && request.preferences.is_none()
                             && current
@@ -1237,7 +1247,7 @@ impl LibraryWriter {
                     }
                     if !closing
                         && checkpoint
-                        && let Some(id) = checkpoint_id
+                        && let Checkpoint::Ready(id) = store.checkpoint
                     {
                         match store.save_progress(library, id, checkpointed_index) {
                             Ok(()) => {
@@ -1251,16 +1261,15 @@ impl LibraryWriter {
                     }
                     has_checkpoint = false;
                     checkpointed_index = None;
-                    match save(&store, library) {
-                        Ok(id) => {
-                            checkpoint_id = id;
+                    match save(&mut store, library) {
+                        Ok(()) => {
                             if save_failed {
                                 save_failed = false;
                                 let _ = report.send_blocking(None);
                             }
                         }
                         Err(error) => {
-                            checkpoint_id = None;
+                            store.checkpoint = Checkpoint::Unavailable;
                             save_failed = true;
                             let _ = report.send_blocking(Some(format!("{error:#}")));
                         }
@@ -1370,7 +1379,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
         let owner = lock_directory(directory.path()).unwrap();
-        let (store, library) = Store::open(path).unwrap();
+        let (mut store, library) = Store::open(path).unwrap();
         store.save(&library).unwrap();
         let error = lock_directory(directory.path()).unwrap_err();
         assert!(
@@ -1441,7 +1450,7 @@ mod tests {
             .join("Répertoire de musique ".repeat(7) + "data")
             .join("local application data ".repeat(7) + "library");
         let path = directory.join("library.json");
-        let (store, mut library) = Store::open(path.clone()).unwrap();
+        let (mut store, mut library) = Store::open(path.clone()).unwrap();
         store.save(&library).unwrap();
         library.volume = 15.;
         store.save(&library).unwrap();
@@ -1461,7 +1470,7 @@ mod tests {
             serde_json::json!({"target": {"Browse": "VLtest"}, "loaded": ["first", "second"]});
         library.queue.incomplete = true;
         library.queue.source = Some(serde_json::from_value(source.clone()).unwrap());
-        let store = Store::new(path.clone());
+        let mut store = Store::new(path.clone());
         store.save(&library).unwrap();
         let (writer, errors) = LibraryWriter::new(store);
         let saved_queue = library.queue.clone();
@@ -1563,9 +1572,9 @@ mod tests {
         let (writer, errors) =
             LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
                 let ptr = Arc::as_ptr(&library.queue.tracks) as usize;
-                let id = store.save(library)?;
+                store.save(library)?;
                 let _ = written.send(ptr);
-                Ok(id)
+                Ok(())
             });
         let mut library = Library::new();
         library
@@ -1628,21 +1637,20 @@ mod tests {
         library
             .queue
             .replace(vec![episode.clone(), track("next"), track("last")], 0);
-        Store::new(path.clone()).save(&library).unwrap();
 
         // Each write waits for `resume`, so what follows is queued before the writer can take it.
         let (written, saved_rx) = std::sync::mpsc::channel();
         let (resume, held) = std::sync::mpsc::channel();
         let (writer, errors) =
             LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
-                let id = store.save(library)?;
+                store.save(library)?;
                 let _ = written.send((library.queue.index, library.last_position.clone()));
                 let _ = held.recv_timeout(Duration::from_secs(5));
-                Ok(id)
+                Ok(())
             });
 
         library.positions.set("guest", &episode, 120., 3600., false);
-        writer.save_positions(&library);
+        writer.save(&library);
         let (index, _) = saved_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
@@ -1830,16 +1838,16 @@ mod tests {
     fn seeking_and_pausing_save_only_bookmarks_until_quit() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("library.json");
-        let (store, mut library) = Store::open(path.clone())?;
-        let progress = store.progress_path();
-        let (writer, errors) = LibraryWriter::new(store);
+        let mut library = Library::new();
         let mut episode = track("episode");
         episode.details.episode = Some(Box::default());
         library.queue.replace([episode.clone()], 0);
-        writer.save(&library);
-        wait_for_save(|| path.exists());
+        Store::new(path.clone()).save(&library)?;
         let original = fs::read(&path)?;
 
+        let (store, mut library) = Store::open(path.clone())?;
+        let progress = store.progress_path();
+        let (writer, errors) = LibraryWriter::with_initial(store, library.clone());
         for (seconds, paused) in [(30., false), (75., true)] {
             library
                 .positions
@@ -1878,7 +1886,7 @@ mod tests {
     fn a_bookmark_recovers_only_with_its_original_library() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("library.json");
-        let store = Store::new(path.clone());
+        let mut store = Store::new(path.clone());
         let mut episode = track("episode");
         episode.duration = Some(3600);
         episode.details.resume_seconds = Some(14.);
@@ -1888,7 +1896,10 @@ mod tests {
         library
             .positions
             .set("account", &episode, 75., 3600., false);
-        let id = store.save(&library)?.unwrap();
+        store.save(&library)?;
+        let Checkpoint::Ready(id) = store.checkpoint else {
+            panic!("missing checkpoint ID");
+        };
         let track = library.queue.current().unwrap().clone();
         assert!(library.positions.set("guest", &track, 95., 3600., false));
         library.last_position = Some(LastPosition {
@@ -1906,7 +1917,7 @@ mod tests {
         let (writer, errors) = LibraryWriter::with_initial(store, saved);
         drop(writer);
         assert!(errors.is_empty());
-        let (store, mut saved) = Store::open(path.clone())?;
+        let (mut store, mut saved) = Store::open(path.clone())?;
         assert!(
             !store.progress_path().exists(),
             "recovery left a separate checkpoint"
@@ -1998,12 +2009,12 @@ mod tests {
         let unreadable = path.clone();
         let (writer, errors) =
             LibraryWriter::with_save(Store::new(path.clone()), move |store, library| {
-                let id = store.save(library)?;
+                store.save(library)?;
                 // Any later read of the file fails, so a save that reads it never arrives.
                 fs::write(&unreadable, b"unreadable")?;
                 let ids = library.queue.tracks.iter().map(|t| t.id.clone());
                 written.send((library.volume, ids.collect::<Vec<_>>()))?;
-                Ok(id)
+                Ok(())
             });
         let next_save = || {
             saved
@@ -2114,7 +2125,7 @@ mod tests {
     fn restored_queue_shares_reordered_likes_but_keeps_newer_details() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.json");
-        let (store, mut library) = Store::open(path.clone()).unwrap();
+        let (mut store, mut library) = Store::open(path.clone()).unwrap();
         library.liked = vec![track("a"), track("b"), track("c")].into();
         library.queue.replace_tracks(library.liked.playable(), 1);
         library.queue.tracks_mut().swap(0, 2);
