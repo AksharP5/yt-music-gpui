@@ -4960,11 +4960,11 @@ fn a_focused_player_tab_shows_its_whole_focus_ring() -> Result<()> {
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks and covers only"]
 fn the_player_page_has_the_next_songs_cover_ready() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
-        let covers = [[200, 40, 20, 255], [20, 60, 200, 255]].map(|color| {
+        let covers = [(64, [200, 40, 20, 255]), (800, [20, 60, 200, 255])].map(|(edge, color)| {
             let url = format!("https://i.ytimg.com/vi/native-cover-{}/cover.png", color[0]);
             super::cache_artwork(
                 &url,
-                image::RgbaImage::from_pixel(800, 800, image::Rgba(color)),
+                image::RgbaImage::from_pixel(edge, edge, image::Rgba(color)),
             );
             url
         });
@@ -4986,6 +4986,18 @@ fn the_player_page_has_the_next_songs_cover_ready() -> Result<()> {
             ui.frame().await;
             let idle = ui.update(|music, _, _| music.artwork.is_idle());
             idle_frames = if idle { idle_frames + 1 } else { 0 };
+        }
+        // The small cover should stay red all the way to its straight edges.
+        #[cfg(target_os = "linux")]
+        {
+            let frame = capture_frame(ui.window, ui.cx, "enlarged-cover");
+            let mid = frame.width() / 2;
+            let row = |x| frame.get_pixel(x, frame.height() / 2).0;
+            assert_eq!(row(mid), [200, 40, 20, 255]);
+            let left = (0..mid).rev().find(|&x| row(x)[0] < 20).unwrap();
+            let right = (mid..frame.width()).find(|&x| row(x)[0] < 20).unwrap();
+            assert_eq!(row(left + 1), row(mid));
+            assert_eq!(row(right - 1), row(mid));
         }
         ui.update(|music, _, _| {
             music.library.queue.select(1);
