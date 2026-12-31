@@ -879,7 +879,8 @@ impl Music {
             || (self.player_open
                 && self
                     .player_page
-                    .lyrics_line_changed(self.current_watch(), self.playback_position()))
+                    .lyric_range(self.current_watch())
+                    .is_some_and(|range| !range.contains(&self.playback_position())))
         {
             self.content_view.update(cx, |_, cx| cx.notify());
         }
@@ -898,29 +899,25 @@ impl Music {
         }
         self.prepare_upcoming();
         self.watch_for_stall(cx);
-        self.sync_high_res_position();
+        self.sync_lyric_range();
         self.publish_desktop();
         self.update_background_lifetime(cx);
     }
 
-    /// Whether positions should arrive several times a second, so timed lyrics on screen move
-    /// to each line as it starts.
-    pub(in crate::app) fn wants_high_res_position(&self) -> bool {
-        self.window_visible
-            && self.player_open
-            && self.active_id.is_some()
-            && self.playback != Playback::Stopped
-            && {
-                let watch = self.current_watch();
-                self.player_page
-                    .lyrics_line_changed(watch, f64::NEG_INFINITY)
-                    || self.player_page.lyrics_line_changed(watch, f64::INFINITY)
-            }
+    pub(in crate::app) fn visible_lyric_range(&self) -> Option<std::ops::Range<f64>> {
+        if !self.window_visible
+            || !self.player_open
+            || self.active_id.is_none()
+            || self.playback == Playback::Stopped
+        {
+            return None;
+        }
+        self.player_page.lyric_range(self.current_watch())
     }
 
-    pub(in crate::app) fn sync_high_res_position(&mut self) {
-        let high_res = self.wants_high_res_position();
-        self.player_command(|player| player.set_high_res_position(high_res));
+    pub(in crate::app) fn sync_lyric_range(&mut self) {
+        let range = self.visible_lyric_range();
+        self.player_command(|player| player.follow_cue(range));
     }
 
     /// The song that plays when the current one ends.
@@ -1626,7 +1623,7 @@ impl Music {
                     self.publish_discord();
                 }
                 self.redraw_position(changed || previous_changed, cx);
-                self.sync_high_res_position();
+                self.sync_lyric_range();
                 return;
             }
             PlayerEvent::SeekFinished {

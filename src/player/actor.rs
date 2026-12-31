@@ -334,8 +334,8 @@ pub(super) fn run(
                     actor.state.captions_enabled = enabled;
                     actor.state.apply_captions(&mut actor.connection)?;
                 }
-                Ok(PlayerCommand::SetHighResPosition(enabled)) => {
-                    actor.state.high_res_position = enabled;
+                Ok(PlayerCommand::FollowCue(cue)) => {
+                    actor.state.cue = cue;
                 }
                 Ok(PlayerCommand::Stats(open)) => {
                     actor.stats = open.then(|| StatsPoll {

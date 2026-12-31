@@ -4575,19 +4575,13 @@ fn hidden_lyrics_stay_idle_until_the_sheet_shows_them() -> Result<()> {
         wait_for_quiescence(ui.window, ui.cx).await;
         ui.update(|music, _, cx| {
             assert_eq!(music.player_page.lyrics_follow.line, Some(1));
-            assert!(
-                music.wants_high_res_position(),
-                "Shown lyrics follow closely"
-            );
+            assert_eq!(music.visible_lyric_range(), Some(5.5..10.5));
             music.set_sheet(false, cx);
         });
         position(&mut ui, 11.);
         let before = wait_for_quiescence(ui.window, ui.cx).await;
         ui.update(|music, _, _| {
-            assert!(
-                !music.wants_high_res_position(),
-                "Hidden lyrics need no more than a position a second"
-            );
+            assert_eq!(music.visible_lyric_range(), None);
         });
         // Samples within one second change only the hidden line.
         position(&mut ui, 11.2);
@@ -4605,10 +4599,7 @@ fn hidden_lyrics_stay_idle_until_the_sheet_shows_them() -> Result<()> {
                 Some(2),
                 "The sheet shows the playing line as it rises"
             );
-            assert!(
-                music.wants_high_res_position(),
-                "Shown lyrics follow closely again before the next position"
-            );
+            assert_eq!(music.visible_lyric_range(), Some(10.5..15.5));
         });
 
         #[cfg(target_os = "linux")]
@@ -4622,9 +4613,9 @@ fn hidden_lyrics_stay_idle_until_the_sheet_shows_them() -> Result<()> {
                 super::preparation::map_window(&mut ui, visible).await;
                 ui.update(|music, _, _| {
                     assert_eq!(
-                        music.wants_high_res_position(),
-                        visible,
-                        "Only visible lyrics need frequent samples"
+                        music.visible_lyric_range(),
+                        visible.then_some(10.5..15.5),
+                        "Only visible lyrics need cue updates"
                     );
                 });
             }
@@ -7131,7 +7122,7 @@ fn virtualized_lyrics_and_grid_shelf_isolate_repaints_to_content_view() -> Resul
             "200-line song should only render visible lines + overdraw, got {lyrics_rendered}"
         );
 
-        // Advance within the same integer second (755.1 -> 755.6) so only lyrics_line_changed fires.
+        // Cross a cue within one second so only the lyrics change.
         ui.update(|music, _, _| {
             music.position = 755.1;
         });

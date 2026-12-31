@@ -342,26 +342,32 @@ impl PlayerPage {
         self.related_list.reset(0);
     }
 
-    /// Whether playing at `seconds` would highlight another line of the timed lyrics on screen.
-    /// Lyrics the last frame left out, behind fullscreen video or a lowered sheet, never change.
-    pub(in crate::app) fn lyrics_line_changed(&self, watch: Option<&Watch>, seconds: f64) -> bool {
-        if !self.lyrics_shown {
-            return false;
+    /// Position range that keeps the line on screen current, including any lead-in.
+    pub(in crate::app) fn lyric_range(
+        &self,
+        watch: Option<&Watch>,
+    ) -> Option<std::ops::Range<f64>> {
+        if !self.lyrics_shown || self.tab != PlayerTab::Lyrics {
+            return None;
         }
-        let Some(Details {
-            id,
-            result: Some(Ok(SongText::Lyrics(lyrics))),
-            ..
-        }) = &self.lyrics
-        else {
-            return false;
+        let details = self.lyrics.as_ref()?;
+        if watch?.lyrics.as_ref()? != &details.id {
+            return None;
+        }
+        let SongText::Lyrics(lyrics) = details.result.as_ref()?.as_ref().ok()? else {
+            return None;
         };
         let LyricsText::Timed(lines) = &lyrics.text else {
-            return false;
+            return None;
         };
-        self.tab == PlayerTab::Lyrics
-            && watch.and_then(|w| w.lyrics.as_ref()) == Some(id)
-            && current_line(lines, seconds) != self.lyrics_follow.line
+        let Some(line) = self.lyrics_follow.line else {
+            return Some(0.0..lines.first()?.start_seconds);
+        };
+        let start = lines[line].start_seconds;
+        let end = lines
+            .get(line + 1)
+            .map_or(f64::INFINITY, |next| next.start_seconds);
+        Some(start..end)
     }
 }
 
@@ -667,12 +673,11 @@ impl Music {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Positions redraw timed lyrics, several times a second, only while a frame shows them.
-        // Syncing after each frame starts that as soon as they appear and stops it once hidden.
+        // Only request cue updates for lyrics this frame actually shows.
         self.player_page.lyrics_shown = false;
         self.player_page.stats_picture.set(None);
         let page = self.player_page_layout(width, sidebar, height, window, cx);
-        self.sync_high_res_position();
+        self.sync_lyric_range();
         page
     }
 
