@@ -988,7 +988,7 @@ fn known_location<'de, D: Deserializer<'de>>(
 enum SaveWhen {
     #[default]
     Now,
-    // A track switch normally follows its final checkpoint with a full save.
+    // Let a track switch and its final bookmark share one write.
     Checkpoint(Instant),
     // Let a slider, desktop mixer or held key settle before rewriting the library.
     AfterInput(Instant),
@@ -1011,8 +1011,6 @@ struct SaveRequest {
     snapshot: Option<Box<Library>>,
     preferences: Option<Preferences>,
     positions: Option<(crate::listening::ResumePositions, Option<LastPosition>)>,
-    // A periodic update may leave the full library untouched.
-    periodic: bool,
     when: SaveWhen,
 }
 
@@ -1156,6 +1154,7 @@ impl LibraryWriter {
             .spawn(move || {
                 let mut current = initial;
                 let mut checkpoint_id = None;
+                let mut has_checkpoint = false;
                 let mut checkpointed_index = None;
                 let mut save_failed = false;
                 loop {
@@ -1190,25 +1189,24 @@ impl LibraryWriter {
                         }
                         match pending.request.take() {
                             Some(request) => (request, pending.closed),
-                            // Fold the last selection into library.json on a clean quit.
-                            None if checkpointed_index.is_some() => (SaveRequest::default(), true),
+                            // Fold the last selection and bookmarks into library.json on quit.
+                            None if has_checkpoint => (SaveRequest::default(), true),
                             None => break,
                         }
                     };
-                    let mut checkpoint = request.periodic
+                    let mut checkpoint = request.positions.is_some()
                         && request.snapshot.is_none()
                         && request.preferences.is_none();
                     let mut dirty = request.snapshot.is_some();
                     if let Some(snapshot) = request.snapshot {
-                        if !closing
-                            && checkpoint_id.is_some()
-                            && matches!(request.when, SaveWhen::AfterInput(_))
+                        if checkpoint_id.is_some()
+                            && !matches!(request.when, SaveWhen::Now)
                             && request.preferences.is_none()
                             && current
                                 .as_ref()
                                 .is_some_and(|saved| snapshot.can_checkpoint_selection(saved))
                         {
-                            // The next periodic bookmark must carry this selection too.
+                            // Later bookmarks must carry this selection too.
                             checkpointed_index = snapshot.queue.index;
                             checkpoint = true;
                         }
@@ -1237,14 +1235,21 @@ impl LibraryWriter {
                     if !dirty && !save_failed && matches!(request.when, SaveWhen::AfterInput(_)) {
                         continue;
                     }
-                    if checkpoint && let Some(id) = checkpoint_id {
+                    if !closing
+                        && checkpoint
+                        && let Some(id) = checkpoint_id
+                    {
                         match store.save_progress(library, id, checkpointed_index) {
-                            Ok(()) => continue,
+                            Ok(()) => {
+                                has_checkpoint = true;
+                                continue;
+                            }
                             Err(error) => eprintln!(
                                 "Saving the full library after a checkpoint failed: {error:#}"
                             ),
                         }
                     }
+                    has_checkpoint = false;
                     checkpointed_index = None;
                     match save(&store, library) {
                         Ok(id) => {
@@ -1306,23 +1311,16 @@ impl LibraryWriter {
     }
 
     pub fn save_positions(&self, library: &Library) {
-        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()), false);
-    }
-
-    pub fn save_progress(&self, library: &Library) {
-        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()), true);
+        self.write_positions(library, SaveWhen::Checkpoint(Instant::now()));
     }
 
     pub fn save_positions_after_input(&self, library: &Library) {
-        self.write_positions(library, SaveWhen::AfterInput(Instant::now()), false);
+        self.write_positions(library, SaveWhen::AfterInput(Instant::now()));
     }
 
-    fn write_positions(&self, library: &Library, when: SaveWhen, periodic: bool) {
+    fn write_positions(&self, library: &Library, when: SaveWhen) {
         let positions = (library.positions.clone(), library.last_position.clone());
-        self.enqueue(when, |request| {
-            request.periodic = periodic && request.positions.is_none();
-            request.positions = Some(positions);
-        });
+        self.enqueue(when, |request| request.positions = Some(positions));
     }
 
     fn enqueue(&self, when: SaveWhen, update: impl FnOnce(&mut SaveRequest)) {
@@ -1720,6 +1718,17 @@ mod tests {
         assert!(errors.is_empty());
     }
 
+    fn wait_for_save(ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the library writer"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn track_changes_recover_the_selected_occurrence_and_history_until_quit() -> Result<()> {
         let directory = tempfile::tempdir()?;
@@ -1727,36 +1736,32 @@ mod tests {
         let (store, mut library) = Store::open(path.clone())?;
         let progress = store.progress_path();
         let (writer, errors) = LibraryWriter::new(store);
-        let wait_for = |ready: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !ready() {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for the library writer"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
         let mut episode = track("episode");
         episode.details.episode = Some(Box::default());
         library
             .queue
             .replace([episode.clone(), track("song"), episode.clone()], 1);
         writer.save(&library);
-        wait_for(&|| path.exists());
+        wait_for_save(|| path.exists());
         let original = fs::read(&path)?;
 
+        // Leaving an episode can put the next selection on the bookmark deadline.
+        library.positions.set("guest", &episode, 12., 3600., false);
+        writer.save_positions(&library);
         library.queue.select(2);
         library.record_play(&episode);
         writer.save_after_input(&library);
-        wait_for(&|| progress.exists());
+        wait_for_save(|| {
+            Store::open(path.clone()).is_ok_and(|(_, saved)| saved.queue.index == Some(2))
+        });
         let (_, recovered) = Store::open(path.clone())?;
         assert_eq!(recovered.queue.index, Some(2));
         assert_eq!(recovered.recent[0].id, "episode");
+        assert_eq!(recovered.positions.get("guest", &episode), 12.);
 
         library.positions.set("guest", &episode, 30., 3600., false);
-        writer.save_progress(&library);
-        wait_for(&|| {
+        writer.save_positions(&library);
+        wait_for_save(|| {
             Store::open(path.clone())
                 .is_ok_and(|(_, saved)| saved.positions.get("guest", &episode) == 30.)
         });
@@ -1789,7 +1794,55 @@ mod tests {
     }
 
     #[test]
-    fn a_periodic_position_recovers_only_with_its_original_library() -> Result<()> {
+    fn seeking_and_pausing_save_only_bookmarks_until_quit() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("library.json");
+        let (store, mut library) = Store::open(path.clone())?;
+        let progress = store.progress_path();
+        let (writer, errors) = LibraryWriter::new(store);
+        let mut episode = track("episode");
+        episode.details.episode = Some(Box::default());
+        library.queue.replace([episode.clone()], 0);
+        writer.save(&library);
+        wait_for_save(|| path.exists());
+        let original = fs::read(&path)?;
+
+        for (seconds, paused) in [(30., false), (75., true)] {
+            library
+                .positions
+                .set("guest", &episode, seconds, 3600., false);
+            library.last_position = Some(LastPosition {
+                track_id: episode.id.clone(),
+                seconds,
+                duration: Some(3600.),
+            });
+            if paused {
+                writer.save_positions(&library);
+            } else {
+                writer.save_positions_after_input(&library);
+            }
+            wait_for_save(|| {
+                Store::open(path.clone()).is_ok_and(|(_, saved)| {
+                    saved.positions.get("guest", &episode) == seconds
+                        && saved
+                            .last_position
+                            .is_some_and(|last| last.seconds == seconds)
+                })
+            });
+            assert_eq!(fs::read(&path)?, original);
+        }
+
+        drop(writer);
+        assert!(errors.is_empty());
+        assert!(!progress.exists());
+        let saved: Library = serde_json::from_slice(&fs::read(path)?)?;
+        assert_eq!(saved.positions.get("guest", &episode), 75.);
+        assert_eq!(saved.last_position.unwrap().seconds, 75.);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bookmark_recovers_only_with_its_original_library() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("library.json");
         let store = Store::new(path.clone());
@@ -1802,31 +1855,15 @@ mod tests {
         library
             .positions
             .set("account", &episode, 75., 3600., false);
-        store.save(&library)?;
-        let (store, mut library) = Store::open(path.clone())?;
+        let id = store.save(&library)?.unwrap();
         let track = library.queue.current().unwrap().clone();
-        let (saved, ready) = std::sync::mpsc::channel();
-        let (writer, errors) = LibraryWriter::with_save(store, move |store, library| {
-            let id = store.save(library)?;
-            saved.send(())?;
-            Ok(id)
-        });
-        writer.save(&library);
-        ready.recv_timeout(Duration::from_secs(5))?;
-        let original = fs::read(&path)?;
         assert!(library.positions.set("guest", &track, 95., 3600., false));
         library.last_position = Some(LastPosition {
             track_id: track.id.clone(),
             seconds: 95.,
             duration: Some(3600.),
         });
-        writer.save_progress(&library);
-        drop(writer);
-        assert!(errors.is_empty());
-        assert!(
-            fs::read(&path)? == original,
-            "a periodic checkpoint rewrote the library"
-        );
+        store.save_progress(&library, id, None)?;
         let (store, saved) = Store::open(path.clone())?;
         assert_eq!(saved.last_position.as_ref().unwrap().seconds, 95.);
         assert_eq!(saved.positions.get("guest", &track), 95.);
