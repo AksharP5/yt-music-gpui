@@ -1,9 +1,10 @@
-// Modified for yt-music-gpui: handle Wayland input before the keymap arrives.
+// Modified for yt-music-gpui: handle late keymaps and Wayland preedit selections.
 // Adapted from zed-industries/gpui#494 (Apache-2.0).
 
 use std::{
     cell::{RefCell, RefMut},
     hash::Hash,
+    ops::Range,
     os::{
         fd::{AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd, RawFd},
         unix::net::UnixStream,
@@ -156,6 +157,14 @@ impl ImeCursorRectangleSink for zwp_text_input_v3::ZwpTextInputV3 {
     fn commit_ime_state(&self) {
         self.commit();
     }
+}
+
+// Wayland indexes the preedit string in UTF-8 bytes. GPUI uses UTF-16 units.
+fn preedit_selection(text: &str, begin: i32, end: i32) -> Option<Range<usize>> {
+    let prefix = text.get(..usize::try_from(begin.min(end)).ok()?)?;
+    let selected = text.get(prefix.len()..usize::try_from(begin.max(end)).ok()?)?;
+    let start = prefix.encode_utf16().count();
+    Some(start..start + selected.encode_utf16().count())
 }
 
 fn set_ime_cursor_rectangle(
@@ -375,7 +384,7 @@ pub(crate) struct WaylandClientState {
     primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
     pre_edit_text: Option<String>,
-    ime_pre_edit: Option<String>,
+    ime_pre_edit: Option<ImeInput>,
     composing: bool,
     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
     // Surface to Window mapping
@@ -2207,7 +2216,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     let pre_edit =
                                         state.pre_edit_text.clone().unwrap_or(String::default());
                                     drop(state);
-                                    focused_window.handle_ime(ImeInput::SetMarkedText(pre_edit));
+                                    focused_window.handle_ime(ImeInput::dead_key(pre_edit));
                                     state = client.borrow_mut();
                                 }
 
@@ -2227,8 +2236,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                         focused_window.handle_ime(ImeInput::InsertText(pre_edit));
                                     }
                                     if let Some(current_key) = new_pre_edit {
-                                        focused_window
-                                            .handle_ime(ImeInput::SetMarkedText(current_key));
+                                        focused_window.handle_ime(ImeInput::dead_key(current_key));
                                     }
                                     compose.feed(keysym);
                                     state = client.borrow_mut();
@@ -2351,9 +2359,15 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     }
                 }
             }
-            zwp_text_input_v3::Event::PreeditString { text, .. } => {
-                state.composing = true;
-                state.ime_pre_edit = text;
+            zwp_text_input_v3::Event::PreeditString {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                state.ime_pre_edit = text.filter(|text| !text.is_empty()).map(|text| {
+                    let selection = preedit_selection(&text, cursor_begin, cursor_end);
+                    ImeInput::SetMarkedText(text, selection)
+                });
             }
             zwp_text_input_v3::Event::Done { serial } => {
                 let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
@@ -2362,9 +2376,10 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     return;
                 };
 
-                if let Some(text) = state.ime_pre_edit.take() {
+                if let Some(preedit) = state.ime_pre_edit.take() {
+                    state.composing = true;
                     drop(state);
-                    window.handle_ime(ImeInput::SetMarkedText(text));
+                    window.handle_ime(preedit);
                     if let Some(area) = window.get_ime_area() {
                         let mut state = client.borrow_mut();
                         set_ime_cursor_rectangle_after_done(
@@ -3414,6 +3429,16 @@ mod tests {
         assert!(
             file_uri_list(&FileDragPaths::new([(PathBuf::from("relative"), false)])).is_empty()
         );
+    }
+
+    #[test]
+    fn preedit_cursor_and_selection_follow_unicode_characters() {
+        let text = "東𝄞京";
+        assert_eq!(preedit_selection(text, 3, 3), Some(1..1));
+        assert_eq!(preedit_selection(text, 3, 7), Some(1..3));
+        assert_eq!(preedit_selection(text, 7, 3), Some(1..3));
+        assert_eq!(preedit_selection(text, -1, -1), None);
+        assert_eq!(preedit_selection(text, 1, 7), None);
     }
 
     fn ime_cursor_bounds(x: f32) -> Bounds<Pixels> {

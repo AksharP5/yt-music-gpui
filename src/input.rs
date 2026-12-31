@@ -90,6 +90,7 @@ pub struct SearchInput {
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    hide_marked_cursor: bool,
     /// Text and selection before each edit, newest last, for Undo and Redo.
     undo: Vec<(SharedString, Range<usize>)>,
     redo: Vec<(SharedString, Range<usize>)>,
@@ -209,6 +210,7 @@ impl SearchInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
+            hide_marked_cursor: false,
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
@@ -910,6 +912,15 @@ impl EntityInputHandler for SearchInput {
         self.typing = false;
         self.goal_x = None;
         self.follow_caret = true;
+        // A Wayland input method can ask the field to hide its caret while
+        // composing. Other platforms omit the selection to mean the end.
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            self.hide_marked_cursor = new_selected_range_utf16.is_none()
+                && HasWindowHandle::window_handle(_window)
+                    .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
+        }
         self.selected_range = match new_selected_range_utf16 {
             Some(range) => {
                 let relative = byte_range(new_text, range);
@@ -1663,11 +1674,11 @@ impl Element for TextElement {
                 .map(|span| fill(span, input.theme.text_selection))
                 .collect()
         };
-        let cursor = selected_range
-            .is_empty()
-            .then(|| rows.bounds(origin, caret_row, cursor..cursor, px(2.)))
-            .and_then(|caret| caret.into_iter().next())
-            .map(|caret| fill(caret, input.color));
+        let cursor = (selected_range.is_empty()
+            && !(input.hide_marked_cursor && input.marked_range.is_some()))
+        .then(|| rows.bounds(origin, caret_row, cursor..cursor, px(2.)))
+        .and_then(|caret| caret.into_iter().next())
+        .map(|caret| fill(caret, input.color));
         PrepaintState {
             rows: changed,
             cursor,
