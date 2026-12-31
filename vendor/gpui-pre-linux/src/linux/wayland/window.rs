@@ -5,7 +5,7 @@ use std::{
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use calloop::ping::Ping;
@@ -126,8 +126,9 @@ pub struct WaylandWindowState {
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
     maximized: bool,
-    /// `Hidden` while the `xdg_toplevel` `suspended` state (xdg-shell v6) is set.
+    /// xdg-shell v6 reports suspension. Older compositors withhold frame callbacks.
     visibility: WindowVisibility,
+    watching_frame: bool,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
     client: WaylandClientStatePtr,
@@ -633,6 +634,7 @@ impl WaylandWindowState {
             fullscreen: false,
             maximized: false,
             visibility: WindowVisibility::Visible,
+            watching_frame: false,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
             in_progress_configure: None,
@@ -657,6 +659,59 @@ impl WaylandWindowState {
     pub fn is_transparent(&self) -> bool {
         self.decorations == WindowDecorations::Client
             || self.background_appearance != WindowBackgroundAppearance::Opaque
+    }
+
+    fn reports_suspension(&self) -> bool {
+        self.globals.wm_base.version() >= 6
+    }
+
+    /// Before xdg-shell v6, a compositor can stop requesting frames without
+    /// telling us it hid the window. An unfocused tile still gets callbacks.
+    fn watch_inactive_frame(&mut self) {
+        if self.active
+            || self.watching_frame
+            || self.reports_suspension()
+            || self.surface_state.toplevel().is_none()
+        {
+            return;
+        }
+        let Some(callback) = &self.pending_frame_callback else {
+            return;
+        };
+        let mut frame = callback.id();
+        let surface = self.surface.id();
+        let client = self.client.clone();
+        self.watching_frame = true;
+        self.globals
+            .executor
+            .spawn(async move {
+                loop {
+                    smol::Timer::after(Duration::from_millis(350)).await;
+                    let Some(client) = client.try_get_client() else {
+                        return;
+                    };
+                    let Some(window) = get_window(&mut client.borrow_mut(), &surface) else {
+                        return;
+                    };
+                    let mut state = window.state.borrow_mut();
+                    state.watching_frame = false;
+                    if state.active {
+                        return;
+                    }
+                    let Some(pending) = &state.pending_frame_callback else {
+                        return;
+                    };
+                    if pending.id() == frame {
+                        drop(state);
+                        window.set_visibility(WindowVisibility::Hidden);
+                        return;
+                    }
+                    // One timer per window, even during a scroll or animation.
+                    frame = pending.id();
+                    state.watching_frame = true;
+                }
+            })
+            .detach();
     }
 
     fn update_subpixel_layout(&mut self) {
@@ -1103,7 +1158,14 @@ impl WaylandWindowStatePtr {
     pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
         // Another wl_surface commit may have carried this callback while a retry
         // timer owned the render-loop wakeup.
-        self.state.borrow_mut().pending_frame_callback = None;
+        let mut state = self.state.borrow_mut();
+        state.pending_frame_callback = None;
+        let visible_again =
+            state.visibility == WindowVisibility::Hidden && !state.reports_suspension();
+        drop(state);
+        if visible_again {
+            self.set_visibility(WindowVisibility::Visible);
+        }
         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
             self.frame(signal_at, FrameRequestSource::NativeCallback);
         }
@@ -1203,8 +1265,7 @@ impl WaylandWindowStatePtr {
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;
-                    let visibility_changed = state.visibility != configure.visibility;
-                    state.visibility = configure.visibility;
+                    let reports_suspension = state.reports_suspension();
                     // Limit interactive resizes to once per vblank
                     let throttled = configure.resizing && state.resize_throttle;
                     if throttled {
@@ -1229,8 +1290,8 @@ impl WaylandWindowStatePtr {
                     }
                     let resized = configure.size.is_some_and(|size| size != state.bounds.size);
                     drop(state);
-                    if visibility_changed {
-                        self.report_visibility(configure.visibility);
+                    if reports_suspension {
+                        self.set_visibility(configure.visibility);
                     }
                     if !throttled && let Some(size) = configure.size {
                         self.resize(size);
@@ -1748,7 +1809,11 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    fn report_visibility(&self, visibility: WindowVisibility) {
+    fn set_visibility(&self, visibility: WindowVisibility) {
+        if self.state.borrow().visibility == visibility {
+            return;
+        }
+        self.state.borrow_mut().visibility = visibility;
         let callback = self.callbacks.borrow_mut().visibility_change.take();
         if let Some(mut callback) = callback {
             callback(visibility);
@@ -2184,6 +2249,9 @@ impl PlatformWindow for WaylandWindow {
 
         if renderer.needs_redraw() {
             state.redraw_requested = true;
+        }
+        if state.presentation == PresentationState::Presented {
+            state.watch_inactive_frame();
         }
     }
 
