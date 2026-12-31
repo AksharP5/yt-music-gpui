@@ -1215,6 +1215,8 @@ impl Music {
         if next == self.video_fullscreen && !toggle {
             return;
         }
+        // Mouse-up can arrive before the window manager answers.
+        self.cancel_queue_drag();
         self.video_fullscreen = next;
         if toggle {
             window.toggle_fullscreen();
