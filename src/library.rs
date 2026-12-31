@@ -1215,10 +1215,6 @@ impl LibraryWriter {
         self.write_snapshot(library, SaveWhen::Now);
     }
 
-    pub fn save_with_checkpoint(&self, library: &Library) {
-        self.write_snapshot(library, SaveWhen::Checkpoint(Instant::now()));
-    }
-
     pub fn save_after_input(&self, library: &Library) {
         self.write_snapshot(library, SaveWhen::AfterInput(Instant::now()));
     }
@@ -1256,7 +1252,7 @@ impl LibraryWriter {
         self.write_positions(library, SaveWhen::Checkpoint(Instant::now()), true);
     }
 
-    pub fn save_seek(&self, library: &Library) {
+    pub fn save_positions_after_input(&self, library: &Library) {
         self.write_positions(library, SaveWhen::AfterInput(Instant::now()), false);
     }
 
@@ -1603,7 +1599,7 @@ mod tests {
             let pending = writer.queue.pending.lock().unwrap();
             pending.request.as_ref().unwrap().when
         };
-        writer.save_seek(&library);
+        writer.save_positions_after_input(&library);
         writer.save_preferences_after_input(&library);
         assert!(matches!(pending_save(), SaveWhen::AfterInput(_)));
 
@@ -1616,7 +1612,7 @@ mod tests {
         );
         let deadline = pending_save().deadline();
         library.queue.select(1);
-        writer.save_with_checkpoint(&library);
+        writer.save_after_input(&library);
         assert_eq!(
             pending_save().deadline(),
             deadline,
@@ -1743,7 +1739,7 @@ mod tests {
         writer.save_preferences_after_input(&library);
         library.volume = 31.;
         writer.save_preferences_after_input(&library);
-        writer.save_seek(&library);
+        writer.save_positions_after_input(&library);
         drop(writer);
         assert!(errors.is_empty());
         assert_eq!(fs::read(&path).unwrap(), original);
@@ -1754,7 +1750,7 @@ mod tests {
         episode.details.episode = Some(Box::default());
         episode.duration = Some(3600);
         library.positions.set("guest", &episode, 75., 3600., false);
-        writer.save_seek(&library);
+        writer.save_positions_after_input(&library);
         writer.save_preferences_after_input(&library);
         drop(writer);
         assert!(errors.is_empty());

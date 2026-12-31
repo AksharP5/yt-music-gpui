@@ -3402,6 +3402,7 @@ fn natural_advancement_retries_a_failed_prefetch_and_continues_the_queue() -> Re
 #[ignore = "requires an isolated native window and synthetic queue"]
 fn quitting_mid_skip_restores_the_last_song_without_adding_it_to_history() -> Result<()> {
     use crate::library::{LibraryWriter, Store};
+    use crate::player::PlayerEvent;
 
     super::navigation::check_cache_window(async |mut ui| {
         let directory = tempfile::tempdir().unwrap();
@@ -3411,21 +3412,42 @@ fn quitting_mid_skip_restores_the_last_song_without_adding_it_to_history() -> Re
             super::isolate_playback(view);
             view.account = None;
             view.player = Some(player);
-            view.library
-                .queue
-                .replace(continuation_page(0..4, None).tracks(), 0);
+            let mut tracks = continuation_page(0..4, None).tracks();
+            tracks[0].details.episode = Some(Box::default());
+            tracks[0].duration = Some(3600);
+            view.library.queue.replace(tracks, 0);
             let (store, _) = Store::open(file.clone()).unwrap();
             view.store = Some(LibraryWriter::new(store).0);
             view.play_current(cx);
-            view.skip_next(cx);
+            // Leave an episode and a song, then skip twice before the next one starts.
+            for seconds in [75., 0.1] {
+                let track_id = view.active_id.unwrap();
+                view.player_event(
+                    PlayerEvent::Started {
+                        track_id,
+                        paused: false,
+                        captions: false,
+                        live: false,
+                    },
+                    cx,
+                );
+                view.player_event(PlayerEvent::Position { track_id, seconds }, cx);
+                view.skip_next(cx);
+            }
             view.skip_next(cx);
             view.previous(cx);
             assert!(matches!(view.playback, Playback::Loading { .. }));
             drop(view.store.take());
         });
         let (_, saved) = Store::open(file).unwrap();
-        assert_eq!(saved.queue.index, Some(1));
-        assert!(saved.recent.is_empty());
+        assert_eq!(saved.queue.index, Some(2));
+        assert!(saved.last_position.is_none());
+        let tracks = &saved.queue.tracks;
+        assert_eq!(saved.positions.get("guest", &tracks[0]), 75.);
+        assert_eq!(
+            saved.recent.as_slice(),
+            [tracks[1].clone(), tracks[0].clone()]
+        );
     })
 }
 

@@ -132,33 +132,31 @@ impl ListeningState {
         library: &mut Library,
         measured_duration: Option<&(String, f64)>,
         completed: bool,
-    ) -> FinishedListening {
-        let mut had_active = false;
-        let mut report = None;
-        if let Some(mut active) = self.active.take() {
-            had_active = true;
-            let duration = transport::track_duration(&active.track, measured_duration);
-            library.last_position = if completed {
-                None
-            } else {
-                active.queue_position(duration)
-            };
-            library.positions.set(
-                &active.scope,
-                &active.track,
-                active.position,
-                duration,
-                completed,
-            );
-            report = active.take_report(true);
-        }
+    ) -> Option<FinishedListening> {
         self.resume_candidate = None;
-        FinishedListening { had_active, report }
+        let mut active = self.active.take()?;
+        let duration = transport::track_duration(&active.track, measured_duration);
+        library.last_position = if completed {
+            None
+        } else {
+            active.queue_position(duration)
+        };
+        let bookmark_changed = library.positions.set(
+            &active.scope,
+            &active.track,
+            active.position,
+            duration,
+            completed,
+        );
+        Some(FinishedListening {
+            bookmark_changed,
+            report: active.take_report(true),
+        })
     }
 }
 
 struct FinishedListening {
-    had_active: bool,
+    bookmark_changed: bool,
     report: Option<(Arc<Session>, Watchtime)>,
 }
 
@@ -329,7 +327,7 @@ impl Music {
                 };
                 if let Some(store) = &self.store {
                     match checkpoint {
-                        Checkpoint::Seek => store.save_seek(&self.library),
+                        Checkpoint::Seek => store.save_positions_after_input(&self.library),
                         Checkpoint::Periodic => store.save_progress(&self.library),
                         Checkpoint::Pause => store.save_positions(&self.library),
                     }
@@ -345,12 +343,6 @@ impl Music {
         self.listening.resume_candidate = None;
         if let Some(active) = &mut self.listening.active {
             active.time.discontinuity();
-        }
-    }
-
-    fn save_positions(&self) {
-        if let Some(store) = &self.store {
-            store.save_positions(&self.library);
         }
     }
 
@@ -395,8 +387,17 @@ impl Music {
         if self.plays_live() {
             self.library.last_position = None;
         }
-        if finished.had_active {
-            self.save_positions();
+        let Some(finished) = finished else {
+            return;
+        };
+        // A new selection replaces the song position. An episode bookmark
+        // survives that selection and keeps its earlier checkpoint deadline.
+        if let Some(store) = &self.store {
+            if finished.bookmark_changed {
+                store.save_positions(&self.library);
+            } else {
+                store.save_positions_after_input(&self.library);
+            }
         }
         if let Some((session, report)) = finished.report {
             self.send_watchtime(&session, report);
@@ -406,8 +407,10 @@ impl Music {
     /// Stop clears the queue position. Episodes retain their account or guest bookmark.
     pub(in crate::app) fn forget_last_position(&mut self) {
         self.listening.restored = None;
-        if self.library.last_position.take().is_some() {
-            self.save_positions();
+        if self.library.last_position.take().is_some()
+            && let Some(store) = &self.store
+        {
+            store.save_positions(&self.library);
         }
     }
 
@@ -479,7 +482,7 @@ impl Music {
         if bookmark_changed || self.library.last_position != synced {
             self.library.last_position = synced;
             if let Some(store) = &self.store {
-                store.save_seek(&self.library);
+                store.save_positions_after_input(&self.library);
             }
         }
         true
@@ -594,8 +597,10 @@ mod tests {
         assert_eq!(take(&mut listening), None);
         listen(&mut listening, 50., 51., t0);
         assert_eq!(take(&mut listening), None);
-        let finished = listening.finish(&mut Library::default(), None, false);
-        assert!(finished.had_active);
+        let finished = listening
+            .finish(&mut Library::default(), None, false)
+            .unwrap();
+        assert!(!finished.bookmark_changed);
         assert!(finished.report.is_none());
     }
 
@@ -682,8 +687,7 @@ mod tests {
         };
 
         // playback_failed finishes active listening before recording restored at the failure spot.
-        let finished = listening.finish(&mut library, None, false);
-        assert!(finished.had_active);
+        let finished = listening.finish(&mut library, None, false).unwrap();
         let (_, report) = finished
             .report
             .expect("accumulated watchtime must be flushed on playback failure");
@@ -718,8 +722,7 @@ mod tests {
 
         // Quitting calls finish(false); with active cleared, it must not clobber the seeked spot.
         let on_quit = listening.finish(&mut library, None, false);
-        assert!(!on_quit.had_active);
-        assert!(on_quit.report.is_none());
+        assert!(on_quit.is_none());
         assert_eq!(
             library.last_position,
             Some(LastPosition {
