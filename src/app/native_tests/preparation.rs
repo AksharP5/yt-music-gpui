@@ -577,11 +577,32 @@ fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
                 "setting it again would interrupt the sound"
             );
 
+            view.library
+                .queue
+                .replace(watch(&["aaaaaaaaaaa"], None, None).queue, 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.seekable = true;
+            view.position = 12.25;
             view.player_event(PlayerEvent::AudioDevices(vec![device("speakers")]), cx);
             assert_eq!(outputs(), ["auto"]);
             assert_eq!(view.library.audio_device, Some(device("headset")));
+            // mpv drops its buffered samples when the headphones disappear.
+            view.player_event(
+                PlayerEvent::Position {
+                    track_id: 1,
+                    seconds: 12.5,
+                },
+                cx,
+            );
+            assert_eq!(view.playback_position(), 12.25);
+            view.seek_current(25., cx);
             view.player_event(both(), cx);
             assert_eq!(outputs(), ["pipewire/headset"]);
+            assert_eq!(view.playback_position(), 25., "reconnecting undid a seek");
 
             let renamed = AudioDevice {
                 description: "Renamed headset".into(),
