@@ -146,7 +146,7 @@ fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
         });
         ui.frame().await;
         // The second song, since the first list item also holds the space above the
-        // rows. The number column starts where the row's content does.
+        // rows. Aim at the middle of the 48px number column after 16px of padding.
         let number = ui.update(|view, window, _| {
             let row = view
                 .list_rows
@@ -156,7 +156,7 @@ fn an_album_songs_number_plays_it_like_its_title() -> anyhow::Result<()> {
                 + usize::from(view.detail_list.inline_header);
             let bounds = view.detail_list.state.bounds_for_item(row).unwrap();
             point(
-                bounds.left() + super::row_left(view, window) + px(16.),
+                bounds.left() + super::row_left(view, window) + px(40.),
                 bounds.center().y,
             )
         });

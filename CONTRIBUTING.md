@@ -119,6 +119,8 @@ On Linux the screen reader check needs `at-spi2-core`, `dbus-daemon` and `busctl
 
 On Linux, `bin/test-native` loads the bundled Roboto before system fonts so a different installed version won't change the pixel checks. It sets `FONTCONFIG_FILE` only for the test run and keeps system fonts available for fallback.
 
+The Linux tests default to 1× so the display's DPI doesn't change pixel comparisons or round a window across a layout breakpoint. Tests named `*_at_fractional_scale` still use 1.5×. To check another scale, run a focused test with `GPUI_X11_SCALE_FACTOR=1.25 bin/test-native app::native_tests::search::an_album_songs_number_plays_it_like_its_title`.
+
 `bin/test-native` runs them that way, one after another on your display, and keeps going after a failure. With `--displays N` it runs N at a time, each on its own Xvfb display that refreshes 240 times a second, which finishes the suite in about two minutes on four cores. That needs `xvfb` and `xrandr`. It unsets `WAYLAND_DISPLAY`, because some tests compare window pixels through X11 and ImageMagick's `import`, and stops a test that hangs for ten minutes.
 
 ```sh
