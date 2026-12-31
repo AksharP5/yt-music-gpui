@@ -325,12 +325,21 @@ impl SearchInput {
         cx.emit(InputEvent::Blur);
     }
 
-    /// Whether Left and Right swap, as in Chrome's search box once its first strong
-    /// character reads right to left. A multi-line field keeps them as they are.
+    fn paragraph_start(&self, caret: usize) -> usize {
+        if !self.multiline {
+            return 0;
+        }
+        self.content
+            .get(..caret)
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |newline| newline + 1)
+    }
+
+    /// Wrapped rows follow the first strong character of the caret's paragraph.
     fn rtl(&self) -> bool {
-        !self.multiline
-            && unicode_bidi::get_base_direction(self.content.as_ref())
-                == unicode_bidi::Direction::Rtl
+        let start = self.paragraph_start(self.cursor_offset());
+        let paragraph = self.content.get(start..).unwrap_or_default();
+        unicode_bidi::get_base_direction(paragraph) == unicode_bidi::Direction::Rtl
     }
 
     /// Move a character toward the end, or the start, or collapse a selection there.
@@ -477,11 +486,7 @@ impl SearchInput {
         }
         let caret = self.content.floor_char_boundary(self.cursor_offset());
         // The last paint may predate a line break the user just inserted.
-        let line_start = self
-            .content
-            .get(..caret)
-            .and_then(|before_caret| before_caret.rfind('\n'))
-            .map_or(0, |newline| newline + 1);
+        let line_start = self.paragraph_start(caret);
         self.rows.as_ref().map_or(line_start, |rows| {
             let wrapped_start = rows.row(rows.row_of(caret)).start;
             line_start.max(self.content.floor_char_boundary(wrapped_start))
@@ -2155,6 +2160,18 @@ pub(crate) fn check_multiline(window: &mut Window, cx: &mut App) {
             input.bounds_for_range(range, field, window, cx),
             painted_end,
             "An IME query before repaint must use the old row's endpoint"
+        );
+
+        input.set_value("Title\nאבגד".into(), cx);
+        input.select_right(&SelectRight, window, cx);
+        assert_eq!(input.selected_text(), Some("ד"));
+        input.move_to("Title\n".len(), cx);
+        input.select_left(&SelectLeft, window, cx);
+        input.replace_text_in_range(None, "x", window, cx);
+        assert_eq!(
+            input.value(),
+            "Title\nxבגד",
+            "Shift+Left selected the line break"
         );
     });
 }
