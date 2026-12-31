@@ -772,16 +772,14 @@ impl Render for Music {
                 Slide::new(page_open, from)
             });
         }
-        let native_video = self.keep_video(cx);
-        if !native_video && let Some(video) = &self.video {
-            video.detach();
-        }
+        let native_video = self.sync_video(cx);
         let transparent =
             native_video && self.player_slide.is_none() && crate::video::SHOWS_THROUGH_WINDOW;
         // The slide paints an opaque background. Changing the Wayland surface
         // to opaque as well leaves a black picture if the slide reverses
         // while the same video surface is still attached.
-        let keep_surface = native_video && self.player_slide.is_some();
+        let keep_surface =
+            native_video && self.player_slide.is_some() || self.video_release.is_some();
         if !keep_surface && self.video_transparent != transparent {
             window.set_background_appearance(if transparent {
                 WindowBackgroundAppearance::Transparent

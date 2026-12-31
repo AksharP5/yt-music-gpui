@@ -296,7 +296,14 @@ impl Music {
         )
     }
 
-    pub(super) fn keep_video(&self, cx: &App) -> bool {
+    fn video_enabled(&self) -> bool {
+        self.library.video
+            && self.active_id.is_some()
+            && self.playback != Playback::Stopped
+            && self.video_error.is_none()
+    }
+
+    fn keep_video(&self, cx: &App) -> bool {
         // Wayland video sits below the opaque page. Keep it until the slide
         // settles so reversing the animation avoids a teardown and restart.
         let on_screen = if self.player_slide.is_some() {
@@ -304,11 +311,45 @@ impl Music {
         } else {
             self.player_open
         };
-        on_screen
-            && self.library.video
-            && self.active_id.is_some()
-            && self.playback != Playback::Stopped
-            && self.video_error.is_none()
+        on_screen && self.video_enabled()
+    }
+
+    pub(super) fn sync_video(&mut self, cx: &mut Context<Self>) -> bool {
+        let on_screen = self.keep_video(cx);
+        let Some(video) = &self.video else {
+            return on_screen;
+        };
+        if on_screen {
+            if self.video_release.take().is_some() {
+                video.set_hidden(!self.window_visible);
+            }
+            return true;
+        }
+        if !self.video_enabled()
+            || cx.compositor_name() != "Wayland"
+            || video.status() != VideoStatus::Ready
+        {
+            self.video_release = None;
+            video.detach();
+            return false;
+        }
+        // Enabling the track again can make mpv discard its buffer and
+        // stall even the audio. Skip drawing while a quick reopen is likely.
+        if self.video_release.is_none() {
+            video.set_hidden(true);
+            let delay = cx.background_executor().timer(Duration::from_secs(1));
+            self.video_release = Some(cx.spawn(async move |this, cx| {
+                delay.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.video_release = None;
+                    if let Some(video) = &view.video {
+                        video.detach();
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        false
     }
 
     /// The video surface. libmpv draws into its bounds, through the transparent window or

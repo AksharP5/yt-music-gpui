@@ -600,6 +600,7 @@ impl Music {
             captions_track: None,
             live_track: None,
             video: None,
+            video_release: None,
             player_open: false,
             open_player_on_queue: false,
             player_page_shown: false,
@@ -875,7 +876,7 @@ impl Music {
         let visibility = cx.observe_window_visibility(window, |view, visibility, window, cx| {
             view.set_window_visible(visibility.is_visible(), cx);
             if let Some(video) = &view.video {
-                video.set_hidden(!visibility.is_visible());
+                video.set_hidden(!visibility.is_visible() || view.video_release.is_some());
             }
             if !visibility.is_visible() && view.cancel_drag(window, cx) {
                 cx.notify();

@@ -537,6 +537,7 @@ impl Music {
         self.window_handle = None;
         self.player_page.lyrics_shown = false;
         self.set_window_visible(false, cx);
+        self.video_release = None;
         self.video = None;
         self._subscriptions.clear();
         // What belonged to the closed window: its dialogs, drags and fullscreen.

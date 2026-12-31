@@ -263,6 +263,7 @@ pub struct Music {
     captions_track: Option<u64>,
     live_track: Option<u64>,
     video: Option<VideoAttachment>,
+    video_release: Option<Task<()>>,
     /// The full-window player page, showing artwork or video beside its tabs.
     player_open: bool,
     /// Open the player page once a queue replacement requested on an empty queue succeeds.
