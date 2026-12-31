@@ -946,36 +946,44 @@ impl Music {
             .into_any_element()
     }
 
-    /// Keep page errors on the page behind the player and show playback failures once.
+    /// Page failures stay on the page behind the player. Saving can fail here too.
     fn player_error(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let error = self.error.as_deref().filter(|error| {
-            !matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }))
-                && self.sync.page_error.as_deref() != Some(*error)
+        if matches!(self.overlay_kind(), Some(Overlay::SignIn { .. })) {
+            return None;
+        }
+        let library = self.library_warning(cx);
+        let playback = self.error.as_deref().filter(|error| {
+            self.sync.page_error.as_deref() != Some(*error)
                 && self.visible_queue_error() != Some(*error)
-        })?;
+        });
+        if library.is_none() && playback.is_none() {
+            return None;
+        }
         Some(
             div()
                 .w_full()
                 .pb(px(12.))
                 .flex_shrink_0()
                 .flex()
-                .items_center()
-                .gap(px(16.))
-                .text_size(px(14.))
-                .text_color(rgb(0xf1a6ae))
-                .child(pages::error_message(error, self.theme).flex_1())
-                .child(
-                    button(
-                        "dismiss-player-error",
-                        "close",
-                        "Close or remove",
-                        self.theme,
+                .flex_col()
+                .gap(px(12.))
+                .children(library)
+                .children(playback.map(|error| {
+                    pages::error_banner(
+                        pages::error_message(error, self.theme),
+                        None,
+                        button(
+                            "dismiss-player-error",
+                            "close",
+                            "Close or remove",
+                            self.theme,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.error = None;
+                            cx.notify();
+                        })),
                     )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.error = None;
-                        cx.notify();
-                    })),
-                ),
+                })),
         )
     }
 
