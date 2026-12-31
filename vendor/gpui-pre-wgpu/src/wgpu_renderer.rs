@@ -1,3 +1,4 @@
+// Modified in yt-music-gpui to share pipelines between windows on one GPU context.
 // Modified for gpui-pre (snapshot of zed@125ca86): adapt device queues and sRGB detection to wgpu 30.0.1.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
@@ -8,6 +9,7 @@ use gpui::{
     Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use log::warn;
+use parking_lot::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
@@ -168,7 +170,10 @@ struct InstanceBindings {
     polychrome_sprites: InstanceBinding,
 }
 
-struct WgpuBindGroupLayouts {
+pub(crate) struct WgpuBindGroupLayouts {
+    // Windows on one device use the same layouts. Share only immutable GPU
+    // objects, so closing a window still frees its atlas, buffers and surface.
+    pipelines: Mutex<FxHashMap<(wgpu::TextureFormat, bool), Arc<WgpuPipelines>>>,
     globals: wgpu::BindGroupLayout,
     instances: wgpu::BindGroupLayout,
     path_tiles: wgpu::BindGroupLayout,
@@ -195,8 +200,8 @@ enum InstanceData {
 struct WgpuResources {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    pipelines: WgpuPipelines,
-    bind_group_layouts: WgpuBindGroupLayouts,
+    pipelines: Arc<WgpuPipelines>,
+    bind_group_layouts: Arc<WgpuBindGroupLayouts>,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     globals_buffer: wgpu::Buffer,
@@ -675,6 +680,7 @@ impl WgpuRendererCore {
         });
 
         WgpuBindGroupLayouts {
+            pipelines: Mutex::default(),
             globals,
             instances,
             path_tiles,
@@ -728,7 +734,13 @@ impl WgpuRendererCore {
         alpha_mode: wgpu::CompositeAlphaMode,
         dual_source_blending: bool,
         uses_webgl_instance_data: bool,
-    ) -> WgpuPipelines {
+    ) -> Arc<WgpuPipelines> {
+        let premultiplied_alpha = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+        let key = (surface_format, premultiplied_alpha);
+        if let Some(pipelines) = layouts.pipelines.lock().get(&key) {
+            return pipelines.clone();
+        }
+
         // Diagnostic guard: verify the device actually has
         // DUAL_SOURCE_BLENDING. We have a crash report (ZED-5G1) where a
         // feature mismatch caused a wgpu-hal abort, but we haven't
@@ -771,7 +783,6 @@ impl WgpuRendererCore {
             None
         };
 
-        let premultiplied_alpha = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
         let blend_mode = if premultiplied_alpha {
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
         } else {
@@ -981,7 +992,7 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
-        WgpuPipelines {
+        let pipelines = Arc::new(WgpuPipelines {
             quads,
             opaque_quads,
             shadows,
@@ -992,7 +1003,9 @@ impl WgpuRendererCore {
             poly_sprites,
             surfaces,
             premultiplied_alpha,
-        }
+        });
+        layouts.pipelines.lock().insert(key, pipelines.clone());
+        pipelines
     }
 }
 
@@ -1181,7 +1194,15 @@ impl WgpuRendererCore {
         let uses_webgl_instance_data = context.uses_webgl_instance_data();
         let dual_source_blending =
             context.supports_dual_source_blending() && !uses_webgl_instance_data;
-        let bind_group_layouts = Self::create_bind_group_layouts(&device, uses_webgl_instance_data);
+        let bind_group_layouts = context
+            .layouts
+            .get_or_init(|| {
+                Arc::new(Self::create_bind_group_layouts(
+                    &device,
+                    uses_webgl_instance_data,
+                ))
+            })
+            .clone();
         let pipelines = Self::create_pipelines(
             &device,
             &bind_group_layouts,

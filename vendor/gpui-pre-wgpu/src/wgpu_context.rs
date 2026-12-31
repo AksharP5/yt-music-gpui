@@ -1,3 +1,4 @@
+// Modified in yt-music-gpui to share pipelines between windows on one GPU context.
 // Modified for gpui-pre (snapshot of zed@125ca86): adapt device queues and sRGB detection to wgpu 30.0.1.
 #[cfg(not(target_family = "wasm"))]
 use crate::{WgpuRenderer, WgpuSurfaceConfig};
@@ -6,8 +7,8 @@ use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
 use parking_lot::Mutex;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use wgpu::TextureFormat;
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    pub(crate) layouts: OnceLock<Arc<crate::wgpu_renderer::WgpuBindGroupLayouts>>,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -320,6 +322,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            layouts: OnceLock::new(),
         }
     }
 
@@ -431,6 +434,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            layouts: OnceLock::new(),
         };
         Ok(PreparedWebGraphics { context, surface })
     }

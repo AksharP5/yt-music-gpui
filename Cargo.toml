@@ -9,7 +9,7 @@ publish = false
 [patch.crates-io]
 # Wayland input and startup fixes. See vendor/gpui-pre-linux/README.md before upgrading.
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
-# Cover sampling. See vendor/gpui-pre-wgpu/README.md before upgrading.
+# Cover sampling and window changes. See vendor/gpui-pre-wgpu/README.md before upgrading.
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 
 [dependencies]
