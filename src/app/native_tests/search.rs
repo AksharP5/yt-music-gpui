@@ -882,6 +882,27 @@ fn keyboard_filter_and_back_tab_to_the_first_result() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn arrows_and_deletion_keep_combined_characters_together() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|music, window, cx| {
+            window.focus(&music.search.focus_handle(cx), cx);
+            music.search.update(cx, |search, cx| {
+                search.set_query("aक्षe\u{301}z".into(), cx);
+            });
+        });
+        for key in ["left", "left", "backspace"] {
+            ui.key(key).await;
+        }
+        assert_eq!(field(ui.window, ui.cx), "ae\u{301}z");
+        for key in ["right", "delete", "left", "delete"] {
+            ui.key(key).await;
+        }
+        assert_eq!(field(ui.window, ui.cx), "a");
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn composition_selects_within_the_marked_text() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|_, window, cx| crate::input::check_composition(window, cx));
