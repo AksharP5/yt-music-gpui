@@ -16,7 +16,6 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        crate::assets::ensure_mono_font(cx);
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let stacked = width < 936.;
