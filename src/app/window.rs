@@ -1258,24 +1258,39 @@ impl Music {
                     .spawn(async { crate::catalog::reachable() })
                     .await;
                 if reachable {
-                    let _ = view.update(cx, |view, cx| view.back_online(cx));
-                    return;
+                    let retrying = view.update(cx, |view, cx| {
+                        view.back_online(cx);
+                        matches!(view.network, Network::Offline(_))
+                    });
+                    if !matches!(retrying, Ok(true)) {
+                        return;
+                    }
                 }
                 next.await;
             }
         })
     }
 
-    /// Like the web, the connection's return shows "Back Online" and reloads the page that
-    /// failed for lack of it, without waiting for Retry.
+    /// A successful connection check can precede recovery of the actual page.
+    /// Let playback resume immediately, but keep the banner still until the page answers.
     pub(super) fn back_online(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.network, Network::Offline(_)) {
             return;
         }
-        self.reconnected(cx);
-        if self.sync.page_failed_offline() {
-            self.reload_current_page(cx);
+        self.retry_after_outage(cx);
+        if self.sync.page_reload.is_some() {
+            return;
         }
+        if self.sync.page_failed_offline() {
+            let offline = self.sync.page_error.clone();
+            self.reload_current_page(cx);
+            if self.sync.page_reload.is_some() {
+                // An automatic retry must not blank the page or hide its Retry button.
+                self.sync.page_error = offline;
+                return;
+            }
+        }
+        self.network = Network::BackOnline(Instant::now());
         cx.notify();
     }
 
@@ -1292,9 +1307,8 @@ impl Music {
     /// Messages that only said YouTube could not be reached are out of date once it can
     /// be. A song the outage interrupted, or one from the rest of a playlist that could
     /// not load, goes on; a stopped player stays stopped.
-    pub(super) fn reconnected(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn retry_after_outage(&mut self, cx: &mut Context<Self>) {
         self.resume_after_outage(cx);
-        self.network = Network::BackOnline(Instant::now());
         if self.error.as_deref().is_some_and(pages::only_offline) {
             self.error = None;
         }
