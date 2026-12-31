@@ -764,7 +764,10 @@ impl WgpuRendererCore {
         let dual_source_blending =
             dual_source_blending && device_has_feature && !uses_webgl_instance_data;
 
-        let shader_source = if uses_webgl_instance_data {
+        // The subpixel variant already contains all storage-buffer entry points.
+        let shader_source = if dual_source_blending {
+            SUBPIXEL_SHADERS
+        } else if uses_webgl_instance_data {
             WEBGL_SHADERS
         } else {
             STORAGE_BUFFER_SHADERS
@@ -773,15 +776,6 @@ impl WgpuRendererCore {
             label: Some("gpui_shaders"),
             source: wgpu::ShaderSource::Wgsl(shader_source.into()),
         });
-
-        let subpixel_shader_module = if dual_source_blending {
-            Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("gpui_subpixel_shaders"),
-                source: wgpu::ShaderSource::Wgsl(SUBPIXEL_SHADERS.into()),
-            }))
-        } else {
-            None
-        };
 
         let blend_mode = if premultiplied_alpha {
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
@@ -932,7 +926,7 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
-        let subpixel_sprites = if let Some(subpixel_module) = &subpixel_shader_module {
+        let subpixel_sprites = if dual_source_blending {
             let subpixel_blend = wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::Src1,
@@ -960,7 +954,7 @@ impl WgpuRendererCore {
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
                 false,
-                subpixel_module,
+                &shader_module,
             ))
         } else {
             None
