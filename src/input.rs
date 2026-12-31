@@ -893,6 +893,14 @@ impl EntityInputHandler for SearchInput {
         if self.read_only {
             return;
         }
+        // XIM cancels composition with an empty preedit. Any selection it
+        // replaced is now gone, with no commit event to tell the field's owner.
+        if new_text.is_empty() {
+            if self.marked_range.is_some() || range_utf16.is_some() {
+                self.edit(self.edit_range(range_utf16), "", false, cx);
+            }
+            return;
+        }
         self.remember(false);
         let Some(inserted) = self.replace(self.edit_range(range_utf16), new_text) else {
             return;
