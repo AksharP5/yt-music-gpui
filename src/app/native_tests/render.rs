@@ -6061,6 +6061,29 @@ fn paused_video_stays_visible_under_menus() -> Result<()> {
                 close(pixel(&closed, under), pixel(&paused, under)),
                 "Closing the menu must show the paused frame again"
             );
+            // Song and Video can both be pressed before the next frame. The old
+            // red image can stay on screen even when mpv has stopped decoding video.
+            window
+                .update(cx, |music, _, cx| {
+                    music.set_video_mode(false, cx);
+                    music.set_video_mode(true, cx);
+                    music.toggle_stats(cx);
+                })
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !window
+                .update(cx, |music, _, cx| {
+                    assert!(music.playback.is_paused());
+                    music.stats_view.read(cx).shows_video(music.active_id)
+                })
+                .unwrap()
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "Video stayed disabled after switching back"
+                );
+                settle(cx).await;
+            }
         })
     })
 }

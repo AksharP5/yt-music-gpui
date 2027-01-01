@@ -16,6 +16,13 @@ pub(super) struct StatsView {
 }
 
 impl StatsView {
+    #[cfg(all(test, unix))]
+    pub(super) fn shows_video(&self, playing: Option<u64>) -> bool {
+        rows(None, playing, self.stats.as_ref())
+            .iter()
+            .any(|(label, _)| *label == "Video")
+    }
+
     pub(super) fn new(music: WeakEntity<Music>) -> Self {
         Self {
             music,
