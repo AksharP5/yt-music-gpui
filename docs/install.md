@@ -39,6 +39,10 @@ Download the package for your distribution from the [latest release](https://git
 
 The app tells you when a new version is available. Install the newer package or remove it with your package manager.
 
+### Proxies
+
+The app uses the proxy in `https_proxy` or `all_proxy`. To play songs through a SOCKS proxy, use mpv 0.42 or newer. Older versions play only through an HTTP proxy, which they read from `http_proxy`.
+
 ## macOS
 
 Requires Apple Silicon and macOS 12 or newer. The disk image includes all dependencies.
