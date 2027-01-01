@@ -22,6 +22,9 @@ The same buffer keeps up to 32 HarfRust shaping plans. Six slots caused
 repeated plan construction even within a single line of mixed scripts.
 The plans describe how to shape a font, without storing the query text.
 
+Upstream leaves out the first part of a line when it reads the other way
+from the line, such as the year in "2024 שלום". Here it is laid out.
+
 When updating GPUI, drop the font patch if upstream already reuses the
 weight ranges. Compare the first launch and first press of `?` on Linux
 with a large font collection. Check mixed-script titles, including at
@@ -29,4 +32,5 @@ fractional scale, and run the upstream variable font test with its Inter
 fixture. Check the layout patch with the upstream rendering and wrapping
 tests. A word with bold ends should look the same whether the middle
 uses the default font implicitly or explicitly. Time edits in a long
-query mixing Latin and non-Latin scripts.
+query mixing Latin and non-Latin scripts. Drop the change to
+`layout_spans` once upstream draws the year in "2024 שלום".

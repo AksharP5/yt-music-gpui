@@ -2255,8 +2255,8 @@ os.kill(os.getpid(), signal.SIGSTOP)
         let (mut core, mut connection) = silent_mpv(directory.path())?;
         let wake = Arc::new(Waker::new()?);
         core.wake_on_events(&wake);
-        core.poll_events()?;
         wake.drain()?;
+        core.poll_events()?;
 
         connection.command(json!(["quit"]), None)?;
         let deadline = Instant::now() + Duration::from_secs(2);

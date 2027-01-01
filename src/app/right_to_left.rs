@@ -29,8 +29,9 @@ pub(in crate::app) fn sized_style(size: f32, window: &Window) -> TextStyle {
 }
 
 pub(in crate::app) fn reads_right_to_left(text: &str) -> bool {
+    use BidiClass::{AL, R, RLE, RLI, RLO};
     text.chars()
-        .any(|ch| ch >= '\u{590}' && matches!(bidi_class(ch), BidiClass::R | BidiClass::AL))
+        .any(|ch| ch >= '\u{590}' && matches!(bidi_class(ch), R | AL | RLE | RLI | RLO))
 }
 
 /// Text with its lines already broken where needed, and where each came from.
@@ -281,11 +282,18 @@ pub(super) fn end_with_ellipsis(
     const ELLIPSIS: &str = "…";
     let room = width - ReadingWidths::new(ELLIPSIS, style, window).before(ELLIPSIS.len());
     let widths = ReadingWidths::new(line, style, window);
-    let fitting = line
+    let mut ends: Vec<_> = line
         .grapheme_indices(true)
         .map(|(index, letter)| index + letter.len())
         .take_while(|end| widths.before(*end) <= room)
-        .last()
-        .unwrap_or(0);
-    format!("{}{ELLIPSIS}", line.get(..fitting).unwrap_or(line))
+        .collect();
+    loop {
+        let kept = ends.pop().unwrap_or(0);
+        let cut = format!("{}{ELLIPSIS}", line.get(..kept).unwrap_or(line));
+        // A letter can be wider once it is the last, mostly in Arabic, where it then no
+        // longer joins the next one.
+        if kept == 0 || ReadingWidths::new(&cut, style, window).before(cut.len()) <= width {
+            return cut;
+        }
+    }
 }

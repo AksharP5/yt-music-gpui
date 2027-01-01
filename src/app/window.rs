@@ -1310,9 +1310,10 @@ impl Music {
 
     /// Messages that only said YouTube could not be reached are out of date once it can
     /// be. A song the outage interrupted, or one from the rest of a playlist that could
-    /// not load, goes on; a stopped player stays stopped.
+    /// not load, goes on; a stopped player stays stopped. Either gets the details it missed.
     pub(super) fn retry_after_outage(&mut self, cx: &mut Context<Self>) {
         self.resume_after_outage(cx);
+        self.load_current_details(cx);
         if self.error.as_deref().is_some_and(pages::only_offline) {
             self.error = None;
         }
