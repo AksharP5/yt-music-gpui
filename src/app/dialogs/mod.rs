@@ -2853,7 +2853,10 @@ fn collection_actions(
     if PlaybackQuery::mix(collection).is_some() {
         actions.push(StartMix);
     }
-    if album || playlist {
+    // An album with nothing to play yet, or nothing here, offers only its mix.
+    let plays = (album || playlist)
+        && (collection.details.shuffle.is_some() || collection.details.mix.is_none());
+    if plays {
         actions.push(PlayNext);
         actions.push(AddToQueue);
     }
@@ -2866,6 +2869,8 @@ fn collection_actions(
             } else {
                 "Subscribe"
             }
+        } else if collection.details.upcoming {
+            if place.saved { "Pre-saved" } else { "Pre-save" }
         } else if album {
             if place.saved {
                 "Remove album from library"
@@ -2885,7 +2890,7 @@ fn collection_actions(
         };
         actions.push(SaveLibrary(label));
     }
-    if album || playlist {
+    if plays {
         actions.push(SaveToPlaylist);
     }
     if album && place.has_artist {
@@ -3021,6 +3026,16 @@ mod tests {
                 }
             ),
             [Find("Find in show"), SaveLibrary("Save to library"), Share,]
+        );
+        let mut upcoming = collection("MPREb_upcoming");
+        upcoming.details = CollectionDetails {
+            mix: upcoming.details.mix,
+            upcoming: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            collection_actions(&upcoming, CollectionMenuPlace::default()),
+            [StartMix, SaveLibrary("Pre-save"), Share]
         );
         let artist = collection("UCwK2Grm574W1u-sBzLikldQ");
         assert_eq!(
