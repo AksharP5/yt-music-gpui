@@ -1769,6 +1769,44 @@ fn home_song_bylines_show_plays_whole_or_not_at_all() -> Result<()> {
     })
 }
 
+/// An album's songs credit everyone on them, and a phone-width row has no room for it all.
+/// The names end early so the plays after them stay readable.
+#[test]
+#[ignore = "requires an isolated native window; synthetic album response only"]
+fn narrow_album_rows_shorten_credits_before_plays() -> Result<()> {
+    use crate::catalog::BrowseLink;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let credits = "Florilegium, Ashley Solomon, Rodolfo Richter & Jennifer Morsches";
+        let render = async |ui: &mut NativeWindow<'_>, plays: &str, name: &str| {
+            let column = |text: &str| serde_json::json!({"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":text}]}}});
+            let row = serde_json::json!({"musicResponsiveListItemRenderer":{
+                "playlistItemData": {"videoId": "abcdefghijk"},
+                "flexColumns": [column("Concerto"), column(credits), column(plays)]
+            }});
+            let mut page = crate::app::sync::tests::page(0, false);
+            page.shelves[0].items = vec![crate::catalog::parse_item(&row).unwrap()];
+            resize_for_render(ui, (420., 800.), |music, _, _| {
+                set_responsive_page(
+                    music,
+                    Route::Browse(BrowseLink::new("MPREalbumRowPlays", "Album")),
+                    page,
+                    false,
+                );
+            });
+            ui.frame().await;
+            ui.hover(point(px(419.), px(799.))).await;
+            capture_frame(ui.window, ui.cx, name)
+        };
+        let counted = render(&mut ui, "250 plays", "album-row-counted").await;
+        let uncounted = render(&mut ui, "", "album-row-uncounted").await;
+        assert!(
+            counted != uncounted,
+            "An album row with long credits must still show its plays"
+        );
+    })
+}
+
 /// A wide Top songs row ends its title column with the explicit badge, a column gap
 /// before the artist, as on the web. A long title stops short of the badge.
 #[test]
