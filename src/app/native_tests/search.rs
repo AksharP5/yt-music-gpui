@@ -965,6 +965,27 @@ fn a_multi_line_field_wraps_and_moves_by_row() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_description_with_a_hidden_direction_character_can_be_edited() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            view.route = Route::Browse(crate::catalog::BrowseLink::new("VLhidden", "Hidden"));
+            view.page = crate::app::sync::tests::page(0, false);
+            view.page.title = "Hidden".into();
+            view.page.description = format!("Songs \u{202e}{}", "pasted words ".repeat(20));
+            view.page.editable = true;
+            view.page.privacy = Some("PRIVATE".into());
+            view.rebuild_rows();
+            view.playlist_form(true, Vec::new(), window, cx);
+        });
+        ui.frame().await;
+        for keystroke in ["tab", crate::input::secondary!("a"), "up", "home"] {
+            ui.key(keystroke).await;
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn a_playlist_description_keeps_its_lines_through_an_edit() -> anyhow::Result<()> {
     use crate::account::{Command, Mutation};
     use crate::catalog::BrowseLink;
