@@ -2792,11 +2792,23 @@ impl Music {
                 let (like, dislike) = self.rating_buttons(track, row_id, cx);
                 let like = like.track_focus(&like_focus);
                 if artist_table && !song_table {
-                    // The table leaves the controls their own space at the row's end.
                     let controls = div()
                         .id(("track-controls", row_id))
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
+                        .child(like)
+                        .child(dislike.ml(px(2.5)))
+                        .child(menu.ml(px(16.)));
+                    if style == RowStyle::ArtistStacked {
+                        // The text gives up this room, each column with its own ellipsis.
+                        let controls = controls.mr(px(-8.)).when(!show_controls, |hidden| {
+                            hidden.absolute().w(px(0.)).overflow_hidden()
+                        });
+                        return row.child(controls).into_any_element();
+                    }
+                    // The table leaves the controls their own space at the row's end.
+                    let controls = controls
                         .pr(px(8.))
                         .bg(if active {
                             self.theme.bg.blend(self.theme.selection)
@@ -2804,10 +2816,7 @@ impl Music {
                             self.theme.bg
                         })
                         .opacity(if show_controls { 1. } else { 0. })
-                        .group_hover("music-row", |style| style.opacity(1.))
-                        .child(like)
-                        .child(dislike.ml(px(2.5)))
-                        .child(menu.ml(px(16.)));
+                        .group_hover("music-row", |style| style.opacity(1.));
                     return row
                         .child(controls.absolute().right_0().top_0().h_full())
                         .into_any_element();

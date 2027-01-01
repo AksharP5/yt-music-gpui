@@ -1674,11 +1674,12 @@ fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
         });
         ui.frame().await;
         ui.frame().await;
-        // The album keeps the last third of the byline instead of following the whole artist list.
+        // The album keeps the last third of the byline instead of following the whole artist
+        // list, and makes room for the hovered row's buttons instead of lying under them.
         let album_position = ui.update(|music, _, _| {
             let list = &music.detail_list.state;
             let row = list.bounds_for_item(list.item_count() - 1).unwrap();
-            point(row.right() - px(160.), row.top() + px(38.))
+            point(row.right() - px(270.), row.top() + px(38.))
         });
         ui.hover(album_position).await;
         ui.click(album_position, gpui::MouseButton::Left);
