@@ -1901,6 +1901,30 @@ impl Music {
         self.rebuild_row_indices();
     }
 
+    pub(in crate::app) fn fill_lengths(&mut self, lengths: &HashMap<String, u64>) {
+        if !self.library.fill_lengths(lengths) {
+            return;
+        }
+        if self.guest_likes() {
+            self.rebuild_row_indices();
+        } else if self.account.is_none() && self.route == Route::Recent {
+            for item in self
+                .page
+                .shelves
+                .iter_mut()
+                .flat_map(|shelf| &mut shelf.items)
+            {
+                if let Item::Track(track) = item
+                    && track.duration.is_none()
+                    && let Some(&length) = lengths.get(&track.id)
+                {
+                    Arc::make_mut(track).duration = Some(length);
+                }
+            }
+        }
+        self.save();
+    }
+
     pub(in crate::app) fn refresh_local(&mut self) {
         let (title, rows, library) = match self.route {
             Route::Liked => ("Liked songs", Vec::new(), None),

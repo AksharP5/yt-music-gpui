@@ -133,6 +133,9 @@ impl Music {
             return;
         }
         self.toggle_guest_like(track);
+        if self.library.liked.contains(&track.id) {
+            self.load_lengths([track], cx);
+        }
         self.finish_guest_edit(None, cx);
     }
 
