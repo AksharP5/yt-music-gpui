@@ -1263,7 +1263,11 @@ impl Music {
                         waiting.pop_front();
                     }
                 }
-                if matches!(mutation, Mutation::RateSong { .. }) {
+                // A newer rating still to send would take the failed one on screen for the
+                // one to go back to, should it fail as well.
+                let superseded =
+                    result.is_err() && waiting.iter().any(|next| requested_rating(next).is_some());
+                if matches!(mutation, Mutation::RateSong { .. }) && !superseded {
                     self.finish_rating(&key, result.is_err());
                 }
                 match result {

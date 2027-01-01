@@ -666,6 +666,65 @@ fn insert_saved_song(page: &mut Page, route: &Route, mutation: &Mutation) {
     }
 }
 
+/// Shows a confirmed edit on a row or card, wherever it is listed.
+fn patch_item(item: &mut Item, mutation: &Mutation) {
+    match item {
+        Item::Track(current) => match mutation {
+            Mutation::RateSong { track, .. }
+            | Mutation::SongLibrary { track, .. }
+            | Mutation::EpisodeForLater { track, .. }
+                if current.id == track.id =>
+            {
+                patch_track(Arc::make_mut(current), mutation)
+            }
+            Mutation::RemoveFromPlaylist { video_id, .. } if current.id == *video_id => {
+                patch_track(Arc::make_mut(current), mutation)
+            }
+            _ => {}
+        },
+        Item::Collection(current) => match mutation {
+            Mutation::CollectionLibrary { collection, save } if current.id == collection.id => {
+                Arc::make_mut(current).details.saved = Some(*save)
+            }
+            Mutation::EditPlaylist { id, title, .. }
+                if current.id.trim_start_matches("VL") == id.trim_start_matches("VL") =>
+            {
+                Arc::make_mut(current).title = title.trim().into()
+            }
+            _ => {}
+        },
+        Item::Navigation(_) => {}
+    }
+}
+
+fn patch_track(current: &mut Track, mutation: &Mutation) {
+    let mut save_episode = |save| {
+        if let Some(episode) = &mut current.details.episode {
+            episode.saved_for_later = Some(save);
+        }
+    };
+    match mutation {
+        Mutation::RateSong { track, rating } if current.id == track.id => {
+            current.details.rating = Some(*rating)
+        }
+        Mutation::SongLibrary { track, save } if current.id == track.id => {
+            if track.details.episode.is_some() {
+                save_episode(*save);
+            }
+            current
+                .details
+                .set_library_from(&track.details, Some(*save));
+        }
+        Mutation::EpisodeForLater { track, save } if current.id == track.id => save_episode(*save),
+        Mutation::RemoveFromPlaylist { id, video_id, .. }
+            if id.trim_start_matches("VL") == "SE" && current.id == *video_id =>
+        {
+            save_episode(false)
+        }
+        _ => {}
+    }
+}
+
 // A repaired removal is evidence that a playlist response is stale.
 fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
     let liked = route.collection_browse_id(true) == Some("VLLM");
@@ -730,51 +789,7 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
             _ => true,
         });
         for item in &mut shelf.items {
-            match item {
-                Item::Track(current) => match mutation {
-                    Mutation::RateSong { track, rating } if current.id == track.id => {
-                        Arc::make_mut(current).details.rating = Some(*rating)
-                    }
-                    Mutation::SongLibrary { track, save } if current.id == track.id => {
-                        let current = Arc::make_mut(current);
-                        current
-                            .details
-                            .set_library_from(&track.details, Some(*save));
-                        if track.details.episode.is_some()
-                            && let Some(episode) = &mut current.details.episode
-                        {
-                            episode.saved_for_later = Some(*save);
-                        }
-                    }
-                    Mutation::EpisodeForLater { track, save } if current.id == track.id => {
-                        if let Some(episode) = &mut Arc::make_mut(current).details.episode {
-                            episode.saved_for_later = Some(*save);
-                        }
-                    }
-                    Mutation::RemoveFromPlaylist { id, video_id, .. }
-                        if id.trim_start_matches("VL") == "SE" && current.id == *video_id =>
-                    {
-                        if let Some(episode) = &mut Arc::make_mut(current).details.episode {
-                            episode.saved_for_later = Some(false);
-                        }
-                    }
-                    _ => {}
-                },
-                Item::Collection(current) => match mutation {
-                    Mutation::CollectionLibrary { collection, save }
-                        if current.id == collection.id =>
-                    {
-                        Arc::make_mut(current).details.saved = Some(*save)
-                    }
-                    Mutation::EditPlaylist { id, title, .. }
-                        if current.id.trim_start_matches("VL") == id.trim_start_matches("VL") =>
-                    {
-                        Arc::make_mut(current).title = title.trim().into()
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
+            patch_item(item, mutation);
         }
     }
     if let Mutation::CollectionLibrary { collection, save } = mutation
@@ -1584,6 +1599,26 @@ impl Music {
         }
         for (page, route) in self.visited_pages_mut() {
             patch_page(page, route, mutation);
+        }
+        for track in &mut self.autoplay_tracks {
+            patch_track(track, mutation);
+        }
+        let related = self.player_page.related_shelves_mut();
+        let suggested = match &mut self.suggestions {
+            Some(suggestions) => {
+                for row in &mut suggestions.tracks {
+                    patch_track(&mut row.track, mutation);
+                }
+                suggestions.related.as_mut_slice()
+            }
+            None => &mut [],
+        };
+        for item in related
+            .iter_mut()
+            .chain(suggested)
+            .flat_map(|shelf| &mut shelf.items)
+        {
+            patch_item(item, mutation);
         }
         if let Mutation::RemoveFromPlaylist {
             id, set_video_id, ..
