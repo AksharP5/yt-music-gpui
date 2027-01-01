@@ -262,10 +262,11 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
         ..Default::default()
     };
     if let Some((raw, header)) = header.zip(page.header.as_ref())
-        && matches!(
-            text(&raw["subtitle"]).split(" • ").next(),
-            Some("Album" | "Single" | "EP")
-        )
+        && (header.collection.upcoming
+            || matches!(
+                text(&raw["subtitle"]).split(" • ").next(),
+                Some("Album" | "Single" | "EP")
+            ))
     {
         AlbumMetadata {
             title: page.title.clone(),
