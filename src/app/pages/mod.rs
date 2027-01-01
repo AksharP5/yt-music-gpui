@@ -742,6 +742,15 @@ impl PageLayout {
         if self.tier >= Tier::Wide { 24. } else { 16. }
     }
 
+    /// Edge of the picture beside a shelf's title, and the gap after it.
+    pub(in crate::app) fn shelf_avatar(window: f32) -> (f32, f32) {
+        match window {
+            ..=480. => (40., 8.),
+            ..1150. => (48., 16.),
+            _ => (56., 16.),
+        }
+    }
+
     /// Square card edge: five across on wide windows, six on large ones.
     pub(in crate::app) fn card_width(self) -> f32 {
         let gap = self.card_gap();

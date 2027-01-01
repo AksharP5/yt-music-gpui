@@ -700,7 +700,7 @@ impl Music {
         } else {
             36.
         };
-        let header_avatar_size = if page.window < 616. { 48. } else { 56. };
+        let (header_avatar_size, header_avatar_gap) = PageLayout::shelf_avatar(page.window);
         let header_height = (heading_size * 1.2)
             .max(buttons)
             .max(if header_thumbnail.is_some() {
@@ -801,7 +801,7 @@ impl Music {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(16.))
+                            .gap(px(header_avatar_gap))
                             // The web centers a short title beside the arrows, but lines it up
                             // with a More button's bottom on Home and Explore.
                             .when(!title_at_bottom, |heading| heading.self_center())
