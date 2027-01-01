@@ -155,36 +155,38 @@ impl Render for MusicContent {
         {
             self.renders += 1;
         }
+        let mut follow_up = ResizeFollowUp::None;
         let element = self
             .music
-            .update(cx, |music, cx| music.render_page(window, cx))
-            .unwrap_or_else(|_| div().into_any_element());
-        let list_body_width = self
-            .music
-            .read_with(cx, |music, _| {
+            .update(cx, |music, cx| {
+                let element = music.render_page(window, cx);
                 let player_page = music.player_open
                     && music.library.queue.current().is_some()
                     && music.player_slide.is_none();
-                if player_page
-                    || !matches!(
+                let page_list = !player_page
+                    && matches!(
                         &music.scroll_areas.page,
                         Some(Scroller::List(list)) if list.item_count() > 0
-                    )
-                {
-                    return None;
+                    );
+                let body_width = page_list.then(|| {
+                    let width: f32 = window.viewport_size().width.into();
+                    (width - music.sidebar_width(width)).max(0.)
+                });
+                follow_up = self.resize.observe(body_width, Instant::now());
+                if page_list {
+                    music.scroll_areas.page_resizing = follow_up != ResizeFollowUp::None;
+                    music
+                        .detail_list
+                        .prepare_layout(music.scroll_areas.page_resizing, window, cx);
+                } else {
+                    self.resize_settle = None;
                 }
-                let width: f32 = window.viewport_size().width.into();
-                Some((width - music.sidebar_width(width)).max(0.))
+                element
             })
-            .unwrap_or(None);
-        // Changing the page column width resets GPUI's list row-height estimates;
-        // schedule a page-only follow-up render so scrollbar metrics settle while
-        // header, sidebar and player bar stay cached. Discrete changes settle on
-        // the next frame; rapid drag-resize bursts coalesce onto one trailing pass.
-        if list_body_width.is_none() {
-            self.resize_settle = None;
-        }
-        match self.resize.observe(list_body_width, Instant::now()) {
+            .unwrap_or_else(|_| div().into_any_element());
+        // Rebuild the list estimates on the next frame after a discrete change,
+        // or once at the end of a drag. The rest of the window stays cached.
+        match follow_up {
             ResizeFollowUp::None => {}
             ResizeFollowUp::Immediate => {
                 self.resize_settle = None;

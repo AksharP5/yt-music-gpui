@@ -490,6 +490,16 @@ impl DetailList {
         });
     }
 
+    pub(in crate::app) fn prepare_layout(&mut self, resizing: bool, window: &Window, cx: &App) {
+        if resizing {
+            // GPUI discards all size hints when it lays out the new width.
+            self.estimate.invalidate();
+        } else {
+            self.estimate.apply(&self.state, window);
+        }
+        self.sync_attached_focus(window, cx);
+    }
+
     /// Attaches at most one focus handle to GPUI's `ListState` — for the item currently
     /// holding focus — so GPUI keeps rendering it after it scrolls out of view, while
     /// leaving all other items unfocusable so `List::layout_items` stays O(1) when focus
@@ -1118,10 +1128,6 @@ impl Music {
     ) -> List {
         self.capture_grid_viewport();
         self.detail_list.prune_handles(window, cx);
-        self.detail_list
-            .estimate
-            .apply(&self.detail_list.state, window);
-        self.detail_list.sync_attached_focus(window, cx);
         self.detail_list.state.set_scroll_handler(cx.listener(
             |view, event: &gpui::ListScrollEvent, window, _| {
                 view.preload_list_covers(event.visible_range.clone(), window);
