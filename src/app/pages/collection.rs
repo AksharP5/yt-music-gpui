@@ -819,7 +819,23 @@ impl Music {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .children(avatar)
-                        .child(left_to_right(header.owner)),
+                        .child(left_to_right(header.owner))
+                        .map(|owner| {
+                            let Some(link) = header.owner_link else {
+                                return owner.into_any_element();
+                            };
+                            owner
+                                .id("collection-owner")
+                                .role(Role::Link)
+                                .aria_label(link.title.clone())
+                                .keyboard_control(self.theme)
+                                .cursor_pointer()
+                                .page_link(Route::Browse(link.clone()), cx)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.navigate(Route::Browse(link.clone()), cx)
+                                }))
+                                .into_any_element()
+                        }),
                 );
             }
             if episode.is_none() && (!header.subtitle.is_empty() || !header.stats.is_empty()) {
