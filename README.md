@@ -67,7 +67,7 @@ Quit the player first, then launch with `--guest` to skip your saved account or 
 
 ### Discord Rich Presence
 
-Enable activity sharing in the Discord desktop app, then turn on **Settings > General > Show what I'm listening to on Discord**. Sharing is off by default.
+Enable activity sharing in the Discord desktop app, then turn on **Settings > General > Show what I'm listening to on Discord**. Your status shows the song, artist and cover. Sharing is off by default.
 
 ## Keyboard shortcuts
 
