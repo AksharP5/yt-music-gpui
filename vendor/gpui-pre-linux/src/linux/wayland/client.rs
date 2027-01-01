@@ -99,7 +99,7 @@ use crate::linux::{
     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
     modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
     reduce_motion::reduce_motion_changed,
-    reveal_path_internal,
+    reveal_path_internal, unhover,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -634,6 +634,12 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    pub fn is_mouse_over(&self, window: &WaylandWindowStatePtr) -> bool {
+        self.mouse_focused_window
+            .as_ref()
+            .is_some_and(|hovered| hovered.ptr_eq(window))
+    }
+
     fn load_keymap(
         &mut self,
         format: WEnum<wl_keyboard::KeymapFormat>,
@@ -2795,18 +2801,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             }
             wl_pointer::Event::Leave { .. } => {
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
-                    let input = PlatformInput::MouseExited(MouseExitEvent {
+                    let exit = MouseExitEvent {
                         position: state.mouse_location.unwrap(),
                         pressed_button: state.button_pressed,
                         modifiers: state.modifiers,
-                    });
+                    };
                     state.mouse_focused_window = None;
                     state.mouse_location = None;
                     state.button_pressed = None;
                     state.cursor_hidden_window = None;
 
                     drop(state);
-                    focused_window.handle_input(input);
+                    if let Some(unhover) = unhover(&exit) {
+                        focused_window.handle_input(unhover);
+                    }
+                    focused_window.handle_input(PlatformInput::MouseExited(exit));
                     focused_window.set_hovered(false);
                 }
             }

@@ -1181,13 +1181,8 @@ impl Element for HintPlacement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // After the pointer leaves an X11 or Wayland window, GPUI still tests hover at
-        // its last point inside, so a tooltip would stay up, or open late, while the
-        // pointer is elsewhere. Off Linux, window hover follows activation instead.
-        if !cfg!(target_os = "linux") || window.is_window_hovered() {
-            self.child.paint(window, cx);
-            lifecycle::cover_video(*bounds, cx);
-        }
+        self.child.paint(window, cx);
+        lifecycle::cover_video(*bounds, cx);
     }
 }
 

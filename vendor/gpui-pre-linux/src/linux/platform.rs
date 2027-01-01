@@ -1278,6 +1278,29 @@ pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bo
     diff.x.abs() <= DOUBLE_CLICK_DISTANCE && diff.y.abs() <= DOUBLE_CLICK_DISTANCE
 }
 
+/// Where the pointer counts as being while it is off a window.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) const OUTSIDE: Point<Pixels> = Point {
+    x: px(-1.),
+    y: px(-1.),
+};
+
+/// Puts the pointer off the window as it leaves. GPUI tests hover at the last position it was
+/// given, and the exit has none, so something would stay lit. A pinch of nothing carries the
+/// position without counting as use of the mouse, which would hide the keyboard's focus ring.
+/// A held button keeps its drag.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn unhover(exit: &gpui::MouseExitEvent) -> Option<gpui::PlatformInput> {
+    exit.pressed_button.is_none().then(|| {
+        gpui::PlatformInput::Pinch(gpui::PinchEvent {
+            position: OUTSIDE,
+            delta: 0.,
+            modifiers: exit.modifiers,
+            phase: gpui::TouchPhase::Moved,
+        })
+    })
+}
+
 /// Creates an XKB context for keymaps supplied by Wayland or X11.
 ///
 /// Server keymaps are already resolved and need no local keyboard definitions.

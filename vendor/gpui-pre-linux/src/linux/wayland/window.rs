@@ -39,7 +39,7 @@ use crate::linux::wayland::{
     serial::SerialKind,
     title_bar::{self, Framed, Part, TitleBar},
 };
-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+use crate::linux::{Globals, OUTSIDE, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
@@ -2181,13 +2181,13 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        self.borrow()
-            .client
-            .get_client()
-            .borrow()
+        let client = self.borrow().client.get_client();
+        let client = client.borrow();
+        client
             .mouse_location
+            .filter(|_| client.is_mouse_over(&self.0))
             .map(|position| scale_point(position, 1. / interface_scale()))
-            .unwrap_or_default()
+            .unwrap_or(OUTSIDE)
     }
 
     fn modifiers(&self) -> Modifiers {

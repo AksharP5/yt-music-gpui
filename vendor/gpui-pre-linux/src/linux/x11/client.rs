@@ -57,7 +57,7 @@ use crate::linux::{
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
-use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info, unhover};
 
 use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
@@ -1409,11 +1409,15 @@ impl X11Client {
                 drop(state);
 
                 let window = self.get_window(event.event)?;
-                window.handle_input(PlatformInput::MouseExited(gpui::MouseExitEvent {
+                let exit = gpui::MouseExitEvent {
                     pressed_button,
                     position,
                     modifiers,
-                }));
+                };
+                if let Some(unhover) = unhover(&exit) {
+                    window.handle_input(unhover);
+                }
+                window.handle_input(PlatformInput::MouseExited(exit));
                 window.set_hovered(false);
             }
             Event::XinputHierarchy(event) => {
