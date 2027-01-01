@@ -1,7 +1,7 @@
 use super::{playlist, playlist_id};
 use crate::app::{
     AccountOperation, BrowserConnection, CatalogRequests, CatalogResult, CatalogTarget, Drag, Job,
-    Music, Overlay, Playback, PlaybackQuery, Query, Route, Startup,
+    Music, Overlay, PendingNavigation, Playback, PlaybackQuery, Query, Route, Startup,
 };
 use crate::{
     account::{self, Connection, Mutation},
@@ -1287,6 +1287,37 @@ fn restored_home_can_finish_after_activation_without_a_duplicate_request() -> Re
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_link_opened_at_launch_waits_for_the_saved_account() -> Result<()> {
+    fn opened(view: &Music) -> bool {
+        matches!(
+            &view.pending_navigation,
+            Some(PendingNavigation::Opening(Route::Search(search))) if search.query == "daft punk"
+        )
+    }
+
+    startup_window(Startup::Restore, async |window, commands, cx| {
+        window
+            .update(cx, |view, window, cx| {
+                let (operation, saved, jobs) = restored_requests(view, &commands, window, cx);
+                deliver_startup_reads(view, &jobs, cx);
+                let link = "https://music.youtube.com/search?q=daft+punk";
+                assert!(view.follow_link(link.into(), cx));
+                view.account_event(verified_session(operation, saved), Some(window), cx);
+                assert!(!opened(view), "The account would replace the page");
+            })
+            .unwrap();
+        wait_for_startup_activation(window, cx).await;
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.account.is_some());
+                assert!(opened(view));
+            })
+            .unwrap();
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn a_song_started_before_the_saved_account_connects_keeps_its_place() -> Result<()> {
     use crate::player::record_play_requests;
 
@@ -2518,7 +2549,7 @@ fn a_confirmed_delete_leaves_only_the_deleted_playlist_page() -> Result<()> {
             assert!(
                 matches!(
                     view.pending_navigation,
-                    Some(crate::app::PendingNavigation::Opening(Route::Library(
+                    Some(PendingNavigation::Opening(Route::Library(
                         crate::account::Section::Playlists
                     )))
                 ) || matches!(

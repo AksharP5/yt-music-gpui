@@ -70,8 +70,16 @@ fn help(account_login: bool) -> String {
     } else {
         "Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia"
     };
+    let (link, link_help) = if cfg!(target_os = "linux") {
+        (
+            " [LINK]",
+            "LINK             Open a YouTube Music page or play a song, in the running player if there is one\n",
+        )
+    } else {
+        ("", "")
+    };
     format!(
-        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]\n\n--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nQuit the player before using either option.\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
+        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]{link}\n\n{link_help}--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nQuit the player before using --guest or --connect.\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
     )
 }
 
@@ -115,7 +123,10 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 /// A busy lock can mean a window is opening or the previous one is still closing.
 /// Return the lock if we take over, or None if the other window handled the launch.
 #[cfg(any(target_os = "linux", windows))]
-fn wait_for_instance(startup: app::Startup) -> anyhow::Result<Option<auth::InstanceLock>> {
+fn wait_for_instance(
+    startup: app::Startup,
+    #[cfg_attr(windows, expect(unused_variables))] link: Option<&str>,
+) -> anyhow::Result<Option<auth::InstanceLock>> {
     use std::time::{Duration, Instant};
 
     const TIMEOUT: Duration = Duration::from_secs(2);
@@ -135,7 +146,7 @@ fn wait_for_instance(startup: app::Startup) -> anyhow::Result<Option<auth::Insta
     loop {
         #[cfg(target_os = "linux")]
         if let Some(bus) = &bus
-            && media_controls::raise_running(bus)?
+            && media_controls::raise_running(bus, link)?
         {
             return Ok(None);
         }
@@ -185,6 +196,7 @@ fn main() {
         std::process::exit(1);
     }
     let mut startup = app::Startup::Restore;
+    let mut link = None;
     for arg in std::env::args_os().skip(1) {
         let Some(arg) = arg.to_str() else {
             eprintln!("Arguments must be valid Unicode. Use --help for usage.");
@@ -217,6 +229,12 @@ fn main() {
                 ));
                 return;
             }
+            _ if cfg!(target_os = "linux")
+                && link.is_none()
+                && catalog::PastedLink::parse(arg).is_some() =>
+            {
+                link = Some(arg.to_owned());
+            }
             _ => {
                 eprintln!("Unknown argument: {arg}. Use --help for usage.");
                 std::process::exit(2);
@@ -233,11 +251,15 @@ fn main() {
     let _instance = match auth::lock_instance() {
         Ok(lock) => lock,
         #[cfg(any(target_os = "linux", windows))]
-        Err(error) if auth::instance_running(&error) => match wait_for_instance(startup) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => return,
-            Err(cause) => exit_on_startup_error(&cause.context("YouTube Music is already running")),
-        },
+        Err(error) if auth::instance_running(&error) => {
+            match wait_for_instance(startup, link.as_deref()) {
+                Ok(Some(lock)) => lock,
+                Ok(None) => return,
+                Err(cause) => {
+                    exit_on_startup_error(&cause.context("YouTube Music is already running"))
+                }
+            }
+        }
         Err(error) => exit_on_startup_error(&error),
     };
     #[cfg(windows)]
@@ -292,7 +314,7 @@ fn main() {
             eprintln!("Could not install shutdown signal handlers: {error}");
             std::process::exit(1);
         }
-        if let Err(error) = app::launch(startup, data, cx) {
+        if let Err(error) = app::launch(startup, link, data, cx) {
             eprintln!("Could not open the window: {error:#}");
             cx.quit();
         }

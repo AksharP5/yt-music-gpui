@@ -1,4 +1,4 @@
-//! Links to YouTube Music pages, as pasted into search.
+//! Links to YouTube Music pages, as pasted into search or passed by another app.
 
 use super::{
     BrowseLink, Catalog, PlaylistTarget, Track,
@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use reqwest::Url;
 use serde_json::{Value, json};
 
-/// A link pasted into search.
+/// A link pasted into search or passed by another app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PastedLink {
     /// A page's link, rebuilt from its ID or name alone.
