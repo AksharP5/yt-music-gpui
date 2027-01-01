@@ -1405,31 +1405,6 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
-#[test]
-#[ignore = "requires a native window"]
-fn a_cut_title_fits_with_its_ellipsis() -> anyhow::Result<()> {
-    check_cache_window(async |mut ui| {
-        ui.update(|_, window, _| {
-            let style = crate::app::right_to_left::sized_style(28., window);
-            for title in [
-                "Supercalifragilistic",
-                "مرحبا بالعالم",
-                "שלום漢字が foo\u{2069}",
-            ] {
-                for width in (120..320).map(|width| px(width as f32 / 2.)) {
-                    let cut =
-                        crate::app::right_to_left::end_with_ellipsis(title, &style, width, window);
-                    let run = style.to_run(cut.len());
-                    let line = window
-                        .text_system()
-                        .layout_line(&cut, px(28.), &[run], None);
-                    assert!(line.width <= width, "{cut} is wider than {width:?}");
-                }
-            }
-        });
-    })
-}
-
 /// Chrome shows a title attribute in its element's direction, and the web's rows read left
 /// to right, so "Lyrics" stays at the right end of a Hebrew title's tooltip as in its row.
 #[test]
@@ -1470,6 +1445,31 @@ fn a_hebrew_titles_tooltip_reads_left_to_right_like_its_row() -> anyhow::Result<
         ui.frame().await;
         let shown = ui.cx.update(|cx| cx.global::<ShownHint>().0.clone());
         assert_eq!(shown.as_deref(), Some(format!("\u{200E}{title}").as_str()));
+    })
+}
+
+#[test]
+#[ignore = "requires a native window"]
+fn a_cut_title_fits_with_its_ellipsis() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|_, window, _| {
+            let style = crate::app::right_to_left::sized_style(28., window);
+            for title in [
+                "Supercalifragilistic",
+                "مرحبا بالعالم",
+                "שלום漢字が foo\u{2069}",
+            ] {
+                for width in (120..320).map(|width| px(width as f32 / 2.)) {
+                    let cut =
+                        crate::app::right_to_left::end_with_ellipsis(title, &style, width, window);
+                    let run = style.to_run(cut.len());
+                    let line = window
+                        .text_system()
+                        .layout_line(&cut, px(28.), &[run], None);
+                    assert!(line.width <= width, "{cut} is wider than {width:?}");
+                }
+            }
+        });
     })
 }
 
