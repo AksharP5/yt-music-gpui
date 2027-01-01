@@ -1346,7 +1346,7 @@ impl Music {
         self.row_item(index).and_then(Route::of_item)
     }
 
-    /// Where a link to `route` goes. Liked Music and signed-in Episodes for Later
+    /// Where a link to `route` goes. History, Liked Music and signed-in Episodes for Later
     /// normalize to their canonical library routes so sidebar and Library links share
     /// state, active highlight, and cache.
     pub(super) fn destination(&self, route: Route) -> Route {
@@ -1359,6 +1359,7 @@ impl Music {
                 Route::Liked
             }
             Route::Library(Section::Liked) => Route::Liked,
+            route if route.is_history() => Route::Recent,
             Route::Browse(link)
                 if self.account.is_some()
                     && link.id == SAVED_EPISODES_ID

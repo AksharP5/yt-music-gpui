@@ -1118,6 +1118,19 @@ fn guest_likes_redraw_shared_artwork_when_the_cover_arrives() -> Result<()> {
 
 #[test]
 #[ignore = "requires a native window with isolated guest data"]
+fn history_link_shows_what_a_guest_played() -> Result<()> {
+    check_cache(|view, _, cx| {
+        view.account = None;
+        view.clear_account_state(cx);
+        let song = crate::app::sync::tests::page(1, false).tracks().remove(0);
+        view.library.record_play(&song);
+        view.navigate(Route::of_link(Section::History.link()), cx);
+        assert_eq!(view.page.tracks()[0].id, song.id);
+    })
+}
+
+#[test]
+#[ignore = "requires a native window with isolated guest data"]
 fn guest_likes_queue_skips_unavailable_songs_and_survives_unlikes() -> Result<()> {
     check_cache(|view, _, cx| {
         view.account = None;
@@ -1330,7 +1343,7 @@ fn playback_report_invalidates_cached_and_inflight_history_only() -> Result<()> 
                         "Cached History from before a report must open immediately without blocking"
                     );
                     assert!(
-                        view.route == route,
+                        view.route == Route::Recent,
                         "Cached History must switch routes immediately while revalidating"
                     );
                     assert!(
@@ -1379,8 +1392,8 @@ fn history_prefetch_warms_all_history_routes_and_short_circuits_open() -> Result
             Route::Library(Section::History),
             Route::Browse(Section::History.link()),
         ] {
-            view.navigate(route.clone(), cx);
-            assert!(view.route == route);
+            view.navigate(route, cx);
+            assert!(view.route == Route::Recent);
             assert_eq!(view.page.title, "Prefetched History");
             assert!(
                 !view.catalog_requests.is_loading(CatalogTarget::Page),
