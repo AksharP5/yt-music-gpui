@@ -2211,9 +2211,8 @@ impl WgpuRenderer {
         let surface = if needs_new_context {
             log::warn!("GPU device lost, recreating context...");
 
-            // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
+            // Drop old resources to release GPU resources and the surface.
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
 
             // Wait briefly for the GPU driver to stabilize, then try to
             // recreate the context without software renderers. If this fails
@@ -2221,7 +2220,13 @@ impl WgpuRenderer {
             // may need more time to come back (e.g. after suspend/resume).
             std::thread::sleep(std::time::Duration::from_millis(350));
 
-            let instance = WgpuContext::instance(Some(Box::new(window.clone())));
+            // Only the device is lost. NVIDIA's driver crashes in the new swapchain once the
+            // old instance is destroyed, so the new device shares it. A failed attempt leaves
+            // the lost context in place for the next one.
+            let instance = gpu_context.borrow().as_ref().map_or_else(
+                || WgpuContext::instance(Some(Box::new(window.clone()))),
+                |lost| lost.instance.clone(),
+            );
             let surface = create_surface(&instance, window_handle.as_raw())?;
             let new_context = WgpuContext::new_rejecting_software(
                 instance,
