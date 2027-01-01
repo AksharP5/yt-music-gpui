@@ -7,7 +7,7 @@ use super::{
 };
 use crate::app::dialogs::cover::{Cover, HeaderCover};
 use crate::{
-    catalog::CreditRun,
+    catalog::{CreditRun, EpisodeNoteLink},
     input::{InputEvent, SearchInput},
 };
 use std::sync::OnceLock;
@@ -128,12 +128,6 @@ impl PlaylistFindFilter {
         }
         Some(self.filtered_rows(all_items()))
     }
-}
-
-#[derive(Clone)]
-enum EpisodeNoteLink {
-    External(reqwest::Url),
-    Timestamp(u32),
 }
 
 #[derive(Default)]
@@ -513,18 +507,7 @@ impl Music {
             .text_size(px(14.))
             .line_height(px(19.6))
             .text_color(self.theme.muted);
-        let mut links: Vec<_> = episode
-            .description_links
-            .iter()
-            .map(|(range, url)| (range.clone(), EpisodeNoteLink::External(url.clone())))
-            .chain(
-                episode
-                    .description_timestamps
-                    .iter()
-                    .map(|(range, seconds)| (range.clone(), EpisodeNoteLink::Timestamp(*seconds))),
-            )
-            .collect();
-        links.sort_by_key(|(range, _)| range.start);
+        let mut links = episode.description_links.clone();
         if links.is_empty() {
             return body
                 .child(wrapping_text(episode.description.clone()))
@@ -590,6 +573,9 @@ impl Music {
                             view.toggle_player_page(cx);
                         }
                     });
+                }
+                EpisodeNoteLink::Search(query) => {
+                    let _ = music.update(cx, |view, cx| view.search_for(query.clone(), cx));
                 }
             }
         };

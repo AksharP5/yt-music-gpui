@@ -156,7 +156,6 @@ pub(crate) fn parse_item(value: &Value) -> Option<Item> {
     });
     if let Some((value, _)) = &subtitle
         && !value["simpleText"].is_string()
-        && (id.starts_with("MPRE") || id.starts_with("VL"))
     {
         details.subtitle_runs = entries(&value["runs"])
             .filter_map(|run| {

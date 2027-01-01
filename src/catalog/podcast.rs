@@ -2,12 +2,12 @@ use super::{
     credits::{self, Credits},
     items::{live, track_details},
     json::{
-        description_links, duration, entries, find, preformatted_text, run_browse_id,
+        duration, entries, external_url, find, preformatted_text, run_browse_id,
         secondary_sections, text, thumbnail, valid_service_params, valid_show_id, valid_video_id,
     },
     types::{
-        Chapter, Continuation, EpisodeContext, Item, Page, PodcastFilters, Shelf, ShelfLayout,
-        SortChoice, Track,
+        Chapter, Continuation, EpisodeContext, EpisodeNoteLink, Item, Page, PodcastFilters, Shelf,
+        ShelfLayout, SortChoice, Track,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -127,9 +127,8 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
         }));
     episode.description = description.map(preformatted_text).unwrap_or_default();
     if let Some(description) = description {
-        episode.description_links = description_links(description);
+        episode.description_links = episode_note_links(description, video_id);
         episode.chapters = episode_chapters(description, video_id);
-        episode.description_timestamps = episode_description_timestamps(description, video_id);
     }
     let title = text(&header["title"]);
     ensure!(
@@ -182,10 +181,10 @@ pub(crate) fn link_start(watch: &Value, label: &str) -> Option<u32> {
     }
 }
 
-fn episode_description_timestamps(
+fn episode_note_links(
     description: &Value,
     video_id: &str,
-) -> Vec<(std::ops::Range<usize>, u32)> {
+) -> Vec<(std::ops::Range<usize>, EpisodeNoteLink)> {
     if description["simpleText"].is_string() {
         return Vec::new();
     }
@@ -194,7 +193,15 @@ fn episode_description_timestamps(
         .filter_map(|run| {
             let start = offset;
             offset += run["text"].as_str()?.len();
-            Some((start..offset, episode_timestamp(run, video_id)?))
+            let endpoint = &run["navigationEndpoint"];
+            let link = external_url(&endpoint["urlEndpoint"]["url"])
+                .map(EpisodeNoteLink::External)
+                .or_else(|| episode_timestamp(run, video_id).map(EpisodeNoteLink::Timestamp))
+                .or_else(|| {
+                    let query = endpoint["searchEndpoint"]["query"].as_str()?.trim();
+                    (!query.is_empty()).then(|| EpisodeNoteLink::Search(query.to_owned()))
+                })?;
+            (start < offset).then_some((start..offset, link))
         })
         .collect()
 }

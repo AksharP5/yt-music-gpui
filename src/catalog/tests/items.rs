@@ -371,7 +371,7 @@ fn collections_keep_the_links_in_their_visible_subtitles() -> Result<()> {
     let rows: Vec<Value> = serde_json::from_str(include_str!(
         "../../fixtures/collections/linked-subtitles.json"
     ))?;
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     for (row, (label, artist, id)) in rows.iter().zip([
         (
             "Single • Diane Butler",
@@ -387,6 +387,11 @@ fn collections_keep_the_links_in_their_visible_subtitles() -> Result<()> {
             "Playlist • The Vinci Town • 104 views",
             "The Vinci Town",
             "UCQ8VT9iC4nEJKnDq_qSK5QQ",
+        ),
+        (
+            "Listen and Laugh",
+            "Listen and Laugh",
+            "UCE0T7l3JAU6E5NnZlCSHQXg",
         ),
     ]) {
         let Some(Item::Collection(collection)) = parse_item(row) else {
