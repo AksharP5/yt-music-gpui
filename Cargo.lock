@@ -6912,6 +6912,7 @@ dependencies = [
  "futures-lite",
  "getrandom 0.4.3",
  "gpui-pre",
+ "gpui-pre-linux",
  "gpui-pre-platform",
  "iana-time-zone",
  "image",

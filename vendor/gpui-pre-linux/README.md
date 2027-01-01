@@ -27,6 +27,13 @@ compositor is still requesting frames after focus moves away. This lets
 the player skip video rendering on a hidden workspace while keeping an
 unfocused tile playing. On v6 and later the compositor reports suspension.
 
+On Wayland the whole window follows the desktop's text size, as browsers do.
+[The settings portal](src/linux/xdg_desktop_portal.rs) reads and watches
+`text-scaling-factor`, as GPUI 0.3.16 does, and
+[the interface scale](src/linux/interface_scale.rs) applies it. The Wayland window
+keeps desktop pixels inside and converts sizes, positions and input where GPUI
+meets it. X11 desktops already include the text size in `Xft.dpi`.
+
 [The X11 client](src/linux/x11/client.rs) uses the XInput 2 repeat flag.
 It passes core key events through the input method and matches returned
 presses by window, keycode and timestamp. This keeps a held key distinct
@@ -44,6 +51,11 @@ On Sway, focus a second tile beside a video and check that both stay live.
 Switch workspaces and check that video buffer submissions stop. Pause and seek
 with desktop controls, then return and check that the paused picture matches
 the new position. Repeat with a compositor that supports xdg-shell v6.
+Change the text size with
+`gsettings set org.gnome.desktop.interface text-scaling-factor 1.36` while a video
+plays. Check that the window, video and mini player all change size, that clicks land
+where they should, and that the window reopens at the size it had. Then run
+`gsettings reset org.gnome.desktop.interface text-scaling-factor`.
 On X11, hold R and check that Repeat changes once. Hold Right and check that
 seeking continues. With an input method running, hold Backspace in search
 and check that one Undo restores the whole deletion.

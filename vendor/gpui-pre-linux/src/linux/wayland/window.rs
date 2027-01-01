@@ -34,6 +34,7 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::interface_scale::{interface_scale, scale_input, scale_point, scale_size};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
@@ -131,6 +132,7 @@ pub struct WaylandWindowState {
     watching_frame: bool,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
+    min_size: Option<Size<Pixels>>,
     client: WaylandClientStatePtr,
     handle: AnyWindowHandle,
     active: bool,
@@ -286,9 +288,7 @@ impl WaylandSurfaceState {
             None
         };
 
-        if let Some(size) = params.window_min_size {
-            toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
-        }
+        set_min_size(&toplevel, params.window_min_size);
 
         // Attempt to set up window decorations based on the requested configuration
         let decoration = globals
@@ -304,6 +304,14 @@ impl WaylandSurfaceState {
             decoration,
             dialog,
         }))
+    }
+}
+
+/// The smallest size the interface is laid out for, drawn at its current scale.
+fn set_min_size(toplevel: &xdg_toplevel::XdgToplevel, size: Option<Size<Pixels>>) {
+    if let Some(size) = size {
+        let size = scale_size(size, interface_scale()).map(|edge| f32::from(edge).ceil() as i32);
+        toplevel.set_min_size(size.width, size.height);
     }
 }
 
@@ -344,9 +352,10 @@ fn build_popup_positioner(
     // `options.anchor_rect` is in gpui window coordinates (surface-local). A rect extending
     // outside the geometry or with a zero size is a protocol error, so translate, then clamp
     // to at least one pixel inside the geometry, pulling the origin inward at the edges.
+    let anchor_rect = options.anchor_rect.map(|edge| edge * interface_scale());
     let anchor_rect = Bounds {
-        origin: options.anchor_rect.origin - parent_geometry.origin,
-        size: options.anchor_rect.size,
+        origin: anchor_rect.origin - parent_geometry.origin,
+        size: anchor_rect.size,
     };
     let one = Point::new(px(1.0), px(1.0));
     let geometry_bottom_right: Point<Pixels> = parent_geometry.size.into();
@@ -371,10 +380,8 @@ fn build_popup_positioner(
     positioner.set_constraint_adjustment(super::popup::wayland_constraint_adjustment(
         options.constraint_adjustment,
     ));
-    positioner.set_offset(
-        f32::from(options.offset.x) as i32,
-        f32::from(options.offset.y) as i32,
-    );
+    let offset = scale_point(options.offset, interface_scale());
+    positioner.set_offset(f32::from(offset.x) as i32, f32::from(offset.y) as i32);
     positioner
 }
 
@@ -637,6 +644,7 @@ impl WaylandWindowState {
             watching_frame: false,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
+            min_size: options.window_min_size,
             in_progress_configure: None,
             resize_throttle: false,
             client,
@@ -751,7 +759,9 @@ impl WaylandWindowState {
     pub fn inset(&self) -> Pixels {
         match self.decorations {
             WindowDecorations::Server => px(0.0),
-            WindowDecorations::Client => self.client_inset.unwrap_or(px(0.0)),
+            WindowDecorations::Client => {
+                self.client_inset.unwrap_or(px(0.0)) * interface_scale()
+            }
         }
     }
 }
@@ -1667,14 +1677,35 @@ impl WaylandWindowStatePtr {
         let mut bounds: Option<Bounds<Pixels>> = None;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            bounds = input_handler.ime_candidate_bounds();
+            bounds = input_handler
+                .ime_candidate_bounds()
+                .map(|bounds| bounds.map(|edge| edge * interface_scale()));
             self.state.borrow_mut().input_handler = Some(input_handler);
         }
         bounds
     }
 
+    /// Lays the interface out again after the desktop's text size changes. The compositor
+    /// chooses a window's size, so that stays. A layer surface keeps its contents instead.
+    pub fn interface_scale_changed(&self, previous: f32) {
+        let state = self.state.borrow();
+        if let Some(toplevel) = state.surface_state.toplevel() {
+            set_min_size(toplevel, state.min_size);
+        }
+        if state.surface_state.layer_surface().is_some() {
+            let size = scale_size(state.bounds.size, interface_scale() / previous)
+                .map(|edge| f32::from(edge).round() as i32);
+            state
+                .surface_state
+                .set_geometry(0, 0, size.width, size.height);
+        }
+        drop(state);
+        self.notify_resize();
+        self.request_redraw();
+    }
+
     pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
-        let (size, scale) = {
+        {
             let mut state = self.state.borrow_mut();
             if size.is_none_or(|size| size == state.bounds.size)
                 && scale.is_none_or(|scale| scale == state.scale)
@@ -1691,17 +1722,12 @@ impl WaylandWindowStatePtr {
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(device_bounds.size);
             }
-            (state.bounds.size, state.scale)
-        };
-
-        let callback = self.callbacks.borrow_mut().resize.take();
-        if let Some(mut fun) = callback {
-            fun(size, scale);
-            self.callbacks.borrow_mut().resize = Some(fun);
         }
+        self.notify_resize();
 
         let state = self.state.borrow_mut();
         if let Some(viewport) = &state.viewport {
+            let size = state.bounds.size;
             viewport.set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
         }
         update_window(state);
@@ -1710,7 +1736,10 @@ impl WaylandWindowStatePtr {
     fn notify_resize(&self) {
         let (size, scale) = {
             let state = self.state.borrow();
-            (state.bounds.size, state.scale)
+            (
+                scale_size(state.bounds.size, 1. / interface_scale()),
+                state.scale * interface_scale(),
+            )
         };
         let callback = self.callbacks.borrow_mut().resize.take();
         if let Some(mut fun) = callback {
@@ -1752,10 +1781,11 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    pub fn handle_input(&self, input: PlatformInput) {
+    pub fn handle_input(&self, mut input: PlatformInput) {
         if self.is_blocked() {
             return;
         }
+        scale_input(&mut input, 1. / interface_scale());
         let callback = self.callbacks.borrow_mut().input.take();
         if let Some(mut fun) = callback {
             let result = fun(input.clone());
@@ -1895,7 +1925,7 @@ impl rwh::HasDisplayHandle for WaylandWindow {
 
 impl PlatformWindow for WaylandWindow {
     fn bounds(&self) -> Bounds<Pixels> {
-        self.borrow().bounds
+        self.borrow().bounds.map(|edge| edge / interface_scale())
     }
 
     fn is_maximized(&self) -> bool {
@@ -1909,8 +1939,7 @@ impl PlatformWindow for WaylandWindow {
         } else if state.maximized {
             WindowBounds::Maximized(state.window_bounds)
         } else {
-            drop(state);
-            WindowBounds::Windowed(self.bounds())
+            WindowBounds::Windowed(state.bounds)
         }
     }
 
@@ -1921,14 +1950,12 @@ impl PlatformWindow for WaylandWindow {
         } else if state.maximized {
             WindowBounds::Maximized(state.window_bounds)
         } else {
-            let inset = state.inset();
-            drop(state);
-            WindowBounds::Windowed(self.bounds().inset(inset))
+            WindowBounds::Windowed(state.bounds.inset(state.inset()))
         }
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        self.borrow().bounds.size
+        self.bounds().size
     }
 
     fn prepare_frame(&self) -> bool {
@@ -1937,6 +1964,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn resize(&mut self, size: Size<Pixels>) {
+        let size = scale_size(size, interface_scale());
         let state = self.borrow();
         let state_ptr = self.0.clone();
 
@@ -1986,7 +2014,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn scale_factor(&self) -> f32 {
-        self.borrow().scale
+        self.borrow().scale * interface_scale()
     }
 
     fn appearance(&self) -> WindowAppearance {
@@ -2015,6 +2043,7 @@ impl PlatformWindow for WaylandWindow {
             .get_client()
             .borrow()
             .mouse_location
+            .map(|position| scale_point(position, 1. / interface_scale()))
             .unwrap_or_default()
     }
 
@@ -2282,6 +2311,7 @@ impl PlatformWindow for WaylandWindow {
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
+        let position = scale_point(position, interface_scale());
         if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel.show_window_menu(
                 &state.globals.seat,
@@ -2324,7 +2354,7 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
         if state
             .surface_state
-            .set_exclusive_zone(f32::from(zone) as i32)
+            .set_exclusive_zone(f32::from(zone * interface_scale()) as i32)
         {
             // Commit to apply it immediately, otherwise it only takes effect
             // on the next frame.
@@ -2354,7 +2384,7 @@ impl PlatformWindow for WaylandWindow {
                     .compositor
                     .create_region(&state.globals.qh, ());
                 for rect in rects {
-                    let rect = rect.map(|pixels| f32::from(pixels) as i32);
+                    let rect = rect.map(|pixels| f32::from(pixels * interface_scale()) as i32);
                     wl_region.add(
                         rect.origin.x,
                         rect.origin.y,
@@ -2431,7 +2461,9 @@ impl PlatformWindow for WaylandWindow {
         if !state.active {
             return;
         }
-        state.client.update_ime_position(bounds);
+        state
+            .client
+            .update_ime_position(bounds.map(|edge| edge * interface_scale()));
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
@@ -2689,7 +2721,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
                 state.background_effects = Some(background_effects);
             }
 
-            add_rounded_rect(area, state.client_corner_radii, |x, y, width, height| {
+            let radii = state
+                .client_corner_radii
+                .map(|radius| *radius * interface_scale());
+            add_rounded_rect(area, radii, |x, y, width, height| {
                 region.add(x, y, width, height);
             });
 

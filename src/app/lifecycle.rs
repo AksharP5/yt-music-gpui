@@ -367,7 +367,7 @@ pub(in crate::app) fn restorable_bounds(
         Some(last) if maximized => last.get_bounds(),
         _ => Bounds::new(
             window.window_bounds().get_bounds().origin,
-            window.viewport_size(),
+            desktop_size(window.viewport_size()),
         ),
     };
     if maximized {
@@ -375,6 +375,16 @@ pub(in crate::app) fn restorable_bounds(
     } else {
         WindowBounds::Windowed(bounds)
     }
+}
+
+/// Windows are saved and opened in the desktop's own pixels. On Wayland the interface
+/// follows the desktop's text size, so one of its pixels can cover more or less than that.
+pub(super) fn desktop_size(size: Size<Pixels>) -> Size<Pixels> {
+    #[cfg(target_os = "linux")]
+    if gpui_linux::interface_scale() != 1. {
+        return size.map(|edge| (edge * gpui_linux::interface_scale()).round());
+    }
+    size
 }
 
 fn centered(cx: &App) -> WindowBounds {

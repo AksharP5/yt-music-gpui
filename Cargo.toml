@@ -40,6 +40,7 @@ sha1 = "0.10"
 flate2 = "1"
 # Already built for GPUI and zbus.
 futures-lite = "2"
+gpui_linux = { package = "gpui-pre-linux", version = "=0.3.13", default-features = false }
 resvg = { version = "0.46", default-features = false }
 ring = "0.17"
 rustls-pki-types = "1"

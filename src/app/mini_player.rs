@@ -3,7 +3,7 @@
 
 #[cfg(windows)]
 use super::lifecycle::keep_size;
-use super::lifecycle::{SavedWindow, close_window, read_saved_window, screens};
+use super::lifecycle::{SavedWindow, close_window, desktop_size, read_saved_window, screens};
 use super::player_bar::transport_control;
 use super::*;
 #[cfg(target_os = "linux")]
@@ -151,7 +151,10 @@ fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Res
     let layer_output = Rc::new(Cell::new(None));
     let (display_id, origin) = placement(cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, SIZE))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            origin,
+            desktop_size(SIZE),
+        ))),
         display_id,
         window_min_size: Some(SIZE),
         // macOS draws its window buttons over a title bar.
