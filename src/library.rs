@@ -122,21 +122,24 @@ impl LikedSongs {
     /// Report removed rows in list order, accounting for earlier removals.
     /// Returns true when a new song was inserted at the front.
     pub fn toggle(&mut self, track: &Track, mut on_remove: impl FnMut(usize)) -> bool {
-        let liked = self.contains(&track.id);
+        let duplicates = self.by_id().len() != self.tracks.len();
+        let removed = self
+            .by_id
+            .get_mut()
+            .and_then(|index| index.take(track.id.as_str()));
         let tracks = Arc::make_mut(&mut self.tracks);
-        if liked {
+        if let Some(LikedTrack(liked)) = removed {
+            // Unique IDs let us compare pointers without reading every song.
+            // Older files can contain several distinct copies of the same ID.
             let mut row = 0;
             tracks.retain(|song| {
-                if song.id == track.id {
+                if Arc::ptr_eq(song, &liked) || (duplicates && song.id == track.id) {
                     on_remove(row);
                     return false;
                 }
                 row += 1;
                 true
             });
-            if let Some(index) = self.by_id.get_mut() {
-                index.remove(track.id.as_str());
-            }
             false
         } else {
             // A like belongs to the song, not to an occurrence in a playlist.
@@ -2249,6 +2252,18 @@ mod tests {
         library.record_play(&track("b"));
         assert!(library.record_play(&song));
         assert!(library.recent.iter().map(|t| &t.id).eq(["a", "b"]));
+    }
+
+    #[test]
+    fn unliking_a_queued_copy_removes_all_matching_rows_in_order() {
+        let mut likes: LikedSongs = vec![track("a"), track("b"), track("a"), track("c")].into();
+        let mut queued = track("a");
+        queued.title = "Updated title".into();
+        let mut removed = Vec::new();
+        assert!(!likes.toggle(&queued, |row| removed.push(row)));
+        assert_eq!(removed, [0, 1]);
+        assert!(!likes.contains("a"));
+        assert!(likes.iter().map(|song| song.id.as_str()).eq(["b", "c"]));
     }
 
     #[test]
