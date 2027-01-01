@@ -16,6 +16,10 @@ old window's surface, buffers or artwork atlas alive. A different surface
 format or alpha blending mode gets its own pipelines. A replacement
 device starts with an empty cache.
 
+After a graphics device is lost, the new one shares the old Vulkan
+instance. Upstream makes a new instance and then destroys the old one.
+NVIDIA's driver then crashes the app on Wayland.
+
 On GPUs with dual-source blending, the subpixel shader module already
 includes the standard drawing functions. All pipelines on those devices
 share that module so opening a window only parses the common code once.
@@ -31,6 +35,8 @@ fixes included upstream. Run the native player cover test and enlarge a
 small square cover on Wayland. Its straight edges should stay the same
 color as the cover. Check the first and subsequent switches to the
 transparent mini player, back to the main window and out of background
-playback. Compare startup time and check the first screen of a queue
+playback. Make `device_lost` return true once while the app runs on
+Wayland with an NVIDIA GPU, and check that it keeps drawing. Compare
+startup time and check the first screen of a queue
 with Latin, CJK and Arabic titles. Once all changes are upstream,
 remove the patch and refresh the lockfile.
