@@ -4919,6 +4919,43 @@ fn hiding_replies_keeps_the_same_toggle_under_the_pointer() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window; uses fixture comments"]
+fn tab_into_scrolled_comments_starts_at_the_first_control() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let list = ui.update(|music, _, cx| {
+            let song = prepare_panel_song(music);
+            music.now_playing = Some(Watch {
+                comments: Some(
+                    crate::catalog::Continuation::from_response(
+                        "fixture",
+                        &serde_json::json!({}),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                ..watch_without_panels(song)
+            });
+            let (list, _) = music.seed_open_thread_for_test(false);
+            music.select_player_tab(PlayerTab::Comments, cx);
+            cx.notify();
+            list
+        });
+        resize_for_render(&mut ui, (1280., 700.), |_, _, _| {});
+        ui.frame().await;
+        assert!(list.logical_scroll_top().item_ix > 1);
+        ui.update(|music, window, cx| {
+            let comments = &music.player_page.tab_focus.as_ref().unwrap()[2];
+            window.focus(comments, cx);
+        });
+        for _stop in ["More tabs", "Sort by"] {
+            ui.key("tab").await;
+        }
+        ui.frame().await;
+        assert_eq!(list.logical_scroll_top().item_ix, 0);
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data"]
 fn failed_lyrics_offer_a_retry_that_asks_again() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
