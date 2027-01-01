@@ -1,7 +1,10 @@
 //! Shared album/playlist headers, metadata, and collection actions.
 
 use super::super::*;
-use super::{EPISODE_CONTROLS, PageLayout, Tier, items::PLAYLIST_ROW_HEIGHT};
+use super::{
+    EPISODE_CONTROLS, PageLayout, Tier,
+    items::{PLAYLIST_ROW_HEIGHT, live_badge},
+};
 use crate::app::dialogs::cover::{Cover, HeaderCover};
 use crate::{
     catalog::{CreditRun, EpisodeNoteLink},
@@ -736,9 +739,8 @@ impl Music {
                         .into_any_element(),
                 });
             }
-            if let Some(episode) = episode
-                .as_ref()
-                .and_then(|track| track.details.episode.as_ref())
+            if let Some(track) = &episode
+                && let Some(episode) = &track.details.episode
             {
                 let stats = [&episode.subtitle, &episode.duration_text]
                     .into_iter()
@@ -748,10 +750,16 @@ impl Music {
                     .join(" • ");
                 heading = heading.child(
                     div()
+                        .flex()
                         .text_size(px(text_size))
                         .line_height(relative(1.2))
                         .text_color(self.theme.muted)
-                        .child(left_to_right(stats)),
+                        .when(track.details.live, |line| {
+                            line.child(live_badge().mr(px(6.)))
+                        })
+                        .when(!stats.is_empty(), |line| {
+                            line.child(div().min_w_0().child(left_to_right(stats)))
+                        }),
                 );
             }
             // Roboto sets about 4% wider than the web's YouTube Sans, so the
@@ -1327,6 +1335,9 @@ impl Music {
                             .text_size(px(14.))
                             .line_height(px(19.))
                             .text_color(self.theme.muted)
+                            .when(track.details.live, |line| {
+                                line.child(live_badge().mr(px(6.)))
+                            })
                             .child(
                                 div()
                                     .text_color(rgb(0xaaaaaa))

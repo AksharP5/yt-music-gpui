@@ -64,6 +64,19 @@ fn episode_notes_link_timestamps_and_hashtags_in_their_text() -> Result<()> {
 }
 
 #[test]
+fn an_episode_page_says_when_it_is_live() -> Result<()> {
+    let mut response: Value =
+        serde_json::from_str(include_str!("../../fixtures/podcasts/timestamp-notes.json"))?;
+    assert!(!episode_header(&response, "9c1NuAj_vxg")?.details.live);
+    let header = response
+        .pointer_mut("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer")
+        .context("missing header")?;
+    header["subtitleBadge"] = json!([{"liveBadgeRenderer":{"label":{"runs":[{"text":"Live"}]}}}]);
+    assert!(episode_header(&response, "9c1NuAj_vxg")?.details.live);
+    Ok(())
+}
+
+#[test]
 fn episode_notes_keep_timestamps_on_their_text_after_repeated_spaces() -> Result<()> {
     let mut response: Value =
         serde_json::from_str(include_str!("../../fixtures/podcasts/timestamp-notes.json"))?;
