@@ -969,7 +969,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             wide_thumbnail: false,
             profile: false,
             banner: None,
-            artist: None,
+            artist: Vec::new(),
             artist_thumbnail: None,
             owner: String::new(),
             owner_link: None,
@@ -1804,6 +1804,54 @@ fn narrow_album_rows_shorten_credits_before_plays() -> Result<()> {
             counted != uncounted,
             "An album row with long credits must still show its plays"
         );
+    })
+}
+
+/// An album by several artists names them all above its cover. Each name opens its own artist.
+#[test]
+#[ignore = "requires an isolated native window; synthetic album response only"]
+fn each_album_artist_opens_their_own_page() -> Result<()> {
+    use crate::app::PendingNavigation;
+    use crate::catalog::BrowseLink;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let artist = |id: &str, name: &str| serde_json::json!({"text":name,"navigationEndpoint":{"browseEndpoint":{"browseId":id}}});
+        let page = crate::catalog::parse_page(
+            &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                "title":{"runs":[{"text":"Shared album"}]},
+                "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                    {"url":"https://lh3.googleusercontent.com/shared","width":544,"height":544}
+                ]}}},
+                "straplineTextOne":{"runs":[
+                    artist("UCfirstArtist", "First artist"),
+                    {"text":" & "},
+                    artist("UCsecondArtist", "Other artist")
+                ]},
+                "subtitle":{"runs":[{"text":"Album"}]}
+            }},"contents":[]}),
+            "Shared album",
+        )
+        .unwrap();
+        for (offset, id) in [(-50., "UCfirstArtist"), (50., "UCsecondArtist")] {
+            resize_for_render(&mut ui, (420., 800.), |music, _, _| {
+                set_responsive_page(
+                    music,
+                    Route::Browse(BrowseLink::new("MPREsharedAlbum", "Shared album")),
+                    page.clone(),
+                    false,
+                );
+            });
+            ui.frame().await;
+            let name = point(px(210. + offset), px(96.));
+            ui.hover(name).await;
+            ui.click(name, gpui::MouseButton::Left);
+            ui.update(|music, _, _| {
+                assert!(matches!(
+                    &music.pending_navigation,
+                    Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == id
+                ));
+            });
+        }
     })
 }
 

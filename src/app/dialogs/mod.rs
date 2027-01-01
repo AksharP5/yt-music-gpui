@@ -1856,10 +1856,8 @@ impl Music {
             self.page
                 .header
                 .as_ref()
-                .and_then(|header| match &header.artist {
-                    Some(HeaderArtist::Link(artist)) => Some(artist.clone()),
-                    _ => None,
-                })
+                .and_then(|header| header.artist.iter().find_map(CreditRun::link))
+                .cloned()
         } else {
             collection
                 .details

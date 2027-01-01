@@ -31,7 +31,7 @@ fn page_heroes_use_the_page_header_and_never_a_song_cover() {
         );
         assert_eq!(header.subtitle, "Album • 2026");
         assert_eq!(header.stats, "10 songs");
-        assert!(matches!(header.artist, Some(HeaderArtist::Text(artist)) if artist == "Artist"));
+        assert!(matches!(&header.artist[..], [CreditRun::Plain(artist)] if artist == "Artist"));
     }
     let page = parse_page(
         &json!({"contents":[{"musicShelfRenderer":{"contents":[{
@@ -397,7 +397,7 @@ fn responsive_header_keeps_linked_artist_and_stats_on_separate_lines() {
     let header = page.header.unwrap();
     assert_eq!(header.subtitle, "Album • 2013");
     assert_eq!(header.stats, "13 songs • 1 hour, 14 minutes");
-    let Some(HeaderArtist::Link(artist)) = header.artist else {
+    let [CreditRun::Link(artist)] = &header.artist[..] else {
         panic!("expected linked artist");
     };
     assert_eq!(artist.title, "The artist");
