@@ -650,7 +650,11 @@ impl WaylandClientState {
         }?
         .context("failed to compile Wayland keymap")?;
         self.keymap_state = Some(xkb::State::new(&keymap));
-        self.compose_state = get_xkb_compose_state(&context);
+        // Compose follows key symbols across layouts. Replacing its state here
+        // would leave the dead key marked in the field with no way to finish it.
+        if self.compose_state.is_none() {
+            self.compose_state = get_xkb_compose_state(&context);
+        }
         Ok(())
     }
 
@@ -2148,13 +2152,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 state.repeat.delay = Duration::from_millis(delay as u64);
             }
             wl_keyboard::Event::Keymap { format, fd, size } => {
-                if let Err(error) = state.load_keymap(format, fd, size) {
+                state.keymap_state = None;
+                state.repeat.current_keycode = None;
+                state.modifiers = Modifiers::none();
+                state.capslock = Capslock::default();
+                // Sway can send NoKeymap between two keyboards on the same seat.
+                if format != WEnum::Value(wl_keyboard::KeymapFormat::NoKeymap)
+                    && let Err(error) = state.load_keymap(format, fd, size)
+                {
                     log::error!("Failed to process Wayland keymap: {error:#}");
-                    state.keymap_state = None;
                     state.compose_state = None;
-                    state.repeat.current_keycode = None;
-                    state.modifiers = Modifiers::none();
-                    state.capslock = Capslock::default();
                     let window = state.keyboard_focused_window.clone();
                     let clear_pre_edit = state.pre_edit_text.take().is_some();
                     drop(state);

@@ -6,6 +6,8 @@ The crate archive's SHA-256 is `61235d40538557c44d3dff166b9984cd1d94824f71e6695f
 [The Wayland client](src/linux/wayland/client.rs) adapts
 [GPUI's keyboard fix](https://github.com/zed-industries/gpui/commit/13834dd463e3230d06e3cccbdd85d4ef6f0c7e49)
 so opening the player with a missing or late keymap no longer aborts.
+An unfinished accent follows the next key when a layout changes or a
+different keyboard takes over on the same seat.
 It also passes the input method's caret and selection through to GPUI while
 composing text, converting Wayland's UTF-8 byte offsets to UTF-16.
 At the end of each input method update it applies surrounding deletions

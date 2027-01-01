@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open the player before Sway has a keyboard layout, check the IME caret, then quit."""
+"""Check late Wayland keymaps, the IME caret and typing across keyboards."""
 import json
 import os
 import re
@@ -82,6 +82,16 @@ with tempfile.TemporaryDirectory() as home, ExitStack() as children:
         wait_for(app, lambda: caret() > start_x, "the IME to follow typed text")
         press("-k", "Left")
         wait_for(app, lambda: caret() == start_x, "the IME to follow the left arrow")
+        # Each wtype connection supplies a fresh keymap. Finish the accent
+        # on the next keyboard and read back the actual search text.
+        press("-M", "ctrl", "-k", "a", "-m", "ctrl")
+        press("-k", "c", "-k", "a", "-k", "f", "-k", "dead_acute")
+        press("-k", "e")
+        press("-M", "ctrl", "-k", "a", "-k", "c", "-m", "ctrl")
+        wait_for(app, lambda: b".set_selection(" in trace.read_bytes(), "the copied search query")
+        copied = subprocess.check_output(["wl-paste", "-n"], env=env, timeout=3).decode()
+        if copied != "café":
+            sys.exit(f"Expected café after switching keyboards, got {copied!r}")
         press("-M", "ctrl", "-k", "q", "-m", "ctrl")
         if app.wait(timeout=5) != 0:
             sys.exit(f"Player exited with {app.returncode}")
