@@ -10,7 +10,7 @@ mod song_menu;
 
 use super::playback::queue::CollectionTrackSource;
 use super::*;
-use crate::account::HomeCard;
+use crate::account::{HomeCard, playlist_id};
 use crate::catalog::{ArtistRecommendations, CreditRun, Dismissal, DismissalKind, DismissalUndo};
 use crate::library::{SharedTracks, shared_tracks};
 use crate::playlist_choices::{ChoiceList, Destination};
@@ -306,10 +306,20 @@ impl Music {
                     return;
                 }
             };
+            let (title, description, privacy) =
+                match self.sync.unconfirmed_details.get(playlist_id(&link.id)) {
+                    Some(Mutation::EditPlaylist {
+                        title,
+                        description,
+                        privacy,
+                        ..
+                    }) => (title, description, *privacy),
+                    _ => (&self.page.title, &self.page.description, privacy),
+                };
             (
                 Some(link.id.clone()),
-                self.page.title.clone(),
-                self.page.description.clone(),
+                title.clone(),
+                description.clone(),
                 privacy,
             )
         } else {
@@ -500,7 +510,11 @@ impl Music {
 
     fn submit_edit(&mut self, mutation: Mutation, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
+        let details = matches!(mutation, Mutation::EditPlaylist { .. }).then(|| mutation.clone());
         if self.mutate(mutation, cx) {
+            if let Some(details) = details {
+                self.sync.unconfirmed_details.insert(details.key(), details);
+            }
             self.close_overlay(window, cx);
         } else if let Some(overlay) = &mut self.overlay {
             overlay.submission_error = self.error.take();

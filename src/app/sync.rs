@@ -15,6 +15,8 @@ pub(in crate::app) struct SyncState {
     /// Edits this session has confirmed, oldest first. Saved pages can predate them.
     pub confirmed_edits: Vec<Mutation>,
     pub rating_edits: HashMap<String, RatingEdit>,
+    /// The newest details saved for each playlist, until YouTube's reply puts them on the page.
+    pub unconfirmed_details: HashMap<String, Mutation>,
     pub page_changes: Vec<PageChange>,
     pub page_coverage: PageCoverage,
     pub page_error: Option<String>,
