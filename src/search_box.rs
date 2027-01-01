@@ -1,5 +1,8 @@
 use crate::{
-    app::{HEADER_HEIGHT, Hinted, KeyboardControl, icon, keep_menu_focus, left_to_right},
+    app::{
+        ColumnWidths, HEADER_HEIGHT, Hinted, KeyboardControl, icon, keep_menu_focus, left_to_right,
+        whole_play_count, without_play_count,
+    },
     auth::{self, Session},
     catalog::{Catalog, CreditRun, Item, Rating, Track},
     input::{InputEvent, SearchInput},
@@ -912,8 +915,7 @@ impl SearchBox {
                         )
                     });
                 let text_size = if large { 16. } else { 14. };
-                let byline =
-                    columns.map(|columns| self.byline_columns(&columns, text_size, window, cx));
+                let byline = columns.map(|columns| self.byline(&columns, text_size, window, cx));
                 row.h(px(56.))
                     .aria_label(title.clone())
                     .pl(px(12.))
@@ -973,6 +975,21 @@ impl SearchBox {
         }
     }
 
+    fn byline(
+        &self,
+        columns: &[Vec<CreditRun>],
+        size: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (line, widths) = self.byline_columns(columns, size, window, cx);
+        let Some(uncounted) = without_play_count(columns) else {
+            return line.into_any_element();
+        };
+        let (uncounted, _) = self.byline_columns(&uncounted, size, window, cx);
+        whole_play_count(line, uncounted, widths, px(size * 1.2)).into_any_element()
+    }
+
     /// Like the web, a song's byline keeps each column apart: a column that runs
     /// out of room ellipsizes on its own, past its share of the line. Its artist
     /// and album open their pages.
@@ -982,7 +999,7 @@ impl SearchBox {
         size: f32,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> (Div, ColumnWidths) {
         let font = crate::assets::roboto();
         let measure = |text: &str| {
             let text = left_to_right(text.to_owned());
@@ -999,15 +1016,21 @@ impl SearchBox {
         let separator = "•";
         let separator_width = measure(separator).ceil() + px(4.);
         let mut position = 0_usize;
+        let mut widths = ColumnWidths::default();
         let mut line = div().flex_1().min_w_0().flex();
         for (index, runs) in columns.iter().enumerate() {
             let separated = index > 0;
-            let width: Pixels = runs.iter().map(|run| measure(run.label()).ceil()).sum();
+            let mut width: Pixels = runs.iter().map(|run| measure(run.label()).ceil()).sum();
+            if separated {
+                width += separator_width;
+                widths.fixed += px(4.);
+            }
+            widths.columns.push(width);
             let mut column = div()
                 .flex()
                 .flex_1()
                 .min_w_0()
-                .max_w(width + if separated { separator_width } else { px(0.) })
+                .max_w(width)
                 .overflow_hidden()
                 .when(separated, |column| {
                     column
@@ -1050,7 +1073,7 @@ impl SearchBox {
             }
             line = line.child(column);
         }
-        line
+        (line, widths)
     }
 
     /// The web's row actions: Like and Dislike for songs and videos, then a menu.

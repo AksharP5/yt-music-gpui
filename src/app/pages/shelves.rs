@@ -1,7 +1,7 @@
 //! Virtualized shelves, carousel navigation, and discovery links.
 
 use super::super::*;
-use super::items::{song_art_edge, thumbnail_size};
+use super::items::{live_badge, song_art_edge, thumbnail_size};
 use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
 use crate::catalog::ShelfThumbnail;
 
@@ -1360,23 +1360,28 @@ impl Music {
             .mb(px(0.6))
             .line_height(px(19.6))
             .text_color(self.theme.muted)
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(rgb(0xaaaaaa))
-                    .when(!views.is_empty(), |line| {
-                        line.child(div().flex_shrink_0().child(format!("{views} • ")))
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(left_to_right(age.to_owned())),
-                    ),
-            )
+            .when(track.details.live, |line| {
+                line.child(live_badge().mr(px(6.)))
+            })
+            .when(!subtitle.is_empty(), |line| {
+                line.child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_color(rgb(0xaaaaaa))
+                        .when(!views.is_empty(), |line| {
+                            line.child(div().flex_shrink_0().child(format!("{views} • ")))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(left_to_right(age.to_owned())),
+                        ),
+                )
+            })
             .children(duration.map(|duration| {
                 div()
                     .flex_shrink_0()

@@ -195,6 +195,7 @@ pub(crate) fn explicit(row: &Value) -> bool {
 /// Rows in Up next name the badge differently from rows on a page.
 pub(crate) fn live(row: &Value) -> bool {
     entries(&row["badges"])
+        .chain(entries(&row["subtitleBadge"]))
         .any(|badge| badge.get("liveBadgeRenderer").is_some() || badge.get("liveBadge").is_some())
 }
 

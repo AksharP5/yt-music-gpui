@@ -54,6 +54,7 @@ mod menu_bar;
 mod mini_player;
 mod navigation;
 mod pages;
+mod play_count;
 mod playback;
 mod player_bar;
 mod player_page;
@@ -88,6 +89,7 @@ pub(crate) use pages::is_offline;
 #[cfg(test)]
 use pages::shelves::{carousel_page, visible_cards};
 use pages::{DetailList, ListRow};
+pub(crate) use play_count::{ColumnWidths, whole_play_count, without_play_count};
 #[cfg(test)]
 use playback::queue::adopt_watch_queue;
 use playback::*;

@@ -354,6 +354,9 @@ impl RenderOnce for CreditLine {
     }
 }
 
+const EXPLICIT_MARK: f32 = 16.;
+const EXPLICIT_GAP: f32 = 4.;
+
 /// A list row's text column, which the web lays out as one flex item per run: only the
 /// last run can shrink and end in an ellipsis, and the column clips the runs before it.
 /// While a link has keyboard focus it takes priority, so a clipped name comes into view:
@@ -1276,6 +1279,8 @@ impl Music {
         row_title(heading, item.title(), text_size, gap, self.theme)
     }
 
+    /// A song's artist and album columns, which share the line as on the web. A play count the
+    /// line can't hold is left out, as a cut number reads as a different one.
     pub(in crate::app) fn shelf_song_byline(
         &self,
         columns: &[Vec<CreditRun>],
@@ -1284,6 +1289,23 @@ impl Music {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let (line, full, widths) = self.song_columns(columns, explicit, size, window, cx);
+        let byline = full_text(div().id("byline").min_w_0(), full, self.theme);
+        let Some(uncounted) = without_play_count(columns) else {
+            return byline.child(line);
+        };
+        let (uncounted, ..) = self.song_columns(&uncounted, explicit, size, window, cx);
+        byline.child(whole_play_count(line, uncounted, widths, px(size * 1.2)))
+    }
+
+    fn song_columns(
+        &self,
+        columns: &[Vec<CreditRun>],
+        explicit: bool,
+        size: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> (Div, String, ColumnWidths) {
         let measure = |text: &str| {
             let text = left_to_right(text.to_owned());
             text_width(&text, window.text_style().font(), px(size), window)
@@ -1292,6 +1314,10 @@ impl Music {
         let separator_width = measure(separator);
         let mut placed = TextLine::default();
         let mut full = String::new();
+        let mut widths = ColumnWidths::default();
+        if explicit {
+            widths.fixed += px(EXPLICIT_MARK + EXPLICIT_GAP);
+        }
         let mut line = div()
             .min_w_0()
             .flex()
@@ -1301,9 +1327,9 @@ impl Music {
             .text_color(self.theme.muted)
             .when(explicit, |line| {
                 line.child(
-                    icon("explicit", 16., gpui::white().opacity(0.7))
+                    icon("explicit", EXPLICIT_MARK, gpui::white().opacity(0.7))
                         .flex_shrink_0()
-                        .mr(px(4.)),
+                        .mr(px(EXPLICIT_GAP)),
                 )
             });
         for (index, runs) in columns.iter().enumerate() {
@@ -1331,18 +1357,24 @@ impl Music {
             }
             let after = placed.push_box(width, column.drawn_width());
             full.push_str(&label);
+            let drawn = match separator_margin {
+                Some(before) => {
+                    widths.fixed += before;
+                    separator_width.ceil() + after + column.drawn_width()
+                }
+                None => column.drawn_width(),
+            };
+            widths.columns.push(drawn);
             line = line.child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .map(|line| match separator_margin {
-                        Some(before) => line
-                            .ml(before)
-                            .max_w(separator_width.ceil() + after + column.drawn_width())
-                            .child(div().flex_shrink_0().mr(after).child(separator)),
-                        None => line.max_w(column.drawn_width()),
+                    .max_w(drawn)
+                    .when_some(separator_margin, |line, before| {
+                        line.ml(before)
+                            .child(div().flex_shrink_0().mr(after).child(separator))
                     })
                     .child(
                         div()
@@ -1352,7 +1384,7 @@ impl Music {
                     ),
             );
         }
-        full_text(line.id("byline"), full, self.theme)
+        (line, full, widths)
     }
 
     /// A song's Like and Dislike buttons, as every song row shows them.
