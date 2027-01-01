@@ -780,6 +780,7 @@ impl Music {
             } else {
                 self.step_focus_past_player_tabs(reverse, window, cx);
             }
+            self.enter_comments_focus(reverse, window, cx);
         }
         if let Some(mut index) = self
             .sidebar_focus
