@@ -503,7 +503,7 @@ impl Music {
                                         .child("Playing from"),
                                 )
                                 .child(
-                                    div()
+                                    full_text(div().id("queue-source"), source.clone(), theme)
                                         .truncate()
                                         .text_size(px(14.))
                                         .line_height(px(20.))
