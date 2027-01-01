@@ -109,6 +109,9 @@ pub(super) const AVAILABLE_AT_PRINT: &str =
 /// this, opening anyway shows a failure instead of an endless loading track.
 const LONGEST_AD: Duration = Duration::from_secs(60);
 
+/// How long YouTube's links last.
+const LINK_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// Part of the path of every live stream's playlist.
 const LIVE_SOURCE: &str = "/source/yt_live_broadcast/";
 
@@ -182,7 +185,13 @@ impl ResolvedStream {
         }
         // A link without an expiry is only trusted briefly.
         let expires = expires.unwrap_or(now + Duration::from_secs(5 * 60));
-        ensure!(expires > now, "Prepared stream expired");
+        // YouTube issued the links just now, so one that already expired means this
+        // computer's clock is ahead.
+        let expires = if expires > now {
+            expires
+        } else {
+            now + LINK_LIFETIME
+        };
         let mut live_audio = None;
         let url = match urls[..] {
             [video, audio] if video.contains(LIVE_SOURCE) => {
@@ -241,7 +250,14 @@ impl ResolvedStream {
     /// to refresh can't, or the refresh would get the same links back.
     pub(super) fn plays_again(&self, key: &StreamKey) -> bool {
         self.matches(key)
-            && stream_refresh_time(&self.url).is_none_or(|refresh| SystemTime::now() < refresh)
+            && self
+                .refresh_time()
+                .is_none_or(|refresh| SystemTime::now() < refresh)
+    }
+
+    /// When a paused song needs new links, unless these name no expiry.
+    pub(super) fn refresh_time(&self) -> Option<SystemTime> {
+        stream_refresh_time(&self.url).map(|_| self.expires - Duration::from_secs(4 * 60))
     }
 
     /// When YouTube starts serving the stream, if it still holds it.
@@ -1652,6 +1668,28 @@ YtMusicAccountIE._real_extract = extract
     }
 
     #[test]
+    fn a_clock_hours_ahead_does_not_expire_new_links() {
+        let key = StreamKey {
+            url: "https://music.youtube.com/watch?v=abcdefghijk".into(),
+            quality: AudioQuality::Normal,
+            video: None,
+        };
+        let now = SystemTime::now();
+        let expiry = now.duration_since(UNIX_EPOCH).unwrap().as_secs() - 2 * 60 * 60;
+        let stream = ResolvedStream::parse(
+            key.clone(),
+            format!("https://rr1.googlevideo.com/videoplayback?expire={expiry}&id=x\n").as_bytes(),
+            0.,
+            now,
+        )
+        .unwrap();
+        assert!(stream.plays_again(&key));
+        assert!(stream.can_repeat(&key));
+        // A paused song would otherwise load again and again.
+        assert!(stream.refresh_time().unwrap() > now + Duration::from_secs(5 * 60 * 60));
+    }
+
+    #[test]
     fn a_live_video_plays_from_now_with_its_sound() {
         let playlist = |itag: u16| {
             format!(
@@ -1724,11 +1762,8 @@ YtMusicAccountIE._real_extract = extract
             url: "other".into(),
             ..key.clone()
         }));
-        for expiry in [1, u64::MAX] {
-            let url = format!("https://rr1.googlevideo.com/videoplayback?expire={expiry}");
-            assert!(ResolvedStream::parse(key.clone(), url.as_bytes(), 0., now).is_err());
-        }
         for url in [
+            "https://rr1.googlevideo.com/videoplayback?expire=18446744073709551615",
             "http://rr1.googlevideo.com/x",
             "https://example.com/x",
             "file:///tmp/private",
