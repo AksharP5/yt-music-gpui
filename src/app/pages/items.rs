@@ -1545,7 +1545,14 @@ impl Music {
             .group_hover(group, |style| style.opacity(1.))
             .child(like)
             .child(dislike.ml(px(2.5)))
-            .child(menu.size(px(36.)).opacity(1.).ml(px(16.)))
+            .child(
+                menu.size(px(36.))
+                    .opacity(1.)
+                    .ml(px(16.))
+                    .when(!self.quiet_menu_button, |menu| {
+                        menu.inset_keyboard_control(self.theme)
+                    }),
+            )
     }
 
     /// A shelf arrow pressed from the keyboard focuses the item it brought in, once drawn.
