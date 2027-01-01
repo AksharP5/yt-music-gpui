@@ -54,7 +54,7 @@ fn live_public_visual_metadata() {
     );
     let header = album.header.unwrap();
     assert!(
-        matches!(header.artist, Some(HeaderArtist::Link(artist)) if artist.id == "UCRr1xG_2WIDs18a6cIiCxeA")
+        matches!(&header.artist[..], [CreditRun::Link(artist)] if artist.id == "UCRr1xG_2WIDs18a6cIiCxeA")
     );
     assert!(header.subtitle.contains("Album"));
     assert!(!header.stats.is_empty());

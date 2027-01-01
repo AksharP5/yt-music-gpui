@@ -1,13 +1,12 @@
 use super::{
-    credits::Credits,
+    credits::{CreditRun, Credits, column_runs},
     items::{collection_details, owned_continuation, parse_shelves, wide_thumbnail},
     json::{description_links, entries, find, find_each, preformatted_text, text, thumbnail},
     playlist::{playlist_header_playback, playlist_sort},
     podcast::podcast_controls,
     types::{
         ArtistRecommendations, ArtistSubscription, BrowseChoice, BrowseLink, Continuation,
-        DescriptionSection, HeaderArtist, LibraryFilters, Page, PageHeader, PlaylistTarget,
-        SortChoice,
+        DescriptionSection, LibraryFilters, Page, PageHeader, PlaylistTarget, SortChoice,
     },
 };
 use anyhow::{Result, bail};
@@ -192,19 +191,7 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
             wide_thumbnail: wide_thumbnail(&header["thumbnail"]),
             profile: profile_header.is_some(),
             banner: profile_header.and_then(|header| thumbnail(&header["thumbnail"])),
-            artist: {
-                let artist = text(&header["straplineTextOne"]);
-                (!artist.is_empty()).then(|| {
-                    entries(&header["straplineTextOne"]["runs"])
-                        .find_map(|run| {
-                            BrowseLink::from_endpoint(
-                                &run["navigationEndpoint"]["browseEndpoint"],
-                                artist.clone(),
-                            )
-                        })
-                        .map_or(HeaderArtist::Text(artist), HeaderArtist::Link)
-                })
-            },
+            artist: column_runs(&header["straplineTextOne"]),
             artist_thumbnail: thumbnail(&header["straplineThumbnail"]),
             owner_link: header
                 .pointer("/facepile/avatarStackViewModel/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint")
@@ -280,15 +267,15 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
             Some("Album" | "Single" | "EP")
         )
     {
-        let (artist, artist_id) = match &header.artist {
-            Some(HeaderArtist::Link(link)) => (Some(link.title.clone()), Some(link.id.clone())),
-            Some(HeaderArtist::Text(name)) => (Some(name.clone()), None),
-            None => (None, None),
-        };
         AlbumMetadata {
             title: page.title.clone(),
-            artist,
-            artist_id,
+            artist: (!header.artist.is_empty())
+                .then(|| header.artist.iter().map(CreditRun::label).collect()),
+            artist_id: header
+                .artist
+                .iter()
+                .find_map(CreditRun::link)
+                .map(|artist| artist.id.clone()),
             thumbnail: header.thumbnail.clone(),
         }
         .apply(&mut page);

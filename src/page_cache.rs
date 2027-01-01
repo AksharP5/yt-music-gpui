@@ -9,9 +9,9 @@ use crate::{
     auth::Session,
     catalog::{
         BrowseChoice, BrowseLink, CardControls, ChartRank, Collection, CollectionDetails,
-        CreditRun, DescriptionSection, HeaderArtist, Item, LibraryFilters, Page, PageHeader,
-        PlaylistTarget, PodcastFilters, Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail,
-        SortChoice, Track, WatchTarget,
+        CreditRun, DescriptionSection, Item, LibraryFilters, Page, PageHeader, PlaylistTarget,
+        PodcastFilters, Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, SortChoice, Track,
+        WatchTarget,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -341,7 +341,7 @@ struct CachedPageHeader(
     CachedCollectionDetails,
     Option<String>,
     u8,
-    Option<HeaderArtist>,
+    Option<Vec<CreditRun>>,
     Option<String>,
     String,
     Option<String>,
@@ -370,7 +370,7 @@ impl CachedPageHeader {
             CachedCollectionDetails::from_details(&header.collection),
             header.thumbnail.clone(),
             flags,
-            header.artist.clone(),
+            (!header.artist.is_empty()).then(|| header.artist.clone()),
             header.artist_thumbnail.clone(),
             header.owner.clone(),
             header.owner_thumbnail.clone(),
@@ -394,7 +394,7 @@ impl CachedPageHeader {
             wide_thumbnail: (self.2 & 1) != 0,
             profile: (self.2 & 2) != 0,
             banner: self.15,
-            artist: self.3,
+            artist: self.3.unwrap_or_default(),
             artist_thumbnail: self.4,
             owner: self.5,
             owner_link: self.16,
@@ -2077,8 +2077,8 @@ mod tests {
     use super::*;
     use crate::catalog::{
         BrowseChoice, BrowseLink, CardAction, CardControls, ChartMovement, ChartRank, Collection,
-        CollectionDetails, CreditRun, HeaderArtist, Item, LibraryFilters, Page, PageHeader, Rating,
-        Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, Track,
+        CollectionDetails, CreditRun, Item, LibraryFilters, Page, PageHeader, Rating, Shelf,
+        ShelfLayout, ShelfMore, ShelfThumbnail, Track,
     };
     use serde_json::json;
 
@@ -2229,7 +2229,7 @@ mod tests {
                 wide_thumbnail: false,
                 profile: false,
                 banner: None,
-                artist: Some(HeaderArtist::Text("Auto playlist".into())),
+                artist: vec![CreditRun::Plain("Auto playlist".into())],
                 artist_thumbnail: None,
                 owner: "You".into(),
                 owner_link: None,
