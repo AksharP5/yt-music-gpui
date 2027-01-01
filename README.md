@@ -121,6 +121,16 @@ For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows.
 | CTRL/CMD + r | Reload |
 | CTRL/CMD + q | Quit |
 
+### Zoom
+
+| Key | Action |
+| --- | --- |
+| CTRL + = | Zoom in |
+| CTRL + - | Zoom out |
+| CTRL + 0 | Reset zoom |
+
+Zoom works on Linux, on top of the desktop's text size.
+
 On macOS, Command + Up or Down changes the volume outside text fields, Command + comma opens Settings, and Control + Command + F toggles full screen.
 
 In full screen, move the pointer or press Tab to show the controls. In the mini player, click the cover or expand button, or press Esc to return to the main window.

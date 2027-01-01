@@ -488,6 +488,30 @@ fn resizing_location_keeps_the_highlighted_country_in_view() -> anyhow::Result<(
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn ctrl_zoom_enlarges_the_interface_in_the_same_window() -> anyhow::Result<()> {
+    use gpui::{px, size};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|_, window, _| window.resize(size(px(1100.), px(880.))));
+        ui.frame().await;
+        let scale = ui.update(|_, window, _| window.scale_factor());
+        for (key, viewport, zoom) in [
+            ("ctrl-=", size(px(1000.), px(800.)), 1.1),
+            ("ctrl-0", size(px(1100.), px(880.)), 1.),
+        ] {
+            ui.key(key).await;
+            ui.frame().await;
+            ui.update(|_, window, _| {
+                super::assert_viewport(window, viewport);
+                assert!((window.scale_factor() / scale - zoom).abs() < 0.001);
+            });
+        }
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn opening_audio_outputs_reveals_the_saved_device() -> anyhow::Result<()> {

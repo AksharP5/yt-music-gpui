@@ -18,7 +18,7 @@ mod x11;
 mod xdg_desktop_portal;
 
 pub use dispatcher::*;
-pub use interface_scale::interface_scale;
+pub use interface_scale::{interface_scale, set_interface_zoom};
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
 pub(crate) use keyboard::*;
