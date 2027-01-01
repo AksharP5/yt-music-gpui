@@ -2,6 +2,7 @@ use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
 use crate::linux::X11ClientStatePtr;
+use crate::linux::interface_scale::{interface_scale, scale_input, scale_size};
 use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
@@ -269,6 +270,8 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
+    /// In GPUI's pixels, unlike `bounds`.
+    min_size: Option<Size<Pixels>>,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
@@ -310,6 +313,25 @@ impl X11WindowState {
         // A maximized window that gets minimized will still retain its maximized state.
         !self.hidden && self.maximized_vertical && self.maximized_horizontal
     }
+}
+
+/// Limits the window to what the GPU can render and what the interface needs.
+fn set_size_hints(
+    xcb: &XCBConnection,
+    x_window: xproto::Window,
+    min_size: Option<Size<Pixels>>,
+    max_texture_size: u32,
+) -> anyhow::Result<()> {
+    let mut size_hints = WmSizeHints::new();
+    size_hints.min_size = min_size.map(|size| {
+        let size = scale_size(size, interface_scale());
+        (f32::from(size.width) as i32, f32::from(size.height) as i32)
+    });
+    size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
+    check_reply(
+        || format!("X11 change of WM_SIZE_HINTS failed. max_size: {max_texture_size:?}"),
+        size_hints.set_normal_hints(xcb, x_window),
+    )
 }
 
 #[derive(Clone)]
@@ -791,21 +813,7 @@ impl X11WindowState {
             // Set max window size hints based on the GPU's maximum texture dimension.
             // This prevents the window from being resized larger than what the GPU can render.
             let max_texture_size = renderer.max_texture_size();
-            let mut size_hints = WmSizeHints::new();
-            if let Some(size) = params.window_min_size {
-                size_hints.min_size =
-                    Some((f32::from(size.width) as i32, f32::from(size.height) as i32));
-            }
-            size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
-            check_reply(
-                || {
-                    format!(
-                        "X11 change of WM_SIZE_HINTS failed. max_size: {:?}",
-                        max_texture_size
-                    )
-                },
-                size_hints.set_normal_hints(xcb, x_window),
-            )?;
+            set_size_hints(xcb, x_window, params.window_min_size, max_texture_size)?;
 
             if let Some(image) = params.icon {
                 // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html#id-1.6.13
@@ -843,6 +851,7 @@ impl X11WindowState {
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
+                min_size: params.window_min_size,
                 renderer: Some(renderer),
                 atoms: *atoms,
                 input_handler: None,
@@ -880,7 +889,7 @@ impl X11WindowState {
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        self.bounds.size
+        scale_size(self.bounds.size, 1. / interface_scale())
     }
 }
 
@@ -1005,13 +1014,14 @@ impl X11Window {
         position: Point<Pixels>,
     ) -> anyhow::Result<TranslateCoordinatesReply> {
         let state = self.0.state.borrow();
+        let scale_factor = state.scale_factor * interface_scale();
         get_reply(
             || "X11 TranslateCoordinates failed.",
             self.0.xcb.translate_coordinates(
                 self.0.x_window,
                 state.x_root_window,
-                (f32::from(position.x) * state.scale_factor) as i16,
-                (f32::from(position.y) * state.scale_factor) as i16,
+                (f32::from(position.x) * scale_factor) as i16,
+                (f32::from(position.y) * scale_factor) as i16,
             ),
         )
     }
@@ -1218,10 +1228,11 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn handle_input(&self, input: PlatformInput) {
+    pub fn handle_input(&self, mut input: PlatformInput) {
         if self.is_blocked() {
             return;
         }
+        scale_input(&mut input, 1. / interface_scale());
         let callback = self.callbacks.borrow_mut().input.take();
         if let Some(mut fun) = callback {
             let result = fun(input.clone());
@@ -1302,7 +1313,7 @@ impl X11WindowStatePtr {
 
     pub fn get_ime_area(&self) -> Option<Bounds<ScaledPixels>> {
         let mut state = self.state.borrow_mut();
-        let scale_factor = state.scale_factor;
+        let scale_factor = state.scale_factor * interface_scale();
         let mut bounds: Option<Bounds<Pixels>> = None;
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
@@ -1335,7 +1346,11 @@ impl X11WindowStatePtr {
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(gpu_size);
             }
-            let result = (is_resize, state.content_size(), state.scale_factor);
+            let result = (
+                is_resize,
+                state.content_size(),
+                state.scale_factor * interface_scale(),
+            );
             if let Some(value) = state.last_sync_counter.take() {
                 check_reply(
                     || "X11 sync SetCounter failed.",
@@ -1357,10 +1372,26 @@ impl X11WindowStatePtr {
         Ok(())
     }
 
+    /// Lays the interface out again at a new scale, in a window that keeps its size.
+    pub fn interface_scale_changed(&self) {
+        let (min_size, max_texture_size) = {
+            let state = self.state.borrow();
+            let max_texture_size = state.renderer.as_ref().map(WgpuRenderer::max_texture_size);
+            (state.min_size, max_texture_size)
+        };
+        if let Some(max_texture_size) = max_texture_size {
+            set_size_hints(&self.xcb, self.x_window, min_size, max_texture_size).log_err();
+        }
+        self.notify_resize();
+    }
+
     fn notify_resize(&self) {
         let (content_size, scale_factor) = {
             let state = self.state.borrow();
-            (state.content_size(), state.scale_factor)
+            (
+                state.content_size(),
+                state.scale_factor * interface_scale(),
+            )
         };
         let callback = self.callbacks.borrow_mut().resize.take();
         if let Some(mut fun) = callback {
@@ -1423,7 +1454,8 @@ impl X11WindowStatePtr {
 
 impl PlatformWindow for X11Window {
     fn bounds(&self) -> Bounds<Pixels> {
-        self.0.state.borrow().bounds
+        let bounds = self.0.state.borrow().bounds;
+        bounds.map(|edge| edge / interface_scale())
     }
 
     fn is_maximized(&self) -> bool {
@@ -1472,7 +1504,7 @@ impl PlatformWindow for X11Window {
 
     fn resize(&mut self, size: Size<Pixels>) {
         let state = self.0.state.borrow();
-        let size = size.to_device_pixels(state.scale_factor);
+        let size = size.to_device_pixels(state.scale_factor * interface_scale());
         let width = size.width.0 as u32;
         let height = size.height.0 as u32;
 
@@ -1495,7 +1527,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn scale_factor(&self) -> f32 {
-        self.0.state.borrow().scale_factor
+        self.0.state.borrow().scale_factor * interface_scale()
     }
 
     fn appearance(&self) -> WindowAppearance {
@@ -1513,7 +1545,7 @@ impl PlatformWindow for X11Window {
         )
         .log_err()
         .map_or(Point::new(Pixels::ZERO, Pixels::ZERO), |reply| {
-            let scale_factor = self.0.state.borrow().scale_factor;
+            let scale_factor = self.scale_factor();
             Point::new(
                 px(reply.win_x as f32 / scale_factor),
                 px(reply.win_y as f32 / scale_factor),
@@ -1905,7 +1937,7 @@ impl PlatformWindow for X11Window {
     fn set_client_inset(&self, inset: Pixels) {
         let mut state = self.0.state.borrow_mut();
 
-        let dp = (f32::from(inset) * state.scale_factor) as u32;
+        let dp = (f32::from(inset) * state.scale_factor * interface_scale()) as u32;
 
         let insets = if state.fullscreen {
             [0, 0, 0, 0]
@@ -2007,7 +2039,7 @@ impl PlatformWindow for X11Window {
         let state = self.0.state.borrow();
         let client = state.client.clone();
         drop(state);
-        client.update_ime_position(bounds);
+        client.update_ime_position(bounds.map(|edge| edge * interface_scale()));
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

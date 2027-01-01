@@ -52,6 +52,15 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Quit", "CTRL/CMD + q"),
         ],
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "Zoom",
+        &[
+            ("Zoom in", "CTRL + ="),
+            ("Zoom out", "CTRL + -"),
+            ("Reset zoom", "CTRL + 0"),
+        ],
+    ),
 ];
 
 /// Where the web's two-key shortcuts go: G, then H, E, L or comma.
@@ -374,6 +383,11 @@ impl Music {
             return;
         }
         if event.is_held && !key_repeats(event, cx) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.zoom_key(event, cx) {
+            cx.stop_propagation();
             return;
         }
         if mini_player::is_shortcut(event, cx)

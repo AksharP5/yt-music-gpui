@@ -167,6 +167,8 @@ pub(in crate::app) fn open(
         async {}
     })
     .detach();
+    #[cfg(target_os = "linux")]
+    zoom::restore(cx);
     let (display_id, bounds) = placement(cx);
     let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
         #[cfg(windows)]
@@ -249,7 +251,7 @@ impl SavedWindow {
     pub(in crate::app) fn save(&self, file: &str) {
         let written = crate::dirs::data()
             .context("Could not find your user data directory")
-            .and_then(|directory| write_saved_window(&directory, file, self));
+            .and_then(|directory| write_saved(&directory, file, self));
         if let Err(error) = written {
             eprintln!("Could not remember where the window was: {error:#}");
         }
@@ -329,10 +331,10 @@ pub(in crate::app) fn read_saved_window(directory: &Path, file: &str) -> Option<
         .ok()
 }
 
-pub(in crate::app) fn write_saved_window(
+pub(in crate::app) fn write_saved(
     directory: &Path,
     file: &str,
-    saved: &SavedWindow,
+    saved: &impl Serialize,
 ) -> anyhow::Result<()> {
     fs::create_dir_all(directory)?;
     // tempfile passes the paths directly to Win32 when it persists

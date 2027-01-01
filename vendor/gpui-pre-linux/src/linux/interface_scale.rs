@@ -1,24 +1,55 @@
 //! How much larger than the desktop's pixels the interface is drawn.
 //!
-//! The Wayland backend keeps its own sizes and positions in desktop pixels, as the
-//! protocol does. It converts them where GPUI reads or sets them, so GPUI lays the
-//! window out in a smaller area and draws it at a higher scale. Window bounds given to
-//! `open_window`, and those read back from `window_bounds`, stay in desktop pixels.
+//! Both backends keep their own sizes and positions in desktop pixels. They convert them
+//! where GPUI reads or sets them, so GPUI lays the window out in a smaller area and draws
+//! it at a higher scale. Window bounds given to `open_window`, and those read back from
+//! `window_bounds`, stay in desktop pixels.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use gpui::{Pixels, PlatformInput, Point, ScrollDelta, Size, size};
 
-static INTERFACE_SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
+static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
 
-/// Follows the desktop's text size on Wayland. X11 desktops already fold theirs into the DPI
-/// that the window scale comes from, so there it stays 1.
-pub fn interface_scale() -> f32 {
-    f32::from_bits(INTERFACE_SCALE.load(Ordering::Relaxed))
+thread_local! {
+    static RELAYOUT: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn set_interface_scale(scale: f32) {
-    INTERFACE_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+pub fn interface_scale() -> f32 {
+    let [text, zoom] =
+        [&TEXT_SCALE, &ZOOM].map(|scale| f32::from_bits(scale.load(Ordering::Relaxed)));
+    text * zoom
+}
+
+/// The app's own zoom, on top of the desktop's text size. Windows lay themselves out again
+/// at once, so call this on the main thread and outside an app update.
+pub fn set_interface_zoom(zoom: f32) {
+    change(&ZOOM, zoom);
+}
+
+/// The desktop's text size on Wayland. X11 desktops already fold theirs into the DPI that
+/// the window scale comes from.
+pub(crate) fn set_text_scale(scale: f32) {
+    change(&TEXT_SCALE, scale);
+}
+
+/// Sets how the client lays its windows out again after the scale changes.
+pub(crate) fn on_interface_scale_changed(relayout: impl Fn() + 'static) {
+    RELAYOUT.with(|slot| *slot.borrow_mut() = Some(Box::new(relayout)));
+}
+
+fn change(part: &AtomicU32, scale: f32) {
+    if part.swap(scale.to_bits(), Ordering::Relaxed) != scale.to_bits() {
+        RELAYOUT.with(|slot| {
+            if let Some(relayout) = &*slot.borrow() {
+                relayout();
+            }
+        });
+    }
 }
 
 pub(crate) fn scale_size(value: Size<Pixels>, scale: f32) -> Size<Pixels> {

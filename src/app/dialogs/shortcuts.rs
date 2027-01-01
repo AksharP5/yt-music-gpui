@@ -59,7 +59,7 @@ impl Music {
                         )
                 }))
         };
-        let (left, right) = SHORTCUTS.split_at(SHORTCUTS.len() - 1);
+        let (left, right) = SHORTCUTS.split_at(2);
         let column = |sections: Vec<&(&str, &[(&str, &str)])>| {
             div()
                 .flex_1()
@@ -70,7 +70,7 @@ impl Music {
                 .children(sections.into_iter().map(section))
         };
         // Stacked, the sections keep the two columns' reading order: Playback,
-        // General, then Navigation.
+        // General, Zoom, then Navigation.
         let columns = if stacked {
             div().child(column(
                 left.iter()

@@ -94,7 +94,7 @@ use super::{
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
-    interface_scale::{interface_scale, set_interface_scale}, is_within_click_distance,
+    interface_scale::{on_interface_scale_changed, set_text_scale}, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
     open_uri_internal, read_fd_with_timeout, reveal_path_internal,
     wayland::{
@@ -1273,6 +1273,18 @@ impl WaylandConnection {
         // From here on, `Drop` removes whatever was registered if a later step fails.
         let client = Self(state);
         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
+        on_interface_scale_changed({
+            let client = pointer.clone();
+            move || {
+                let Some(client) = client.0.upgrade() else {
+                    return;
+                };
+                let windows: Vec<_> = client.borrow().windows.values().cloned().collect();
+                for window in windows {
+                    window.interface_scale_changed();
+                }
+            }
+        });
 
         client.register_source(
             handle.insert_source(frame_ping_source, {
@@ -1323,17 +1335,7 @@ impl WaylandConnection {
                         }
                     }
                     XDPEvent::TextScaleFactor(scale) => {
-                        let previous = interface_scale();
-                        if let Some(client) = client.0.upgrade()
-                            && scale != previous
-                        {
-                            set_interface_scale(scale);
-                            let windows: Vec<_> =
-                                client.borrow().windows.values().cloned().collect();
-                            for window in windows {
-                                window.interface_scale_changed(previous);
-                            }
-                        }
+                        set_text_scale(scale);
                     }
                 }
             }),

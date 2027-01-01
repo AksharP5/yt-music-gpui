@@ -149,12 +149,10 @@ fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Res
     let layer = matches!(kind, WindowKind::LayerShell(_));
     #[cfg(target_os = "linux")]
     let layer_output = Rc::new(Cell::new(None));
-    let (display_id, origin) = placement(cx);
+    let size = desktop_size(SIZE);
+    let (display_id, origin) = placement(size, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            origin,
-            desktop_size(SIZE),
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
         display_id,
         window_min_size: Some(SIZE),
         // macOS draws its window buttons over a title bar.
@@ -212,7 +210,7 @@ fn open_as(kind: WindowKind, music: &Entity<Music>, cx: &mut App) -> anyhow::Res
 
 /// Where it was last moved to, or the bottom right corner. Bounds are relative to their
 /// display on macOS.
-fn placement(cx: &App) -> (Option<DisplayId>, Point<Pixels>) {
+fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Point<Pixels>) {
     let screens = screens(cx);
     let saved = crate::dirs::data()
         .and_then(|directory| read_saved_window(&directory, PLACE_FILE))
@@ -220,7 +218,7 @@ fn placement(cx: &App) -> (Option<DisplayId>, Point<Pixels>) {
             let screen = screens
                 .iter()
                 .find(|screen| saved.display.as_ref() == Some(&screen.uuid))?;
-            let center = Bounds::new(saved.bounds.origin, SIZE).center();
+            let center = Bounds::new(saved.bounds.origin, size).center();
             screen
                 .bounds
                 .contains(&center)
@@ -229,7 +227,7 @@ fn placement(cx: &App) -> (Option<DisplayId>, Point<Pixels>) {
     saved.unwrap_or_else(|| {
         let corner = cx.primary_display().map(|display| {
             display.visible_bounds().bottom_right()
-                - point(SIZE.width, SIZE.height)
+                - point(size.width, size.height)
                 - point(px(MARGIN), px(MARGIN))
         });
         (None, corner.unwrap_or_default())
@@ -270,7 +268,16 @@ impl MiniPlayer {
         // The player bar hears every change it shows, each second's position included.
         let player_bar = music.read(cx).player_bar.clone();
         let changes = cx.observe(&player_bar, |_, _, cx| cx.notify());
-        let moves = cx.observe_window_bounds(window, |view, window, cx| {
+        #[cfg(target_os = "linux")]
+        let mut scale = window.scale_factor();
+        let moves = cx.observe_window_bounds(window, move |view, window, cx| {
+            // A new text size or zoom makes the window fit its contents again.
+            #[cfg(target_os = "linux")]
+            if std::mem::replace(&mut scale, window.scale_factor()) != window.scale_factor()
+                && window.viewport_size() != SIZE
+            {
+                window.resize(SIZE);
+            }
             let place = (!cfg!(target_os = "linux"))
                 .then(|| SavedWindow::new(window, window.window_bounds(), cx));
             let _ = view.music.update(cx, |music, _| {
@@ -488,6 +495,8 @@ impl Music {
             "escape" if !modifiers.modified() => toggle(cx.entity(), cx),
             "q" if secondary => cx.quit(),
             _ if is_shortcut(event, cx) => toggle(cx.entity(), cx),
+            #[cfg(target_os = "linux")]
+            _ if self.zoom_key(event, cx) => {}
             _ if self.playback_key(event, cx) => {}
             _ => return,
         }

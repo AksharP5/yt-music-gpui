@@ -1685,19 +1685,11 @@ impl WaylandWindowStatePtr {
         bounds
     }
 
-    /// Lays the interface out again after the desktop's text size changes. The compositor
-    /// chooses a window's size, so that stays. A layer surface keeps its contents instead.
-    pub fn interface_scale_changed(&self, previous: f32) {
+    /// Lays the interface out again at a new scale, in a window that keeps its size.
+    pub fn interface_scale_changed(&self) {
         let state = self.state.borrow();
         if let Some(toplevel) = state.surface_state.toplevel() {
             set_min_size(toplevel, state.min_size);
-        }
-        if state.surface_state.layer_surface().is_some() {
-            let size = scale_size(state.bounds.size, interface_scale() / previous)
-                .map(|edge| f32::from(edge).round() as i32);
-            state
-                .surface_state
-                .set_geometry(0, 0, size.width, size.height);
         }
         drop(state);
         self.notify_resize();

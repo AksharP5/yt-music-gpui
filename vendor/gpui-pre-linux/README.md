@@ -33,6 +33,8 @@ On Wayland the whole window follows the desktop's text size, as browsers do.
 [the interface scale](src/linux/interface_scale.rs) applies it. The Wayland window
 keeps desktop pixels inside and converts sizes, positions and input where GPUI
 meets it. X11 desktops already include the text size in `Xft.dpi`.
+`set_interface_zoom` adds the app's Ctrl zoom to that scale, and
+[the X11 window](src/linux/x11/window.rs) converts at the same places for it.
 
 [The X11 client](src/linux/x11/client.rs) uses the XInput 2 repeat flag.
 It passes core key events through the input method and matches returned
@@ -56,6 +58,7 @@ Change the text size with
 plays. Check that the window, video and mini player all change size, that clicks land
 where they should, and that the window reopens at the size it had. Then run
 `gsettings reset org.gnome.desktop.interface text-scaling-factor`.
+Repeat with Ctrl+= and Ctrl+- on both Wayland and X11.
 On X11, hold R and check that Repeat changes once. Hold Right and check that
 seeking continues. With an input method running, hold Backspace in search
 and check that one Undo restores the whole deletion.

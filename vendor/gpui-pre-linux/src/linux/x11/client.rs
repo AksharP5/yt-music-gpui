@@ -50,7 +50,7 @@ use super::{
 
 use crate::linux::{
     DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
-    is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
+    interface_scale::on_interface_scale_changed, is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
     platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
     reveal_path_internal,
@@ -577,6 +577,24 @@ impl X11Client {
     ) -> anyhow::Result<()> {
         let this = self.0.borrow().this.clone();
         let xcb_connection = self.0.borrow().xcb_connection.clone();
+        on_interface_scale_changed({
+            let this = this.clone();
+            move || {
+                let Some(client) = this.get_client() else {
+                    return;
+                };
+                let windows: Vec<_> = client
+                    .0
+                    .borrow()
+                    .windows
+                    .values()
+                    .map(|window| window.window.clone())
+                    .collect();
+                for window in windows {
+                    window.interface_scale_changed();
+                }
+            }
+        });
 
         // Safety: Safe if xcb::Connection always returns a valid fd
         let fd = unsafe { FdWrapper::new(Rc::clone(&xcb_connection)) };

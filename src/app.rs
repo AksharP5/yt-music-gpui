@@ -68,6 +68,8 @@ mod suggestions;
 mod sync;
 mod video;
 mod window;
+#[cfg(target_os = "linux")]
+mod zoom;
 
 use account_state::*;
 pub use bootstrap::StartupData;
