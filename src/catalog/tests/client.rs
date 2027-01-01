@@ -511,6 +511,30 @@ fn a_sign_in_page_or_server_error_does_not_end_an_outage() {
 }
 
 #[test]
+fn requests_speak_socks_to_a_socks_proxy() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("socks5h://{}", listener.local_addr().unwrap());
+    let (greetings, greeting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = [0];
+        listener.accept().unwrap().0.read_exact(&mut first).unwrap();
+        greetings.send(first).unwrap();
+    });
+    crate::catalog::client_builder()
+        .proxy(reqwest::Proxy::all(proxy).unwrap())
+        .build()
+        .unwrap()
+        .get("https://music.youtube.com/")
+        .send()
+        .unwrap_err();
+    assert_eq!(
+        greeting.recv_timeout(Duration::from_secs(5)),
+        Ok([5]),
+        "SOCKS version 5"
+    );
+}
+
+#[test]
 fn busy_servers_and_broken_replies_may_be_asked_again() {
     let failure = |reply: &'static str| {
         let (origin, server) = serve_once(reply);
