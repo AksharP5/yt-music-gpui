@@ -1285,15 +1285,18 @@ pub(super) const OUTSIDE: Point<Pixels> = Point {
     y: px(-1.),
 };
 
-/// A move off the window as the pointer leaves it. GPUI tests hover at the last position it
-/// was given, so the exit alone would leave something lit. A held button keeps its drag.
+/// Puts the pointer off the window as it leaves. GPUI tests hover at the last position it was
+/// given, and the exit has none, so something would stay lit. A pinch of nothing carries the
+/// position without counting as use of the mouse, which would hide the keyboard's focus ring.
+/// A held button keeps its drag.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn unhover(exit: &gpui::MouseExitEvent) -> Option<gpui::PlatformInput> {
     exit.pressed_button.is_none().then(|| {
-        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        gpui::PlatformInput::Pinch(gpui::PinchEvent {
             position: OUTSIDE,
-            pressed_button: None,
+            delta: 0.,
             modifiers: exit.modifiers,
+            phase: gpui::TouchPhase::Moved,
         })
     })
 }
