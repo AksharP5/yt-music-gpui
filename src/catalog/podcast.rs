@@ -1,6 +1,6 @@
 use super::{
     credits::{self, Credits},
-    items::track_details,
+    items::{live, track_details},
     json::{
         duration, entries, external_url, find, preformatted_text, run_browse_id,
         secondary_sections, text, thumbnail, valid_service_params, valid_show_id, valid_video_id,
@@ -143,6 +143,7 @@ pub(crate) fn episode_header(data: &Value, video_id: &str) -> Result<Track> {
         Some(Credits::parse(&[&header["straplineTextOne"]], false)),
     );
     details.episode = Some(episode);
+    details.live = live(header);
     Ok(Track {
         id: video_id.to_owned(),
         title,
