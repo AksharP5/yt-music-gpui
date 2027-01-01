@@ -383,6 +383,14 @@ pub struct Chapter {
     pub start_seconds: u32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum EpisodeNoteLink {
+    External(reqwest::Url),
+    Timestamp(u32),
+    /// What a hashtag searches for.
+    Search(String),
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EpisodeContext {
@@ -394,9 +402,7 @@ pub struct EpisodeContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_for_later: Option<bool>,
     #[serde(skip)]
-    pub(crate) description_timestamps: Vec<(std::ops::Range<usize>, u32)>,
-    #[serde(skip)]
-    pub(crate) description_links: Vec<(std::ops::Range<usize>, reqwest::Url)>,
+    pub(crate) description_links: Vec<(std::ops::Range<usize>, EpisodeNoteLink)>,
     #[serde(skip)]
     pub(crate) watch_params: Option<String>,
     #[serde(skip)]
