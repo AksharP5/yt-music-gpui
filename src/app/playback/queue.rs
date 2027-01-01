@@ -5,6 +5,7 @@ use super::transport::{PREVIOUS_RESTART_SECONDS, skip_playback};
 use crate::app::read_ahead;
 use crate::library::RadioShuffle;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 fn prefetch_queue_source(
     queue: &mut Queue,
@@ -785,7 +786,7 @@ impl Music {
                     }
                 }
                 if let Some(PendingAdvance::Queue { failed_at, .. }) = &mut self.pending_advance {
-                    *failed_at = Some(Instant::now());
+                    *failed_at = Some(SystemTime::now());
                     self.playback = Playback::Stopped;
                     self.notice = None;
                 }
