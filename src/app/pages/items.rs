@@ -1179,7 +1179,10 @@ impl Music {
             if !click.is_keyboard() {
                 window.focus(&view.focus, cx);
             }
-            view.toggle_play(cx);
+            // The second click of a double-click must not pause the song the first one played.
+            if click.click_count() < 2 {
+                view.toggle_play(cx);
+            }
         }))
     }
 
