@@ -16,6 +16,8 @@ use std::{
 
 const RETRY: Duration = Duration::from_secs(5);
 const APPLICATION_ID: &str = "1582483954437586968";
+/// The longest title or artist Discord accepts, counted in UTF-16 units.
+const MAX_LENGTH: usize = 128;
 
 pub struct Presence(Arc<Worker>);
 
@@ -62,9 +64,14 @@ fn field(text: &str) -> Cow<'_, str> {
     if trimmed.is_empty() {
         return Cow::Borrowed("");
     }
-    let capped = trimmed
-        .get(..trimmed.floor_char_boundary(128))
-        .unwrap_or_default();
+    let mut length = 0;
+    let (capped, _) = trimmed
+        .char_indices()
+        .find(|(_, character)| {
+            length += character.len_utf16();
+            length > MAX_LENGTH
+        })
+        .map_or((trimmed, ""), |(end, _)| trimmed.split_at(end));
     if capped.chars().count() < 2 {
         Cow::Owned(format!("{capped}\u{200b}"))
     } else {
@@ -427,6 +434,14 @@ mod tests {
         }
         assert_eq!(field("AB"), "AB");
         assert_eq!(field("   "), "");
+    }
+
+    #[test]
+    fn long_fields_fill_discords_limit_in_any_script() {
+        for (sample, kept) in [("a", 128), ("я", 128), ("愛", 128), ("🎵", 64)] {
+            assert_eq!(field(&sample.repeat(200)), sample.repeat(kept));
+            assert_eq!(field(&sample.repeat(kept)), sample.repeat(kept));
+        }
     }
 
     #[cfg(target_os = "linux")]

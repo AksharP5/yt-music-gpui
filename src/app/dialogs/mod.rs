@@ -1267,6 +1267,8 @@ impl Music {
                 covers(bounds, window, cx);
             })
             .id("dialog-focus")
+            .track_focus(&self.overlay_focus)
+            .tab_stop(false)
             .role(Role::Dialog)
             .aria_label(name)
             .bg(gpui::black().opacity(scrim))
@@ -1726,12 +1728,12 @@ impl Music {
         cx: &Context<Self>,
     ) -> AnyElement {
         let body = self.dialog_body("No keyring found", window, cx)
-            .child(div().mb(px(12.)).child(
-                "You're signed in until you quit. To stay signed in, install and start a keyring such as GNOME Keyring, then sign in again.",
-            ))
-            .child(div().mb(px(18.)).text_color(self.theme.muted).child(
-                "Or save your session unencrypted in a file only your user can read.",
-            ));
+            .child(div().mb(px(12.)).child(text!(
+                "You're signed in until you quit. To stay signed in, install and start a keyring such as GNOME Keyring, then sign in again."
+            )))
+            .child(div().mb(px(18.)).text_color(self.theme.muted).child(text!(
+                "Or save your session unencrypted in a file only your user can read."
+            )));
         let session = session.clone();
         let body = body.child(self.menu_action(
             "save-without-keyring",
@@ -1790,7 +1792,7 @@ impl Music {
                             .text_color(rgb(0xf1f1f1))
                             .child(title)
                     }))
-                    .child(message)
+                    .child(text!(message))
                     .children(self.submission_error().map(dialog_error)),
             )
             .child(
@@ -2758,8 +2760,12 @@ pub(in crate::app) fn playlist_move_targets<T: Borrow<Item>>(
     [up, down]
 }
 
-fn dialog_error(error: &str) -> Div {
+fn dialog_error(error: &str) -> Stateful<Div> {
     div()
+        .id("dialog-error")
+        .role(Role::Alert)
+        .aria_label(error.to_owned())
+        .announced(Live::Assertive)
         .mt(px(12.))
         .text_color(rgb(0xf1a6ae))
         .child(error.to_owned())
