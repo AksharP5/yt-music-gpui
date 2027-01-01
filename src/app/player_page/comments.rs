@@ -985,24 +985,29 @@ impl Music {
             && self.player_page.comments.reveal_pending(window)
     }
 
+    fn focused_comment_control(&self, window: &Window) -> Option<usize> {
+        if !self.player_open || self.player_page.tab != PlayerTab::Comments {
+            return None;
+        }
+        let state = &self.player_page.comments;
+        state.controls.iter().position(|(_, control)| {
+            state
+                .focus
+                .get(control)
+                .is_some_and(|focus| focus.is_focused(window))
+        })
+    }
+
     pub(in crate::app) fn move_comments_focus(
         &mut self,
         reverse: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.player_open || self.player_page.tab != PlayerTab::Comments {
-            return false;
-        }
-        let state = &mut self.player_page.comments;
-        let Some(current) = state.controls.iter().position(|(_, control)| {
-            state
-                .focus
-                .get(control)
-                .is_some_and(|focus| focus.is_focused(window))
-        }) else {
+        let Some(current) = self.focused_comment_control(window) else {
             return false;
         };
+        let state = &mut self.player_page.comments;
         let next = if reverse {
             current.checked_sub(1)
         } else {
@@ -1016,6 +1021,29 @@ impl Music {
         state.focus_control(control, window, cx);
         cx.notify();
         true
+    }
+
+    /// Only the comments near the scroll position are drawn, so Tab from outside can land on
+    /// one just out of view. Start from the end it came from instead.
+    pub(in crate::app) fn enter_comments_focus(
+        &mut self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focused_comment_control(window).is_none() {
+            return;
+        }
+        let state = &mut self.player_page.comments;
+        let end = if reverse {
+            state.controls.last()
+        } else {
+            state.controls.first()
+        };
+        if let Some((_, control)) = end.copied() {
+            state.focus_control(control, window, cx);
+            cx.notify();
+        }
     }
 
     /// Like or Dislike on a comment: guests go to sign-in, as on the web; an account's
