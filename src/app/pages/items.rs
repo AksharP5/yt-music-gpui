@@ -1901,6 +1901,19 @@ impl Music {
         } else if controls.is_some() || !artist {
             art = art.child(hover);
         }
+        if collection
+            .as_ref()
+            .is_some_and(|collection| collection.details.upcoming)
+        {
+            art = art.child(
+                badge("Coming soon", 20., gpui::white(), rgb(0x030303).into())
+                    .absolute()
+                    .left(px(8.))
+                    .top(px(8.))
+                    .px(px(4.))
+                    .rounded(px(4.)),
+            );
+        }
         if let Some(collection) = &collection {
             art = art.children(self.card_creator(
                 collection,
