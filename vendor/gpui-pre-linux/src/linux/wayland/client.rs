@@ -96,7 +96,8 @@ use crate::linux::{
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
     interface_scale::{on_interface_scale_changed, set_text_scale}, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal, read_fd_with_timeout, reveal_path_internal,
+    open_uri_internal, read_fd_with_timeout, reduce_motion::reduce_motion_changed,
+    reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -1337,6 +1338,7 @@ impl WaylandConnection {
                     XDPEvent::TextScaleFactor(scale) => {
                         set_text_scale(scale);
                     }
+                    XDPEvent::ReduceMotion(reduce) => reduce_motion_changed(reduce),
                 }
             }),
             "failed to register desktop portal source",

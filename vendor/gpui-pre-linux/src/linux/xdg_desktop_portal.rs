@@ -19,6 +19,7 @@ pub enum Event {
     ButtonLayout(String),
     #[cfg_attr(feature = "x11", allow(dead_code))]
     TextScaleFactor(f32),
+    ReduceMotion(bool),
 }
 
 /// Forwards desktop settings from the portal to the event loop.
@@ -84,6 +85,13 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
         }
     }
 
+    if let Ok(animations) = settings
+        .read::<bool>("org.gnome.desktop.interface", "enable-animations")
+        .await
+    {
+        sender.send(Event::ReduceMotion(!animations))?;
+    }
+
     // Each listener runs until its stream or the channel closes. They're joined rather than
     // spawned, so that cancelling this future cancels them all.
     let mut listeners: Vec<BoxFuture<'_, anyhow::Result<()>>> = Vec::new();
@@ -140,6 +148,22 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
                 if let Some(scale) = text_scale_factor(scale?) {
                     sender.send(Event::TextScaleFactor(scale))?;
                 }
+            }
+            anyhow::Ok(())
+        }));
+    }
+
+    if let Ok(mut animations_changed) = settings
+        .receive_setting_changed_with_args::<bool>(
+            "org.gnome.desktop.interface",
+            "enable-animations",
+        )
+        .await
+    {
+        let sender = sender.clone();
+        listeners.push(Box::pin(async move {
+            while let Some(animations) = animations_changed.next().await {
+                sender.send(Event::ReduceMotion(!animations?))?;
             }
             anyhow::Ok(())
         }));

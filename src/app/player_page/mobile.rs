@@ -72,7 +72,7 @@ impl Music {
         if self.player_page.sheet_open != open {
             let from = self.sheet_openness();
             self.player_page.sheet_open = open;
-            self.player_page.sheet_slide = Some(Slide::new(open, from));
+            self.player_page.sheet_slide = (!cx.reduce_motion()).then(|| Slide::new(open, from));
             cx.notify();
         }
     }

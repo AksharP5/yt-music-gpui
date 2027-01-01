@@ -169,6 +169,7 @@ pub(in crate::app) fn open(
     .detach();
     #[cfg(target_os = "linux")]
     zoom::restore(cx);
+    motion::follow_system(cx);
     let (display_id, bounds) = placement(cx);
     let window = cx.open_window(window_options(display_id, bounds), |window, cx| {
         #[cfg(windows)]
