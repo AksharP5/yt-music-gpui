@@ -125,7 +125,8 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 #[cfg(any(target_os = "linux", windows))]
 fn wait_for_instance(
     startup: app::Startup,
-    #[cfg_attr(windows, expect(unused_variables))] link: Option<&str>,
+    #[cfg_attr(windows, expect(unused_variables, reason = "links open only on Linux"))]
+    link: Option<&str>,
 ) -> anyhow::Result<Option<auth::InstanceLock>> {
     use std::time::{Duration, Instant};
 
