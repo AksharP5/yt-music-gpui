@@ -533,6 +533,36 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
 
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
+fn the_sleep_timer_counts_time_the_computer_was_asleep() -> Result<()> {
+    use crate::app::playback::sleep::SleepChoice;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let _requests = ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            let (player, requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let songs = watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+            view.active_id = Some(42);
+            view.playback = Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            let started = SystemTime::now() - Duration::from_secs(8 * 60 * 60);
+            view.sleep_timer_from(SleepChoice::Minutes(30), started, cx);
+            requests
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.sleep_choice(), SleepChoice::Off);
+            assert!(view.playback.is_paused());
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
 fn a_chosen_output_is_used_only_while_it_is_connected() -> Result<()> {
     use crate::library::{LibraryWriter, Store};
     use crate::player::AudioDevice;
