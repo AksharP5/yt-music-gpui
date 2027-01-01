@@ -2428,6 +2428,13 @@ impl Music {
             text = BrokenText::new(description, &style, side, window);
         }
         let links = text.links(about.links.iter().cloned());
+        let spoken = text.text.clone();
+        let focus = window.use_keyed_state("related-about-links", cx, |_, _| Vec::new());
+        let focus = focus.update(cx, |focus: &mut Vec<FocusHandle>, cx| {
+            let shown = if open || !expandable { links.len() } else { 0 };
+            focus.resize_with(shown, || cx.focus_handle().tab_index(0).tab_stop(true));
+            focus.clone()
+        });
         let text = StyledText::new(text.text).with_highlights(links.iter().map(|(range, _)| {
             let color = Some(rgb(0x3ea6ff).into());
             (
@@ -2445,10 +2452,12 @@ impl Music {
                 .index_for_position(position)
                 .is_ok_and(|index| ranges.iter().any(|range| range.contains(&index)))
         };
-        let description = primary_text_links(
+        let description = keyboard_text_links(
             "related-about-text",
             text,
+            spoken,
             links,
+            focus,
             |url, cx| cx.open_url(url.as_str()),
             window,
             cx,

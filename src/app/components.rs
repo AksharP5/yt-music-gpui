@@ -14,6 +14,83 @@ pub(in crate::app) fn text_link_hover(
     window.use_keyed_state(id, cx, |_, _| None)
 }
 
+/// The web's keyboard focus ring around a link in text, drawn over that text.
+pub(in crate::app) fn link_focus_ring(
+    layout: TextLayout,
+    range: std::ops::Range<usize>,
+) -> impl IntoElement {
+    canvas(
+        move |_, _, _| text_range_bounds(&layout, range),
+        move |_, fragments, window, _| {
+            if !window.last_input_was_keyboard() {
+                return;
+            }
+            for bounds in fragments {
+                for (spread, radius, width, color) in [
+                    (2., 5., 1., gpui::white()),
+                    (1., 4., 2., rgb(0x3ea6ff).into()),
+                ] {
+                    window.paint_quad(quad(
+                        bounds.dilate(px(spread)),
+                        px(radius),
+                        gpui::transparent_black(),
+                        px(width),
+                        color,
+                        BorderStyle::Solid,
+                    ));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Where `range` of laid out text is on screen, one piece for each row it runs over.
+pub(in crate::app) fn text_range_bounds(
+    layout: &TextLayout,
+    range: std::ops::Range<usize>,
+) -> Vec<Bounds<Pixels>> {
+    let mut fragments = Vec::new();
+    let origin = layout.bounds().origin;
+    let height = layout.line_height();
+    let mut y = origin.y;
+    let mut line_start = 0;
+    for line in layout.line_layouts() {
+        let line_end = line_start + line.len();
+        if line_end > range.start && line_start < range.end {
+            let raw = &line.unwrapped_layout;
+            let mut fragment_start = 0;
+            let fragment_ends = line
+                .wrap_boundaries
+                .iter()
+                .map(|wrap| raw.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
+            for (row, fragment_end) in fragment_ends.chain([line.len()]).enumerate() {
+                let start = range.start.saturating_sub(line_start).max(fragment_start);
+                let end = (range.end - line_start).min(fragment_end);
+                if start < end {
+                    let left = raw.x_for_index(start);
+                    let right = raw.x_for_index(end);
+                    fragments.push(Bounds::new(
+                        point(
+                            origin.x + left.min(right) - raw.x_for_index(fragment_start),
+                            y + height * row,
+                        ),
+                        size((right - left).abs(), height),
+                    ));
+                }
+                fragment_start = fragment_end;
+            }
+        }
+        if line_end >= range.end {
+            break;
+        }
+        y += line.size(height).height;
+        line_start = line_end + 1;
+    }
+    fragments
+}
+
 pub(in crate::app) fn primary_text_links<T: 'static>(
     id: impl Into<ElementId>,
     text: StyledText,
@@ -72,6 +149,73 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
                 follow(destination, cx);
             }
         })
+}
+
+/// [`primary_text_links`] that Tab reaches and scrolls to, one link for each of the `focus`
+/// handles.
+#[expect(clippy::too_many_arguments, reason = "each is a part of one text")]
+pub(in crate::app) fn keyboard_text_links<T: Clone + 'static>(
+    id: impl Into<ElementId>,
+    text: StyledText,
+    spoken: SharedString,
+    links: Vec<(std::ops::Range<usize>, T)>,
+    focus: Vec<FocusHandle>,
+    follow: impl Fn(&T, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = id.into();
+    let layout = text.layout().clone();
+    let moved = keyboard_focus_moved((id.clone(), "focus"), window, cx).is_some();
+    let ring = focus
+        .iter()
+        .zip(&links)
+        .find(|(focus, _)| focus.is_focused(window))
+        .map(|(_, (range, _))| {
+            let (shown, range) = (layout.clone(), range.clone());
+            let reveal = canvas(
+                {
+                    let range = range.clone();
+                    move |_, window, _| {
+                        let rows = text_range_bounds(&shown, range).into_iter();
+                        if let Some(link) = rows.reduce(|link, row| link.union(&row))
+                            && moved
+                        {
+                            window.request_autoscroll(link.dilate(FOCUS_RING));
+                        }
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute();
+            [
+                reveal.into_any_element(),
+                link_focus_ring(layout, range).into_any_element(),
+            ]
+        });
+    let controls: Vec<_> = focus
+        .iter()
+        .zip(&links)
+        .enumerate()
+        .map(|(index, (focus, (range, link)))| {
+            let (link, follow) = (link.clone(), follow.clone());
+            div()
+                .id(("text-link", index))
+                .role(Role::Link)
+                .aria_label(spoken.get(range.clone()).unwrap_or_default().to_owned())
+                .track_focus(focus)
+                .absolute()
+                .size(px(0.))
+                .on_click(move |_, _, cx| follow(&link, cx))
+        })
+        .collect();
+    div()
+        .id((id.clone(), "links"))
+        .relative()
+        .child(primary_text_links(id, text, links, follow, window, cx).spoken(spoken))
+        .children(ring.into_iter().flatten())
+        .children(controls)
+        .into_any_element()
 }
 
 pub(in crate::app) trait PageLink: InteractiveElement + Sized {
