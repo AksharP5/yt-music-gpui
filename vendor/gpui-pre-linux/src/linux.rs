@@ -6,6 +6,7 @@ mod keyboard;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod power;
+mod reduce_motion;
 mod system_notifications;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod text_system;
@@ -19,6 +20,7 @@ mod xdg_desktop_portal;
 
 pub use dispatcher::*;
 pub use interface_scale::{interface_scale, set_interface_zoom};
+pub use reduce_motion::on_reduce_motion_changed;
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
 pub(crate) use keyboard::*;
