@@ -372,14 +372,17 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
         .child(
             canvas(
                 move |bounds, window, cx| {
+                    // As layout rounds them.
+                    let above = window.pixel_snap(TALL_LETTERS);
+                    let after = window.pixel_snap(LAST_MARK);
                     let whole = whole_spans(&ends, bounds.size.width, ellipsis);
                     let start = whole.checked_sub(1).map_or(px(0.), |last| ends[last]);
                     let mut line = div()
                         .flex()
                         .size_full()
                         .overflow_hidden()
-                        .py(TALL_LETTERS)
-                        .pr(LAST_MARK)
+                        .py(above)
+                        .pr(after)
                         .whitespace_nowrap()
                         .children(spans.into_iter().enumerate().map(|(index, span)| {
                             let span = div().child(span);
@@ -394,12 +397,9 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
                         }))
                         .into_any_element();
                     line.prepaint_as_root(
-                        bounds.origin - point(px(0.), TALL_LETTERS),
-                        gpui::size(
-                            bounds.size.width + LAST_MARK,
-                            bounds.size.height + TALL_LETTERS * 2.,
-                        )
-                        .map(AvailableSpace::Definite),
+                        bounds.origin - point(px(0.), above),
+                        gpui::size(bounds.size.width + after, bounds.size.height + above * 2.)
+                            .map(AvailableSpace::Definite),
                         window,
                         cx,
                     );
