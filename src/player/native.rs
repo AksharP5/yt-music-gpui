@@ -282,7 +282,13 @@ impl Lookup {
                 player["videoDetails"]["videoId"] == video_id,
                 "Native player returned another video"
             );
-            let selection = select(&player, audio, video, self.prefer_h264())?;
+            let selection = if player["videoDetails"]["isLive"] == true {
+                ensure_playable(&player)?;
+                let playlists = self.live_playlists(&player, deadline)?;
+                select_live(&player, &playlists, audio, video, self.prefer_h264())?
+            } else {
+                select(&player, audio, video, self.prefer_h264())?
+            };
             if !self.refuses(&selection, &visitor, deadline) {
                 return Ok(selection);
             }
@@ -312,13 +318,40 @@ impl Lookup {
                 })),
             deadline,
         )?;
-        let mut bytes = Vec::new();
-        response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        Ok(serde_json::from_slice(&read_all(response)?)?)
+    }
+
+    fn live_playlists(&self, player: &Value, deadline: Instant) -> Result<String> {
+        let url = player["streamingData"]["hlsManifestUrl"]
+            .as_str()
+            .context("Live player has no playlists")?;
+        let url = reqwest::Url::parse(url)?;
         ensure!(
-            bytes.len() <= 4 * 1024 * 1024,
-            "Oversized native player response"
+            url.scheme() == "https" && url.host_str() == Some("manifest.googlevideo.com"),
+            "Unsupported live playlist host"
         );
-        Ok(serde_json::from_slice(&bytes)?)
+        ensure!(
+            !url.path().contains("/n/"),
+            "Live playlists need the full extractor"
+        );
+        let response = self.send(self.client()?.get(self.media_url(url)), deadline)?;
+        Ok(String::from_utf8(read_all(response)?)?)
+    }
+
+    #[cfg(not(test))]
+    fn media_url(&self, url: reqwest::Url) -> reqwest::Url {
+        url
+    }
+
+    #[cfg(test)]
+    fn media_url(&self, mut url: reqwest::Url) -> reqwest::Url {
+        if let Some(media) = &self.media {
+            let server = reqwest::Url::parse(media).unwrap();
+            url.set_scheme(server.scheme()).unwrap();
+            url.set_host(server.host_str()).unwrap();
+            url.set_port(server.port()).unwrap();
+        }
+        url
     }
 
     /// Whether YouTube serves this visitor only the start of the stream. Asking for its last
@@ -340,16 +373,11 @@ impl Lookup {
         }) else {
             return false;
         };
-        #[cfg(test)]
-        let url = match &self.media {
-            Some(media) => format!("{media}{}?{}", url.path(), url.query().unwrap()),
-            None => url.into(),
-        };
         let Ok(client) = self.client() else {
             return false;
         };
         let request = client
-            .get(url)
+            .get(self.media_url(url))
             .header(reqwest::header::RANGE, format!("bytes={last}-{last}"));
         match self.send(request, deadline.min(Instant::now() + SERVES_TIMEOUT)) {
             Ok(_) => {
@@ -365,6 +393,13 @@ impl Lookup {
                 .is_some_and(|error| error.status() == Some(reqwest::StatusCode::FORBIDDEN)),
         }
     }
+}
+
+fn read_all(response: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 4 * 1024 * 1024, "Oversized native response");
+    Ok(bytes)
 }
 
 fn should_cooldown_visitor_error(error: &anyhow::Error) -> bool {
@@ -767,12 +802,88 @@ fn age_gated(status: &Value) -> bool {
             }))
 }
 
-pub(super) fn select(
+/// The value of an HLS tag's attribute, without its quotes.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.split_once(':')?.1;
+    loop {
+        let (key, value) = rest.split_once('=')?;
+        let (value, next) = match value.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"')?,
+            None => value.split_at(value.find(',').unwrap_or(value.len())),
+        };
+        if key == name {
+            return Some(value);
+        }
+        rest = next.strip_prefix(',')?;
+    }
+}
+
+/// A live stream's playlists for these qualities, from its HLS master playlist.
+fn select_live(
     player: &Value,
+    playlists: &str,
     audio: AudioQuality,
     video: Option<VideoQuality>,
     prefer_h264: bool,
 ) -> Result<Selection> {
+    // YouTube numbers its 48 kbps sound 233 and its 128 kbps sound 234.
+    let groups = if audio == AudioQuality::Low {
+        ["233", "234"]
+    } else {
+        ["234", "233"]
+    };
+    let sound = groups
+        .iter()
+        .find_map(|group| {
+            let mut languages = playlists.lines().filter(|line| {
+                line.starts_with("#EXT-X-MEDIA:")
+                    && attribute(line, "TYPE") == Some("AUDIO")
+                    && attribute(line, "GROUP-ID") == Some(group)
+            });
+            let first = languages.clone().next();
+            languages
+                .find(|line| attribute(line, "DEFAULT") == Some("YES"))
+                .or(first)
+        })
+        .and_then(|line| attribute(line, "URI"))
+        .context("No live sound on its own")?;
+    let picture = |limit: VideoQuality| {
+        playlists
+            .lines()
+            .zip(playlists.lines().skip(1))
+            .filter(|(line, _)| line.starts_with("#EXT-X-STREAM-INF:"))
+            .filter_map(|(line, url)| {
+                let height: u32 = attribute(line, "RESOLUTION")?
+                    .split_once('x')?
+                    .1
+                    .parse()
+                    .ok()?;
+                let number = |name| attribute(line, name)?.parse::<f64>().ok();
+                let h264 = attribute(line, "CODECS")?.contains("avc1");
+                let rank = [
+                    f64::from(height),
+                    number("FRAME-RATE").unwrap_or(0.),
+                    f64::from(h264 == prefer_h264),
+                    number("BANDWIDTH").unwrap_or(0.),
+                ];
+                (height <= u32::from(limit.height())).then_some((rank, url))
+            })
+            .max_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
+            .map(|(_, url)| url)
+            .context("No live picture matches this quality")
+    };
+    let urls = match video {
+        Some(limit) => vec![picture(limit)?.to_owned(), sound.to_owned()],
+        None => vec![sound.to_owned()],
+    };
+    Ok(Selection {
+        urls,
+        gain_db: 0.,
+        captions: captions(&player["captions"]["playerCaptionsTracklistRenderer"]),
+    })
+}
+
+fn ensure_playable(player: &Value) -> Result<()> {
     if age_gated(&player["playabilityStatus"]) {
         return Err(AgeRestricted.into());
     }
@@ -780,10 +891,16 @@ pub(super) fn select(
         player["playabilityStatus"]["status"] == "OK",
         "Native player is unplayable"
     );
-    ensure!(
-        player["videoDetails"]["isLive"] != true,
-        "Live player needs the full extractor"
-    );
+    Ok(())
+}
+
+pub(super) fn select(
+    player: &Value,
+    audio: AudioQuality,
+    video: Option<VideoQuality>,
+    prefer_h264: bool,
+) -> Result<Selection> {
+    ensure_playable(player)?;
     let duration = number(&player["videoDetails"]["lengthSeconds"]);
     let data = &player["streamingData"];
     let mut formats: Vec<_> = ["formats", "adaptiveFormats"]
@@ -1284,6 +1401,74 @@ pub(super) mod tests {
             .filter_map(|request| request["headers"]["range"].as_str())
             .collect();
         assert_eq!(ranges, ["bytes=999-999"; 3]);
+    }
+
+    #[test]
+    fn live_streams_play_from_their_own_playlists() {
+        let playlist = |itag: u16| {
+            format!(
+                "https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/{itag}\
+                 /source/yt_live_broadcast/playlist/index.m3u8"
+            )
+        };
+        let mut master = "#EXTM3U\n".to_owned();
+        for (group, default) in [(233, "YES"), (234, "NO"), (234, "YES")] {
+            let itag = if default == "NO" { 999 } else { group };
+            master += &format!(
+                "#EXT-X-MEDIA:URI=\"{}\",TYPE=AUDIO,GROUP-ID=\"{group}\",NAME=\"A, B\",DEFAULT={default}\n",
+                playlist(itag)
+            );
+        }
+        for (itag, size, rate, codec) in [
+            (270, "1920x1080", 30, "avc1.640028"),
+            (232, "1280x720", 30, "avc1.4D401F"),
+            (311, "1280x720", 60, "avc1.4D4020"),
+            (612, "1280x720", 60, "vp09.00.40.08"),
+            (230, "640x360", 30, "avc1.4D401E"),
+        ] {
+            master += &format!(
+                "#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"{codec},mp4a.40.2\",RESOLUTION={size},FRAME-RATE={rate},AUDIO=\"234\"\n{}\n",
+                playlist(itag)
+            );
+        }
+        let mut player = fixture();
+        player["videoDetails"]["isLive"] = json!(true);
+        player["streamingData"] = json!({
+            "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/id/x/file/index.m3u8"
+        });
+        let player = player.to_string();
+        let (mut lookup, server) = server(vec![homepage(), player.clone(), master.clone()]);
+        lookup.media = Some(lookup.homepage.clone());
+        let sound = lookup
+            .lookup("abcdefghijk", AudioQuality::Normal, None)
+            .unwrap();
+        assert_eq!(sound.urls, [playlist(234)]);
+        let requests = server.join().unwrap();
+        assert!(
+            requests[2]["request"]
+                .as_str()
+                .unwrap()
+                .starts_with("GET /api/manifest/hls_variant/id/x/file/index.m3u8 ")
+        );
+
+        let player = serde_json::from_str(&player).unwrap();
+        let urls = |audio, video, prefer_h264| {
+            select_live(&player, &master, audio, video, prefer_h264)
+                .unwrap()
+                .urls
+        };
+        assert_eq!(urls(AudioQuality::Low, None, false), [playlist(233)]);
+        for (limit, prefer_h264, itag) in [
+            (VideoQuality::P480, false, 230),
+            (VideoQuality::P720, false, 612),
+            (VideoQuality::P720, true, 311),
+            (VideoQuality::P1080, false, 270),
+        ] {
+            assert_eq!(
+                urls(AudioQuality::High, Some(limit), prefer_h264),
+                [playlist(itag), playlist(234)]
+            );
+        }
     }
 
     #[test]
