@@ -74,7 +74,7 @@ impl PlaylistForm {
         }
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, unix))]
     pub fn title(&self, cx: &App) -> String {
         self.title.read(cx).value().to_owned()
     }
