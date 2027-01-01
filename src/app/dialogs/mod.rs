@@ -2533,17 +2533,22 @@ impl Toast {
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(if self.edit_error_for.is_some() {
-                super::pages::error_message(&self.text, theme).flex_1()
-            } else {
-                div()
-                    .id("toast-message")
-                    .role(Role::Status)
-                    .aria_label(self.text.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.text.clone())
-            })
+            .child(
+                if self.edit_error_for.is_some() {
+                    super::pages::error_message(&self.text, theme).flex_1()
+                } else {
+                    div()
+                        .id("toast-message")
+                        .role(Role::Status)
+                        .aria_label(self.text.clone())
+                        .announced(Live::Polite)
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.text.clone())
+                }
+                // The message was already read out when it slid in.
+                .when(closing, |message| message.announced(Live::Off)),
+            )
             .when_some(action, |toast, action| {
                 toast.child(
                     div()

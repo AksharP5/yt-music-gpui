@@ -2048,7 +2048,8 @@ impl Music {
         width: f32,
         text_size: f32,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
+        let credits = item.card_subtitle().to_owned();
         let centered = matches!(item.artwork_shape(), ArtworkShape::Circle);
         let indent = item.badge_indent(text_size);
         let subtitle = match item {
@@ -2081,6 +2082,8 @@ impl Music {
                 .child(icon(name, size, self.theme.muted))
         };
         div()
+            .id("subtitle")
+            .spoken(credits)
             .relative()
             .mt(px(if text_size < 16. { 3. } else { 3.4 }))
             .w_full()

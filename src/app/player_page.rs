@@ -1505,7 +1505,7 @@ impl Music {
                 body.pt(px(16.))
                     .text_size(px(14.))
                     .text_color(self.theme.muted)
-                    .child(pages::error_summary(error))
+                    .child(text!(pages::error_summary(error)))
                     .child(
                         div()
                             .id("retry-song-text")
@@ -1543,7 +1543,12 @@ impl Music {
                         .pb(px(8.))
                         .children(Self::plain_lines(lines, 0))
                         .when_some(lyrics.source.clone(), |body, source| {
-                            body.child(div().my(px(16.)).text_color(rgb(0xaaaaaa)).child(source))
+                            body.child(
+                                div()
+                                    .my(px(16.))
+                                    .text_color(rgb(0xaaaaaa))
+                                    .child(text!(source)),
+                            )
                         })
                         .into_any_element();
                 }
@@ -1630,12 +1635,14 @@ impl Music {
             .mb(px(8.))
     }
 
-    fn plain_lines(lines: &[String], start: usize) -> impl Iterator<Item = Div> + '_ {
+    fn plain_lines(lines: &[String], start: usize) -> impl Iterator<Item = Stateful<Div>> + '_ {
         // The web's 19.6px line spacing rounded to whole pixels.
         let top = |line: usize| (line as f32 * 19.6).round();
         lines.iter().enumerate().map(move |(i, line)| {
             let i = start + i;
             div()
+                .id(("plain-lyric", i))
+                .spoken(line.clone())
                 .min_h(px(20.))
                 .mb(px(top(i + 1) - top(i) - 20.))
                 .child(wrapping_text(line.clone()))
@@ -1649,7 +1656,7 @@ impl Music {
                 .pt(px(16.))
                 .pb(px(8.))
                 .text_color(rgb(0xaaaaaa))
-                .children(source.cloned())
+                .children(source.map(|source| text!(source.clone())))
                 .into_any_element();
         };
         row.when(index == 0, |row| row.pt(px(15.)))
@@ -1750,7 +1757,7 @@ impl Music {
                                     .line_height(px(19.6))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(view.theme.muted)
-                                    .child(source.clone())
+                                    .child(text!(source.clone()))
                                     .into_any_element();
                             }
                             div().into_any_element()
@@ -2543,7 +2550,7 @@ fn related_message(text: String, theme: Theme) -> AnyElement {
         .pt(px(16.))
         .text_size(px(14.))
         .text_color(theme.muted)
-        .child(text)
+        .child(text!(text))
         .into_any_element()
 }
 

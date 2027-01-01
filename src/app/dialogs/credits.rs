@@ -61,8 +61,10 @@ impl Music {
                     ),
             );
         match content {
-            None => body = body.child(div().text_color(muted).child("Loading…")),
-            Some(Err(error)) => body = body.child(div().text_color(muted).child(error.clone())),
+            None => body = body.child(div().text_color(muted).child(text!("Loading…"))),
+            Some(Err(error)) => {
+                body = body.child(div().text_color(muted).child(text!(error.clone())))
+            }
             Some(Ok(_)) => {}
         }
         if let Some(Credits { song, sections, .. }) = credits {
@@ -87,18 +89,24 @@ impl Music {
                                 .line_height(relative(1.2))
                                 .child(
                                     div()
+                                        .id("credits-title")
+                                        .spoken(song.title.clone())
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(ClampedText::single_line(song.title.clone())),
                                 )
                                 .child(
                                     div()
+                                        .id("credits-artist")
+                                        .spoken(song.artist.clone())
                                         .truncate()
                                         .text_color(muted)
                                         .child(ClampedText::single_line(song.artist.clone())),
                                 )
                                 .child(
                                     div()
+                                        .id("credits-detail")
+                                        .spoken(song.detail.clone())
                                         .truncate()
                                         .text_color(muted)
                                         .child(ClampedText::single_line(song.detail.clone())),
@@ -112,11 +120,16 @@ impl Music {
                         .when(index > 0, |section| section.mt(px(27.)))
                         .child(
                             div()
+                                .id(("credits-role", index))
+                                .role(Role::Heading)
+                                .aria_label(section.title.clone())
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(section.title.clone()),
                         )
                         .child(
                             div()
+                                .id(("credits-names", index))
+                                .spoken(section.names.clone())
                                 .mt(px(4.))
                                 .text_size(px(text_size))
                                 .line_height(px(20.))

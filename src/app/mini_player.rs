@@ -334,12 +334,16 @@ impl Music {
             .line_height(px(17.))
             .child(
                 div()
+                    .id("title")
+                    .spoken(title.clone())
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(ClampedText::single_line(title)),
             )
             .child(
                 div()
+                    .id("byline")
+                    .spoken(self.status_or_artists())
                     .truncate()
                     .text_size(px(12.))
                     .text_color(gpui::white().opacity(0.7))
