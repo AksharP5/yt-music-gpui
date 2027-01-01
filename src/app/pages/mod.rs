@@ -1913,7 +1913,6 @@ impl Music {
                         let header = div()
                             .w_full()
                             .px(px(inset))
-                            .mt(px(if episode && phone { -8. } else { 0. }))
                             .pb(px(match (episode, phone) {
                                 (true, true) => 14.,
                                 (true, false) => 22.,
