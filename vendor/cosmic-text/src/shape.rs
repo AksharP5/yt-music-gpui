@@ -1751,11 +1751,14 @@ impl ShapeLine {
 
         let mut total_w: f32 = 0.0;
 
-        let start = if let Some(s) = start_opt {
-            s
-        } else {
-            SpanWordGlyphPos::ZERO
-        };
+        let start = start_opt.unwrap_or_else(|| SpanWordGlyphPos {
+            // A span against the line's direction is laid out from its last word.
+            word: spans
+                .first()
+                .filter(|span| span.level.is_rtl() != rtl)
+                .map_or(0, |span| span.words.len()),
+            ..SpanWordGlyphPos::ZERO
+        });
 
         let span_indices: Vec<usize> = if matches!(direction, LayoutDirection::Forward) {
             (start.span..spans.len()).collect()
