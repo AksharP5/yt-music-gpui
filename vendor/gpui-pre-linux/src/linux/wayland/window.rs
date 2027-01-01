@@ -1243,6 +1243,7 @@ impl WaylandWindowStatePtr {
 
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
+            let mut repeat = false;
             {
                 let mut state = self.state.borrow_mut();
                 if let Some(window_controls) = state.in_progress_window_controls.take() {
@@ -1262,6 +1263,7 @@ impl WaylandWindowStatePtr {
                     let got_unmaximized = state.maximized && !configure.maximized;
                     let fullscreen_changed = state.fullscreen != configure.fullscreen;
                     let mode_changed = fullscreen_changed || state.maximized != configure.maximized;
+                    let tiling_changed = state.tiling != configure.tiling;
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;
@@ -1289,6 +1291,11 @@ impl WaylandWindowStatePtr {
                         }
                     }
                     let resized = configure.size.is_some_and(|size| size != state.bounds.size);
+                    repeat = matches!(state.surface_state, WaylandSurfaceState::Xdg(_))
+                        && !mode_changed
+                        && !tiling_changed
+                        && state.visibility == configure.visibility
+                        && configure.size == Some(state.bounds.size);
                     drop(state);
                     if reports_suspension {
                         self.set_visibility(configure.visibility);
@@ -1334,6 +1341,10 @@ impl WaylandWindowStatePtr {
             update_window(state);
             if initial_configure {
                 self.frame(None, FrameRequestSource::NativeCallback);
+            } else if repeat {
+                // Sway can confirm the same size after each resize. Let pending
+                // changes draw without forcing another copy of the last frame.
+                self.schedule_frame();
             } else {
                 self.request_redraw();
             }
