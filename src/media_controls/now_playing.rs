@@ -41,6 +41,30 @@ struct ArtworkSlot {
     stopped: bool,
     fetch: ArtworkFetch,
     latest: Option<(String, Vec<u8>)>,
+    track_id: Option<u64>,
+}
+
+impl ArtworkSlot {
+    /// The cover to download for this track, unless it is `shown` or on its way. After a
+    /// failed download the next track asks for it again, as songs of an album share one.
+    fn request(
+        &mut self,
+        track_id: Option<u64>,
+        url: Option<&String>,
+        shown: bool,
+    ) -> Option<String> {
+        let same_track = std::mem::replace(&mut self.track_id, track_id) == track_id;
+        let Some(url) = url.filter(|_| !shown) else {
+            self.fetch = ArtworkFetch::Idle;
+            return None;
+        };
+        let retry = !same_track && matches!(self.fetch, ArtworkFetch::Failed(_));
+        if self.fetch.is_for(url) && !retry {
+            return None;
+        }
+        self.fetch = ArtworkFetch::Pending(url.clone());
+        Some(url.clone())
+    }
 }
 
 /// Control Center draws art at up to 256 points on Retina displays.
@@ -134,6 +158,7 @@ pub(super) fn serve(
         stopped: false,
         fetch: ArtworkFetch::Idle,
         latest: None,
+        track_id: None,
     }));
     let mut artwork_sender: Option<mpsc::Sender<String>> = None;
     let mut artwork: Option<(String, Retained<MPMediaItemArtwork>)> = None;
@@ -146,26 +171,15 @@ pub(super) fn serve(
                 artwork = item_artwork(bytes).map(|image| (url.clone(), image));
             }
             let state = update(&center, &published, artwork.as_ref());
-            let fetch_url = match state
+            let url = state
                 .metadata
                 .as_ref()
-                .and_then(|track| track.art_url.as_ref())
-            {
-                None => {
-                    artwork = None;
-                    guard.fetch = ArtworkFetch::Idle;
-                    None
-                }
-                Some(url) if artwork.as_ref().map(|(cached, _)| cached) == Some(url) => {
-                    guard.fetch = ArtworkFetch::Idle;
-                    None
-                }
-                Some(url) if guard.fetch.is_for(url) => None,
-                Some(url) => {
-                    guard.fetch = ArtworkFetch::Pending(url.clone());
-                    Some(url.clone())
-                }
-            };
+                .and_then(|track| track.art_url.as_ref());
+            if url.is_none() {
+                artwork = None;
+            }
+            let shown = artwork.as_ref().map(|(cached, _)| cached) == url;
+            let fetch_url = guard.request(state.track_id, url, shown);
             (state, fetch_url)
         };
         // SAFETY: toggling availability is documented for any thread.
@@ -354,8 +368,26 @@ mod tests {
                 stopped: false,
                 fetch,
                 latest: Some((cached.into(), vec![1])),
+                track_id: None,
             });
             assert_eq!(next_artwork_url(&rx, &slot).as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn the_next_song_of_an_album_retries_a_failed_cover() {
+        let mut slot = ArtworkSlot {
+            stopped: false,
+            fetch: ArtworkFetch::Idle,
+            latest: None,
+            track_id: None,
+        };
+        let cover = Some("cover".to_owned());
+        assert_eq!(slot.request(Some(1), cover.as_ref(), false), cover);
+        assert_eq!(slot.request(Some(1), cover.as_ref(), false), None);
+        slot.fetch = ArtworkFetch::Failed("cover".into());
+        assert_eq!(slot.request(Some(1), cover.as_ref(), false), None);
+        assert_eq!(slot.request(Some(2), cover.as_ref(), false), cover);
+        assert_eq!(slot.request(Some(3), cover.as_ref(), false), None);
     }
 }
