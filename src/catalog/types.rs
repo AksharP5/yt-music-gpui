@@ -1141,12 +1141,6 @@ impl fmt::Debug for ArtistRecommendations {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum HeaderArtist {
-    Link(BrowseLink),
-    Text(String),
-}
-
 #[derive(Clone, Debug)]
 pub struct PageHeader {
     pub collection: CollectionDetails,
@@ -1158,7 +1152,8 @@ pub struct PageHeader {
     pub profile: bool,
     /// The picture a user's channel can have across the top, as an artist's photo is.
     pub banner: Option<String>,
-    pub artist: Option<HeaderArtist>,
+    /// Who an album or show is by, each with their own link.
+    pub(crate) artist: Vec<CreditRun>,
     pub artist_thumbnail: Option<String>,
     /// The playlist owner the web prints under the title, such as "YouTube Music".
     pub owner: String,

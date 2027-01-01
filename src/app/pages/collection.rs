@@ -461,10 +461,13 @@ impl Music {
                     || (!account.handle.is_empty() && author == account.handle))
         };
         authored_by_user(&header.owner)
-            || header.artist.as_ref().is_some_and(|artist| match artist {
-                HeaderArtist::Link(link) => authored_by_user(&link.title),
-                HeaderArtist::Text(text) => authored_by_user(text),
-            })
+            || authored_by_user(
+                &header
+                    .artist
+                    .iter()
+                    .map(CreditRun::label)
+                    .collect::<String>(),
+            )
     }
 
     pub(super) fn page_episode(&self) -> Option<&Track> {
@@ -668,8 +671,14 @@ impl Music {
                         .object_fit(ObjectFit::Cover)
                 })
             });
-            creator = header.artist.map(|artist| {
-                let strapline = div()
+            creator = (!header.artist.is_empty()).then(|| {
+                let names = header
+                    .artist
+                    .iter()
+                    .map(CreditRun::label)
+                    .collect::<String>();
+                full_text(div().id("collection-artist"), names, self.theme)
+                    .max_w_full()
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -682,25 +691,8 @@ impl Music {
                     })
                     // The web keeps 4px on both sides of the name.
                     .when(avatar.is_some(), |strapline| strapline.mr(px(4.)))
-                    .children(avatar);
-                match artist {
-                    HeaderArtist::Link(link) => strapline
-                        .id("collection-artist")
-                        .role(Role::Link)
-                        .aria_label(link.title.clone())
-                        .keyboard_control(self.theme)
-                        .cursor_pointer()
-                        .hover(|artist| artist.underline())
-                        .child(left_to_right(link.title.clone()))
-                        .page_link(Route::Browse(link.clone()), cx)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.navigate(Route::Browse(link.clone()), cx)
-                        }))
-                        .into_any_element(),
-                    HeaderArtist::Text(text) => {
-                        strapline.child(left_to_right(text)).into_any_element()
-                    }
-                }
+                    .children(avatar)
+                    .child(self.column_text(header.artist, cx))
             });
             if let Some(url) = header.thumbnail {
                 // The web sizes 16:9 art, an episode's or a playlist's led by a
@@ -776,8 +768,7 @@ impl Music {
             };
             let title_lines = if podcast_page { 4 } else { 2 };
             heading = heading.child(
-                div()
-                    .id("collection-title")
+                full_text(div().id("collection-title"), title.clone(), self.theme)
                     .role(Role::Heading)
                     .aria_level(1)
                     .aria_label(title.clone())
@@ -1213,6 +1204,7 @@ impl Music {
                     self.reveal_on_tab(
                         ("cover-focus", self.list_id),
                         div()
+                            .w_full()
                             .flex()
                             .flex_col()
                             .items_center()

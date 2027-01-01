@@ -936,6 +936,8 @@ impl Music {
                     link: true,
                     element: span
                         .id(SharedString::from(format!("text-link-{}-{index}", link.id)))
+                        .role(Role::Link)
+                        .aria_label(link.title.clone())
                         .tab_index(0)
                         .focus_visible(|style| style.underline())
                         .cursor_pointer()
