@@ -67,6 +67,7 @@ fn error_with_details(
         .id("error-message")
         .role(Role::Alert)
         .aria_label(summary.clone())
+        .announced(Live::Assertive)
         .min_w_0()
         .whitespace_normal()
         .child(summary)
@@ -1268,13 +1269,13 @@ impl Music {
                             .mb(px(4.))
                             .text_size(px(16.))
                             .line_height(px(22.))
-                            .child(format!("No results for \"{query}\"")),
+                            .child(text!(format!("No results for \"{query}\""))),
                     )
                     .child(
                         div()
                             .text_size(px(14.))
                             .line_height(px(20.))
-                            .child("Check the spelling, or try different words"),
+                            .child(text!("Check the spelling, or try different words")),
                     )
                     .into_any_element()
             }
@@ -1282,7 +1283,7 @@ impl Music {
                 .px(px(inset + 16.))
                 .py(px(24.))
                 .text_color(self.theme.muted)
-                .child("No songs here yet.")
+                .child(text!("No songs here yet."))
                 .into_any_element(),
             ListRow::EmptyPodcast => {
                 let Some(podcast) = self.page.podcast.as_ref() else {
@@ -1637,13 +1638,13 @@ impl Music {
                                 .text_size(px(20.))
                                 .line_height(px(28.))
                                 .font_weight(FontWeight::BOLD)
-                                .child("Can’t reach YouTube Music"),
+                                .child(text!("Can’t reach YouTube Music")),
                         )
                         .child(
                             div()
                                 .mt(px(8.))
                                 .text_color(theme.muted)
-                                .child("This page will reload when you reconnect."),
+                                .child(text!("This page will reload when you reconnect.")),
                         )
                 } else {
                     div().child(error_message(error, theme))
@@ -1746,6 +1747,7 @@ impl Music {
                             .id("update-message")
                             .role(Role::Status)
                             .aria_label(text.clone())
+                            .announced(Live::Polite)
                             .flex_1()
                             .child(text),
                     )
@@ -1887,7 +1889,7 @@ impl Music {
                             .px(px(24.))
                             .py(px(32.))
                             .text_color(self.theme.muted)
-                            .child("No songs here yet."),
+                            .child(text!("No songs here yet.")),
                     )
                     .into_any_element()
             } else if collection {
@@ -1943,7 +1945,7 @@ impl Music {
                                         div()
                                             .mt(px(24.))
                                             .text_color(view.theme.muted)
-                                            .child("No songs here yet."),
+                                            .child(text!("No songs here yet.")),
                                     )
                                 },
                             ));
@@ -2127,7 +2129,7 @@ impl Music {
                     .items_center()
                     .justify_center()
                     .text_color(self.theme.muted)
-                    .child("Loading…"),
+                    .child(text!("Loading…")),
             );
         }
         content.id(("page", self.list_id)).into_any_element()

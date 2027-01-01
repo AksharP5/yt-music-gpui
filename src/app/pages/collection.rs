@@ -750,7 +750,7 @@ impl Music {
                             line.child(live_badge().mr(px(6.)))
                         })
                         .when(!stats.is_empty(), |line| {
-                            line.child(div().min_w_0().child(left_to_right(stats)))
+                            line.child(div().min_w_0().child(text!(left_to_right(stats))))
                         }),
                 );
             }
@@ -850,7 +850,7 @@ impl Music {
                                     .w_full()
                                     .when(small, |stats| stats.mt(px(-1.)))
                                     .truncate()
-                                    .child(left_to_right(header.stats)),
+                                    .child(text!(left_to_right(header.stats))),
                             )
                         }),
                 );
@@ -1334,7 +1334,9 @@ impl Music {
                                 .line_height(relative(1.2))
                                 .hanging_space(text_size)
                                 .text_color(self.theme.muted)
-                                .child(ClampedText::hanging(&description, 2)),
+                                .id(("show-episode-description", index))
+                                .child(ClampedText::hanging(&description, 2))
+                                .spoken(description),
                         )
                     })
                     .child(
@@ -1346,12 +1348,14 @@ impl Music {
                             .when(track.details.live, |line| {
                                 line.child(live_badge().mr(px(6.)))
                             })
-                            .child(
-                                div()
-                                    .text_color(rgb(0xaaaaaa))
-                                    .child(left_to_right(released)),
-                            )
-                            .child(left_to_right(duration)),
+                            .child(div().text_color(rgb(0xaaaaaa)).child(text!(
+                                id = ("show-episode-released", index),
+                                left_to_right(released)
+                            )))
+                            .child(text!(
+                                id = ("show-episode-duration", index),
+                                left_to_right(duration)
+                            )),
                     )
                     // Like the web, the menu floats over the title's end rather
                     // than taking width from it.

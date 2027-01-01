@@ -1421,7 +1421,7 @@ impl Music {
             if let Some(error) = &state.error {
                 return div()
                     .pt(px(16.))
-                    .child(pages::error_summary(error))
+                    .child(text!(pages::error_summary(error)))
                     .child(
                         div()
                             .id("retry-comments")
@@ -1728,7 +1728,7 @@ impl Music {
                         .py(px(16.))
                         .text_size(px(14.))
                         .text_color(self.theme.muted)
-                        .child(message),
+                        .child(text!(message)),
                 )
             })
             .into_any_element()
@@ -1860,6 +1860,10 @@ impl Music {
                         .when_some(error, |editor, error| {
                             editor.child(
                                 div()
+                                    .id(("comment-error", slot))
+                                    .role(Role::Alert)
+                                    .aria_label(error.clone())
+                                    .announced(Live::Assertive)
                                     .mt(px(8.))
                                     .text_size(px(12.))
                                     .line_height(px(18.))
@@ -1989,7 +1993,10 @@ impl Music {
                 let Some(token) = token else {
                     return row
                         .py(px(16.))
-                        .child(error.unwrap_or_else(|| "No replies".into()))
+                        .child(text!(
+                            id = ("comments-end", index),
+                            error.unwrap_or_else(|| "No replies".into())
+                        ))
                         .into_any_element();
                 };
                 let button = parent.and_then(|index| {
@@ -2095,7 +2102,7 @@ impl Music {
             None => BrokenText::unbroken(text.into()),
         };
         if links.is_empty() {
-            return text.text.into_any_element();
+            return text!(id = ("comment-text", index), text.text).into_any_element();
         }
         let links = text.links(links);
         let highlights = links.iter().map(|(range, _)| {
@@ -2334,7 +2341,7 @@ impl Music {
                                 .gap(px(6.))
                                 .ml(px(-2.))
                                 .child(icon("comment-pin", 12., rgb(0xf1f1f1).into()))
-                                .child(pinned),
+                                .child(text!(id = ("comment-pinned", index), pinned)),
                         )
                     })
                     .child(
@@ -2352,7 +2359,10 @@ impl Music {
                                 div()
                                     .when(badged, |published| published.mt(px(1.)))
                                     .text_color(rgb(0xaaaaaa))
-                                    .child(comment.published),
+                                    .child(text!(
+                                        id = ("comment-published", index),
+                                        comment.published
+                                    )),
                             ),
                     )
                     .child(

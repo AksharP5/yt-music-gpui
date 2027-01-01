@@ -737,7 +737,9 @@ impl Music {
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .text_color(rgb(0xaaaaaa))
-                            .child("Your watch history will be cleared from this device."),
+                            .child(text!(
+                                "Your watch history will be cleared from this device."
+                            )),
                     ),
             )
             .child(

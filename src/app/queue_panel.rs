@@ -500,7 +500,7 @@ impl Music {
                                         .text_size(px(12.))
                                         .line_height(px(18.))
                                         .text_color(gpui::white().opacity(0.7))
-                                        .child("Playing from"),
+                                        .child(text!("Playing from")),
                                 )
                                 .child(
                                     full_text(div().id("queue-source"), source.clone(), theme)
@@ -703,7 +703,7 @@ impl Music {
                             .text_size(px(24.))
                             .line_height(px(32.))
                             .font_weight(FontWeight::BOLD)
-                            .child("Autoplay is now off"),
+                            .child(text!("Autoplay is now off")),
                     )
                     .child(
                         div()

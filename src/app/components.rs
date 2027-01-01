@@ -3,6 +3,7 @@
 use super::*;
 use crate::app::player_bar::hover_fill;
 use gpui::accesskit::ActionData;
+pub(in crate::app) use gpui::accesskit::Live;
 use std::cell::{OnceCell, RefCell};
 
 pub(in crate::app) fn text_link_hover(
@@ -963,6 +964,24 @@ pub(crate) trait Hinted: Sized {
     fn hint(self, text: impl Into<SharedString>, theme: Theme) -> Self;
 }
 
+/// Text for screen readers, which otherwise only find the controls.
+pub(in crate::app) trait Spoken: Sized {
+    fn spoken(self, text: impl Into<SharedString>) -> Self;
+
+    /// Reads the element's label out when it appears or changes, wherever the user is.
+    fn announced(self, live: Live) -> Self;
+}
+
+impl Spoken for Stateful<Div> {
+    fn spoken(self, text: impl Into<SharedString>) -> Self {
+        self.role(Role::Label).aria_value(text)
+    }
+
+    fn announced(self, live: Live) -> Self {
+        self.a11y_synthetic_children(move |tree| tree.parent_node().set_live(live))
+    }
+}
+
 impl Hinted for Stateful<Div> {
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self {
         measured_tooltip(self, None, move |state| build(state.anchor.clone()))
@@ -1204,7 +1223,7 @@ pub(in crate::app) fn full_text(
 ) -> Stateful<Div> {
     let text = text.into();
     line.when(!text.trim().is_empty(), |line| {
-        line.hint(left_to_right(text), theme)
+        line.hint(left_to_right(text.clone()), theme).spoken(text)
     })
 }
 /// A round icon button. Its tooltip names what it does, which the icon alone can't:

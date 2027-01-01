@@ -6400,6 +6400,14 @@ fn a_screen_reader_finds_and_presses_the_main_controls() -> Result<()> {
                     "The player bar's {name} is a {role}"
                 );
             }
+            let playing =
+                ui.update(|view, _, _| view.library.queue.current().unwrap().title.clone());
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node["role"] == "Label" && node["value"] == playing),
+                "The playing song's title can be read"
+            );
             let like = find(&nodes, "Button", "Like").expect("Like is a button");
             assert_eq!(like.1["toggled"], "False", "Like says it is off");
 
