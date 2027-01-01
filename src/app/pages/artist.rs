@@ -877,18 +877,22 @@ impl Music {
             .gap(px(8.))
             .children(self.subscribe_button(header, cx))
             .child(share);
-        let title = full_text(div().id("profile-name"), self.page.title.clone(), self.theme)
-            .role(Role::Heading)
-            .aria_level(1)
-            .aria_label(self.page.title.clone())
-            .min_w_0()
-            .truncate()
-            .text_size(px(title_size))
-            .line_height(relative(1.2))
-            .font_weight(FontWeight::BOLD)
-            .child(ClampedText::single_line(left_to_right(
-                self.page.title.clone(),
-            )));
+        let title = full_text(
+            div().id("profile-name"),
+            self.page.title.clone(),
+            self.theme,
+        )
+        .role(Role::Heading)
+        .aria_level(1)
+        .aria_label(self.page.title.clone())
+        .min_w_0()
+        .truncate()
+        .text_size(px(title_size))
+        .line_height(relative(1.2))
+        .font_weight(FontWeight::BOLD)
+        .child(ClampedText::single_line(left_to_right(
+            self.page.title.clone(),
+        )));
         // The name and buttons share a 36px row centered on the photo, the
         // buttons 8px in from the column's end.
         let details = if phone {
