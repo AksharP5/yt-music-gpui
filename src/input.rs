@@ -88,10 +88,17 @@ enum EditRun {
     Deleting,
 }
 
-struct EditState {
-    content: SharedString,
+struct Edit {
+    range: Range<usize>,
+    text: String,
     selection: Range<usize>,
     reversed: bool,
+}
+
+impl Edit {
+    fn leaves_text_unchanged(&self, content: &str) -> bool {
+        content.get(self.range.clone()) == Some(self.text.as_str())
+    }
 }
 
 pub struct SearchInput {
@@ -103,9 +110,9 @@ pub struct SearchInput {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     hide_marked_cursor: bool,
-    /// Text and selection before each edit, newest last, for Undo and Redo.
-    undo: Vec<EditState>,
-    redo: Vec<EditState>,
+    /// Inverse edits with the original selection, newest last.
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
     /// Consecutive typing or one held deletion key forms one undo step.
     edit_run: Option<EditRun>,
     activation: Option<Subscription>,
@@ -665,7 +672,9 @@ impl SearchInput {
             if self.marked_range.is_some() {
                 self.redo.clear();
             }
-            let current = self.restore(state);
+            let Some(current) = self.restore(state) else {
+                return;
+            };
             self.redo.push(current);
             cx.emit(InputEvent::Changed);
             cx.notify();
@@ -676,50 +685,77 @@ impl SearchInput {
         if self.marked_range.is_some() {
             return;
         }
-        if let Some(state) = self.redo.pop() {
-            let current = self.restore(state);
+        if let Some(state) = self.redo.pop()
+            && let Some(current) = self.restore(state)
+        {
             self.undo.push(current);
             cx.emit(InputEvent::Changed);
             cx.notify();
         }
     }
 
-    fn edit_state(&self) -> EditState {
-        EditState {
-            content: self.content.clone(),
+    fn inverse_edit(&self, removed: Range<usize>, inserted: usize) -> Option<Edit> {
+        Some(Edit {
+            range: removed.start..removed.start + inserted,
+            text: self.content.get(removed)?.to_owned(),
             selection: self.selected_range.clone(),
             reversed: self.selection_reversed,
-        }
+        })
     }
 
     /// Show an earlier text and selection, returning the one it replaced.
-    fn restore(&mut self, state: EditState) -> EditState {
-        let current = self.edit_state();
-        self.content = state.content;
+    fn restore(&mut self, state: Edit) -> Option<Edit> {
+        let current = self.inverse_edit(state.range.clone(), state.text.len())?;
+        self.content = [
+            self.content.get(..state.range.start)?,
+            &state.text,
+            self.content.get(state.range.end..)?,
+        ]
+        .concat()
+        .into();
         self.selected_range = state.selection;
         self.selection_reversed = state.reversed;
         self.marked_range = None;
         self.edit_run = None;
         self.goal_x = None;
         self.follow_caret = true;
-        current
+        Some(current)
     }
 
-    fn remember(&mut self, run: Option<EditRun>) {
-        if self.marked_range.is_some()
-            || (run.is_some() && run == self.edit_run && self.selected_range.is_empty())
-        {
-            return;
+    fn remember(
+        &mut self,
+        removed: Range<usize>,
+        inserted: usize,
+        run: Option<EditRun>,
+    ) -> Option<()> {
+        let continuing = self.marked_range.is_some()
+            || (run.is_some() && run == self.edit_run && self.selected_range.is_empty());
+        if continuing && let Some(step) = self.undo.last_mut() {
+            // Keep the original text only where this edit extends the run.
+            // Typing or replacing a preedit usually changes just its end.
+            if removed.start < step.range.start {
+                step.text
+                    .insert_str(0, self.content.get(removed.start..step.range.start)?);
+                step.range.start = removed.start;
+            }
+            if removed.end > step.range.end {
+                step.text
+                    .push_str(self.content.get(step.range.end..removed.end)?);
+                step.range.end = removed.end;
+            }
+            step.range.end = step.range.end - removed.len() + inserted;
+            return Some(());
         }
         // Retyping the same text can leave a different selection for the next edit.
         if self
             .undo
             .last()
-            .is_some_and(|state| state.content == self.content)
+            .is_some_and(|state| state.leaves_text_unchanged(&self.content))
         {
             self.undo.pop();
         }
-        self.undo.push(self.edit_state());
+        self.undo.push(self.inverse_edit(removed, inserted)?);
+        Some(())
     }
 
     fn finish_edit(&mut self, cx: &mut Context<Self>) {
@@ -729,7 +765,7 @@ impl SearchInput {
             && self
                 .undo
                 .last()
-                .is_some_and(|state| state.content == self.content)
+                .is_some_and(|state| state.leaves_text_unchanged(&self.content))
         {
             self.undo.pop();
             self.edit_run = None;
@@ -853,7 +889,7 @@ impl SearchInput {
         run: Option<EditRun>,
         cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if self.read_only {
+        if self.read_only || range.start > range.end {
             return None;
         }
         let before = self.content.get(..range.start)?;
@@ -877,7 +913,7 @@ impl SearchInput {
             return None;
         }
         content.push_str(after);
-        self.remember(run);
+        self.remember(range, inserted.len(), run)?;
         self.content = content.into();
         self.edit_run = run;
         self.goal_x = None;
@@ -2053,6 +2089,18 @@ pub(crate) fn check_composition(window: &mut Window, cx: &mut App) {
             selection.map(|selection| (selection.range, selection.reversed)),
             Some((0..1, false))
         );
+    });
+    cx.new(SearchInput::new).update(cx, |input, cx| {
+        // An IME can reconvert a whole word after marking only its middle.
+        input.set_value("one 東京湾 end".into(), cx);
+        input.replace_and_mark_text_in_range(Some(5..6), "きょう", Some(0..3), window, cx);
+        assert_eq!(input.value(), "one 東きょう湾 end");
+        input.replace_text_in_range(Some(4..9), "とうきょうわん", window, cx);
+        assert_eq!(input.value(), "one とうきょうわん end");
+        input.undo(&Undo, window, cx);
+        assert_eq!(input.value(), "one 東京湾 end");
+        input.redo(&Redo, window, cx);
+        assert_eq!(input.value(), "one とうきょうわん end");
     });
     cx.new(SearchInput::new).update(cx, |input, cx| {
         input.set_allowed(|ch| ch.is_ascii_digit() || ch == ':');
