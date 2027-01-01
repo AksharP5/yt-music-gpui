@@ -863,6 +863,7 @@ impl Music {
         .pr(px(16.))
         .gap(px(6.))
         .bg(rgb(0xf1f1f1))
+        .keyboard_control(self.theme)
         .text_color(ink)
         .font_weight(FontWeight::MEDIUM)
         .aria_label("Share")

@@ -1252,14 +1252,15 @@ pub(in crate::app) fn icon_button(
 }
 
 /// An [`icon_button`] drawn the way the web draws its newer button shapes, such as More
-/// and the player bar's thumbs: the press fill goes once a held pointer leaves them.
+/// and the player bar's thumbs: the press fill goes once a held pointer leaves them, and
+/// keyboard focus rings them.
 pub(in crate::app) fn shape_button(
     id: impl Into<ElementId>,
     glyph: Svg,
     hover: Hsla,
     theme: Theme,
 ) -> Stateful<Div> {
-    round_button(id, glyph, Some(hover), theme, PressFeedback::Shape)
+    round_button(id, glyph, Some(hover), theme, PressFeedback::Shape).keyboard_control(theme)
 }
 
 pub(in crate::app) fn round_button(
