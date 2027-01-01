@@ -1567,7 +1567,9 @@ pub(in crate::app) fn apply_track_details(
                 .credits
                 .as_ref()
                 .is_some_and(|c| c.has_artist_link());
+        let duration = track.duration.or(source.duration);
         if track.details == details
+            && track.duration == duration
             && (!update_artist || track.artist == source.artist)
             && (source.album.is_none() || track.album == source.album)
         {
@@ -1575,6 +1577,7 @@ pub(in crate::app) fn apply_track_details(
         }
         let track = queue.track_mut(index);
         track.details = details;
+        track.duration = duration;
         if update_artist {
             track.artist.clone_from(&source.artist);
         }

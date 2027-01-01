@@ -446,6 +446,19 @@ fn an_album_song_keeps_its_video_when_its_details_arrive() {
 }
 
 #[test]
+fn a_queued_search_result_keeps_the_length_its_details_give() {
+    let mut reply: Track = serde_json::from_value(serde_json::json!({
+        "id": "abcdefghijk", "title": "Song", "artist": "Artist"
+    }))
+    .unwrap();
+    let mut queue = Queue::default();
+    queue.replace(vec![reply.clone()], 0);
+    reply.duration = Some(223);
+    apply_track_details(&mut queue, &mut HashMap::new(), &reply, false);
+    assert_eq!(queue.tracks[0].duration, Some(223));
+}
+
+#[test]
 fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
     let mut song: Track = serde_json::from_value(serde_json::json!({
         "id": "abcdefghijk", "title": "Song", "artist": "Artist"

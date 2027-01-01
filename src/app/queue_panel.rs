@@ -1081,13 +1081,8 @@ impl Music {
                 )
         };
         let title = SharedString::from(track.title.clone());
-        let duration = if active && track.duration.is_none() {
-            self.current_watch()
-                .and_then(|watch| watch.current.as_ref()?.duration)
-        } else {
-            track.duration
-        };
-        let duration = duration
+        let duration = track
+            .duration
             .map(|seconds| clock(seconds as f64))
             .unwrap_or_default();
         div()
