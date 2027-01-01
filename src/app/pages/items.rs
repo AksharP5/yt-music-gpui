@@ -2586,10 +2586,15 @@ impl Music {
             } else {
                 ClampedText::single_line(shown.clone()).into_any_element()
             };
-            // The web gives each column of a song its own ellipsis in search results, and below
-            // 936px in Top songs.
+            // The web gives each column of a song its own ellipsis in search results, albums,
+            // and below 936px in Top songs.
             let columns = track
-                .filter(|_| matches!(style, RowStyle::Search | RowStyle::ArtistStacked))
+                .filter(|_| {
+                    matches!(
+                        style,
+                        RowStyle::Search | RowStyle::ArtistStacked | RowStyle::Album
+                    )
+                })
                 .and_then(|track| track.details.byline_columns.as_deref());
             row.child(
                 row_title(
@@ -2613,17 +2618,17 @@ impl Music {
                                 self.playlist_credits(subtitle, album, explicit, text_size, cx),
                             );
                         }
-                        if let Some(columns) = columns {
-                            return d.child(
-                                self.shelf_song_byline(columns, explicit, text_size, window, cx),
-                            );
-                        }
                         // Album bylines stay 14px when the web enlarges titles.
                         let size = if style == RowStyle::Album {
                             14.
                         } else {
                             text_size
                         };
+                        if let Some(columns) = columns {
+                            return d.child(
+                                self.shelf_song_byline(columns, explicit, size, window, cx),
+                            );
+                        }
                         let Some(badge) = badge else {
                             return d.child(self.column_byline(explicit, subtitle, size, cx));
                         };
