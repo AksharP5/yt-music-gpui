@@ -430,7 +430,12 @@ impl DetailList {
         let old_count = self.state.item_count();
         let start = range.start.min(old_count);
         let end = range.end.min(old_count).max(start);
+        let show_first =
+            items == 1 && start == 0 && self.state.logical_scroll_top() == ListOffset::default();
         self.state.splice(range, items);
+        if show_first {
+            self.state.scroll_to(ListOffset::default());
+        }
         if start < old_count {
             if !self.handles.is_empty() {
                 let mut updated = HashMap::with_capacity(self.handles.len());
@@ -445,7 +450,11 @@ impl DetailList {
                 .attached_focus
                 .and_then(|index| remap_index(index, start, end, items));
         }
-        self.estimate.invalidate();
+        // A removal preserves all the surviving sizes. At the top the next
+        // layout measures the first row, so it doesn't need a size hint either.
+        if items != 0 && !show_first {
+            self.estimate.invalidate();
+        }
     }
 
     fn handle(&mut self, item: usize, cx: &App) -> FocusHandle {
@@ -616,19 +625,12 @@ impl DetailList {
         if self.inline_header == inline {
             return;
         }
-        let top = self.state.logical_scroll_top();
         if inline {
             self.splice(0..0, 1);
         } else {
             self.splice(0..1, 0);
         }
         self.inline_header = inline;
-        if top.item_ix == 0 && top.offset_in_item == px(0.) {
-            self.state.scroll_to(ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            });
-        }
         self.state.remeasure();
     }
 }
