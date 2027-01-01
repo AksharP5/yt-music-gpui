@@ -2137,7 +2137,7 @@ fn a_song_retried_after_a_live_stream_plays() -> Result<()> {
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
-    use crate::player::{PlayerEvent, record_play_requests};
+    use crate::player::{AudioQuality, PlayerEvent, record_play_requests};
 
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
@@ -2188,10 +2188,15 @@ fn seeking_during_a_reopen_keeps_the_retry_guard() -> Result<()> {
                 },
                 cx,
             );
+            // A quality change can reopen at the target before mpv confirms the seek.
+            view.seek_current(420., cx);
+            view.set_audio_quality(AudioQuality::Low, cx);
+            assert_eq!(requests(), [(420., false)]);
+            let track_id = started(view, cx);
             view.player_event(
                 PlayerEvent::StreamInterrupted {
                     track_id,
-                    seconds: 305.,
+                    seconds: 425.,
                     no_audio_output: false,
                 },
                 cx,

@@ -1305,12 +1305,16 @@ impl Music {
             .map(|_| id);
         self.active_id = Some(id);
         self.seekable = false;
-        self.pending_seek = None;
+        // Reopening at a pending target replaces the old stream's seek reply.
+        if self.pending_seek.take().is_some() {
+            self.set_seek_position(id, start);
+        } else {
+            self.position = start;
+        }
         self.captions_track = None;
         self.buffered = None;
         self.buffered_redraw = None;
         self.audio_output_reopen = None;
-        self.position = start;
         self.playback = Playback::Loading {
             paused,
             retried,
