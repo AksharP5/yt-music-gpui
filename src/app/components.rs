@@ -963,14 +963,22 @@ pub(crate) trait OneLine: Styled + Sized {
         self.min_w_0().whitespace_nowrap().text_ellipsis()
     }
 
-    /// Hides what runs past the sides, but not the marks above and below tall letters.
+    /// Hides what runs past the sides, but not the marks above, below and after the letters.
     fn clip_sides(self) -> Self {
-        self.overflow_hidden().py(TALL_LETTERS).my(-TALL_LETTERS)
+        self.overflow_hidden()
+            .py(TALL_LETTERS)
+            .my(-TALL_LETTERS)
+            .pr(LAST_MARK)
+            .mr(-LAST_MARK)
     }
 }
 
 /// Room for the marks that Arabic or Thai letters carry outside the line's height.
 pub(in crate::app) const TALL_LETTERS: Pixels = px(6.);
+
+/// Room for a mark over the last letter. Fonts place some marks from where the letter ends, and
+/// GPUI leaves out a glyph that starts at the edge.
+pub(in crate::app) const LAST_MARK: Pixels = px(1.);
 
 impl<E: Styled> OneLine for E {}
 

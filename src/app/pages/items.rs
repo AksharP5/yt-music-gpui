@@ -379,6 +379,7 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
                         .size_full()
                         .overflow_hidden()
                         .py(TALL_LETTERS)
+                        .pr(LAST_MARK)
                         .whitespace_nowrap()
                         .children(spans.into_iter().enumerate().map(|(index, span)| {
                             let span = div().child(span);
@@ -394,8 +395,11 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
                         .into_any_element();
                     line.prepaint_as_root(
                         bounds.origin - point(px(0.), TALL_LETTERS),
-                        gpui::size(bounds.size.width, bounds.size.height + TALL_LETTERS * 2.)
-                            .map(AvailableSpace::Definite),
+                        gpui::size(
+                            bounds.size.width + LAST_MARK,
+                            bounds.size.height + TALL_LETTERS * 2.,
+                        )
+                        .map(AvailableSpace::Definite),
                         window,
                         cx,
                     );
@@ -1390,7 +1394,7 @@ impl Music {
                     .flex_1()
                     .min_w_0()
                     .clip_sides()
-                    .max_w(drawn)
+                    .max_w(drawn + LAST_MARK)
                     .when_some(separator_margin, |line, before| {
                         line.ml(before)
                             .child(div().flex_shrink_0().mr(after).child(separator))
