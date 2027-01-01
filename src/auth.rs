@@ -69,6 +69,7 @@ const KEYRING_ATTRIBUTES: [&str; 4] = [
     "youtube-session",
 ];
 const KEYRING_PREFIX: &[u8] = b"yt-music-session-v1:";
+#[cfg(target_os = "linux")]
 const COMPRESSED_PREFIX: &[u8] = b"yt-music-session-v2:";
 /// secret-tool drops what it reads from stdin beyond this.
 #[cfg(target_os = "linux")]
@@ -304,12 +305,17 @@ impl Session {
     fn from_saved(value: &[u8]) -> Result<Self> {
         const UNREADABLE: &str = "The saved account is unreadable. Connect your account again.";
         let decode = |encoded| STANDARD.decode(encoded).context(UNREADABLE);
-        let session: Self = if let Some(encoded) = value.strip_prefix(KEYRING_PREFIX) {
-            serde_json::from_slice(&decode(encoded)?)
-        } else if let Some(encoded) = value.strip_prefix(COMPRESSED_PREFIX) {
-            serde_json::from_reader(flate2::read::ZlibDecoder::new(decode(encoded)?.as_slice()))
-        } else {
-            serde_json::from_slice(value)
+        #[cfg(target_os = "linux")]
+        if let Some(encoded) = value.strip_prefix(COMPRESSED_PREFIX) {
+            let compressed = decode(encoded)?;
+            let json = flate2::read::ZlibDecoder::new(compressed.as_slice());
+            let session: Self = serde_json::from_reader(json).context(UNREADABLE)?;
+            session.validate()?;
+            return Ok(session);
+        }
+        let session: Self = match value.strip_prefix(KEYRING_PREFIX) {
+            Some(encoded) => serde_json::from_slice(&decode(encoded)?),
+            None => serde_json::from_slice(value),
         }
         .context(UNREADABLE)?;
         session.validate()?;
