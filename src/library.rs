@@ -874,12 +874,15 @@ impl Store {
             restricted: settings.restricted_mode,
             location: settings.location,
         });
-        let mut library: Library = serde_json::from_slice(&bytes).with_context(|| {
+        let read_error = || {
             format!(
                 "Could not read {}. The original file has been preserved.",
                 self.path.display()
             )
-        })?;
+        };
+        // Validate UTF-8 once instead of once per string in every saved track.
+        let text = std::str::from_utf8(&bytes).with_context(read_error)?;
+        let mut library: Library = serde_json::from_str(text).with_context(read_error)?;
         if let Some(id) = settings.checkpoint_id.as_u64() {
             self.checkpoint = Checkpoint::Ready {
                 id,
