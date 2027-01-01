@@ -53,6 +53,7 @@ use crate::linux::{
     interface_scale::on_interface_scale_changed, is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
     platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
+    reduce_motion::reduce_motion_changed,
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
@@ -649,6 +650,7 @@ impl X11Client {
                             // noop, the desktop folds this into `Xft.dpi`, which the
                             // scale factor comes from.
                         }
+                        XDPEvent::ReduceMotion(reduce) => reduce_motion_changed(reduce),
                     }
                 }
             })

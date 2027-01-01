@@ -51,6 +51,7 @@ mod lifecycle;
 #[cfg(target_os = "macos")]
 mod menu_bar;
 mod mini_player;
+mod motion;
 mod navigation;
 mod pages;
 mod play_count;

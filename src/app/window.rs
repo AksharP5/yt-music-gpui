@@ -768,7 +768,8 @@ impl Render for Music {
             self.player_page_shown = page_open;
             self.player_slide = (self.library.queue.current().is_some()
                 && !window.is_fullscreen()
-                && !Slide::DURATION.is_zero())
+                && !Slide::DURATION.is_zero()
+                && !cx.reduce_motion())
             .then(|| {
                 let from = self
                     .player_slide
