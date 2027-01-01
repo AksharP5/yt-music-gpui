@@ -592,13 +592,14 @@ impl Music {
                 .flex_shrink_0()
                 .m(px(2.)),
             );
+        let artists = self.current_artists();
         div()
             .w(px(inner))
             .h(px(buttons_top + play))
             .when(!prompt, |controls| {
                 controls
                     .child(
-                        div()
+                        full_text(div().id("stacked-title"), title.clone(), self.theme)
                             .absolute()
                             .top_0()
                             .left(px(left))
@@ -611,7 +612,7 @@ impl Music {
                             .child(ClampedText::single_line(title)),
                     )
                     .child(
-                        div()
+                        full_text(div().id("stacked-artists"), artists.clone(), self.theme)
                             .absolute()
                             .top(px(artist_top))
                             .left(px(left))
@@ -621,7 +622,7 @@ impl Music {
                             .line_height(px(22.))
                             .text_color(gpui::white().opacity(0.7))
                             .truncate()
-                            .child(ClampedText::single_line(self.current_artists())),
+                            .child(ClampedText::single_line(artists)),
                     )
             })
             .child(seek)
