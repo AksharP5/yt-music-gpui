@@ -1626,6 +1626,94 @@ fn the_seek_bars_end_seeks_beside_the_page_scrollbar() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn a_finger_drags_the_seek_bar_opens_menus_and_taps_right_after_a_fling() -> anyhow::Result<()> {
+    use gpui::{TouchEvent, TouchId, TouchPhase};
+    use std::time::Duration;
+
+    let touch = |phase, position| {
+        PlatformInput::Touch(TouchEvent {
+            id: TouchId(0),
+            phase,
+            position,
+            predicted_position: None,
+            force: None,
+        })
+    };
+    check_cache_window(async move |mut ui| {
+        ui.update(|view, win, cx| {
+            view.route = Route::Browse(BrowseLink::new("VLPLtouch", "Playlist"));
+            view.page = page(80, false);
+            view.rebuild_rows();
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.active_id = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.measured_duration = Some((view.library.queue.current().unwrap().id.clone(), 100.));
+            view.position = 10.;
+            win.focus(&view.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+
+        let (start, middle) = ui.update(|view, _, _| {
+            let seek = view.seek_bounds.get();
+            (point(seek.left() + px(20.), seek.center().y), seek.center())
+        });
+        ui.dispatch([touch(TouchPhase::Started, start)]);
+        ui.dispatch([touch(TouchPhase::Moved, middle)]);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            let target = view.seek_drag_position();
+            assert!(
+                target.is_some_and(|seconds| (49. ..51.).contains(&seconds)),
+                "the seek bar follows the finger, not {target:?}"
+            );
+        });
+        ui.dispatch([touch(TouchPhase::Ended, middle)]);
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.seek_drag_position().is_none()));
+
+        let song = ui.update(|view, _, _| {
+            let list = view.detail_list.state.viewport_bounds();
+            point(list.center().x, list.bottom() - px(120.))
+        });
+        let top = ui.update(|view, _, _| super::page_top(view));
+        ui.dispatch([
+            touch(TouchPhase::Started, song),
+            touch(TouchPhase::Moved, song + point(px(0.), px(60.))),
+        ]);
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(5))
+            .await;
+        ui.dispatch([
+            touch(TouchPhase::Moved, song + point(px(0.), px(110.))),
+            touch(TouchPhase::Ended, song + point(px(0.), px(110.))),
+        ]);
+        ui.frame().await;
+        ui.update(|view, _, _| assert_eq!(super::page_top(view), top));
+
+        ui.dispatch([touch(TouchPhase::Started, song)]);
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(600))
+            .await;
+        ui.dispatch([touch(TouchPhase::Ended, song)]);
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                matches!(view.overlay_kind(), Some(Overlay::Track { .. })),
+                "a finger held on a song opens its menu, even right after a fling to the top"
+            );
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn escape_cancels_a_seek_and_the_next_drag_seeks_on_release() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         let (player, commands) = crate::player::record_mpv_commands();

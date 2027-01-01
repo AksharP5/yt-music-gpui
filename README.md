@@ -134,6 +134,8 @@ Zoom works on Linux, on top of the desktop's text size.
 
 On macOS, Command + Up or Down changes the volume outside text fields, Command + comma opens Settings, and Control + Command + F toggles full screen.
 
+On a Wayland touchscreen, swipe to scroll, hold a finger on a song for its menu, and drag the seek bar or volume.
+
 In full screen, move the pointer or press Tab to show the controls. In the mini player, click the cover or expand button, or press Esc to return to the main window.
 
 </details>

@@ -359,7 +359,8 @@ impl RenderOnce for ChipRow {
             // The ring extends outside a chip. Its room is kept outside layout flow, so the
             // first chip still lines up with the page.
             .when(ringed, |row| row.p(FOCUS_RING).m(-FOCUS_RING))
-            .children(chips);
+            .children(chips)
+            .child(touch::end_row_flings(&scroll));
         let mut container = div()
             .id(self.id)
             .min_w_0()

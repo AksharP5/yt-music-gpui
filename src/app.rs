@@ -67,6 +67,7 @@ mod sidebar;
 mod stats;
 mod suggestions;
 mod sync;
+mod touch;
 mod video;
 mod window;
 #[cfg(target_os = "linux")]
@@ -102,6 +103,7 @@ use right_to_left::*;
 pub(crate) use right_to_left::{direction_mark, editor_rows};
 pub(crate) use scrolling::keep_menu_focus;
 use scrolling::{RowEstimate, ScrollAreas, Scrollbars, Scroller};
+use touch::TouchDrag;
 use window::{MusicContent, Network, NetworkBanner, PageProgress, PlayerSlide, Slide, ToastView};
 
 pub(crate) const HEADER_HEIGHT: f32 = 64.;

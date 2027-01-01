@@ -136,6 +136,7 @@ impl Music {
                 .opacity(0.55)
                 .group_hover("music-row", |style| style.opacity(1.))
                 .child(icon("drag-handle", 18., theme.text))
+                .touch_drag()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .on_drag(drag, move |song, _, _, cx| {
                     cx.new(|_| DraggedSong {

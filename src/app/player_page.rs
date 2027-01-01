@@ -2063,7 +2063,8 @@ impl Music {
                                 .gap(px(gap))
                                 .children(columns),
                         ),
-                    ),
+                    )
+                    .child(touch::end_row_flings(&scroll)),
             )
             .into_any_element()
     }

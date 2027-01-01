@@ -42,7 +42,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
     },
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -115,8 +115,8 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButton, WindowButtonLayout,
-    WindowKind, WindowParams, point, px, size,
+    ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId, TouchPhase, WindowButton,
+    WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -425,6 +425,8 @@ pub(crate) struct WaylandClientState {
     pub compositor_gpu: Option<CompositorGpuHint>,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
     wl_pointer: Option<wl_pointer::WlPointer>,
+    wl_touch: Option<wl_touch::WlTouch>,
+    touches: HashMap<i32, Touch>,
     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
     pinch_scale: f32,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -946,6 +948,9 @@ impl WaylandClientStatePtr {
         {
             state.mouse_focused_window = Some(window);
         }
+        state.touches.retain(|_, touch| {
+            !matches!(touch, Touch::Window { window, .. } if window.ptr_eq(&closed_window))
+        });
         if let Some(pointer) = state.title_bar_pointer.take()
             && !pointer.window.ptr_eq(&closed_window)
         {
@@ -1211,6 +1216,8 @@ impl WaylandConnection {
             wl_seat: seat,
             wl_pointer: None,
             wl_keyboard: None,
+            wl_touch: None,
+            touches: HashMap::default(),
             pinch_gesture: None,
             pinch_scale: 1.0,
             cursor_shape_device: None,
@@ -2143,6 +2150,13 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
 
                 state.wl_keyboard = Some(keyboard);
             }
+            if let Some(wl_touch) = state.wl_touch.take() {
+                wl_touch.release();
+                state.touches.clear();
+            }
+            if capabilities.contains(wl_seat::Capability::Touch) {
+                state.wl_touch = Some(seat.get_touch(qh, ()));
+            }
             if capabilities.contains(wl_seat::Capability::Pointer) {
                 let pointer = seat.get_pointer(qh, ());
 
@@ -2536,6 +2550,14 @@ impl TitleBarPointer {
     }
 }
 
+/// What a pointer or finger does on a title bar or resize edge.
+enum TitleBarInput {
+    Moved((f64, f64)),
+    Pressed { button: MouseButton, serial: u32 },
+    Released(MouseButton),
+    Left,
+}
+
 impl WaylandClientState {
     /// Handles the pointer on a title bar we draw, returning whether the event was for one.
     fn title_bar_pointer_event(
@@ -2544,54 +2566,93 @@ impl WaylandClientState {
         event: &wl_pointer::Event,
     ) -> bool {
         let mut state = client.borrow_mut();
-        if let wl_pointer::Event::Enter {
-            serial,
-            surface,
-            surface_x,
-            surface_y,
-        } = event
-        {
-            state.title_bar_pointer = None;
-            let Some(title_bar::PartOf { window, part }) = surface.data() else {
-                return false;
-            };
-            state.serial_tracker.update(SerialKind::MouseEnter, *serial);
-            if let Some(window) = get_window(&mut state, window) {
-                state.title_bar_pointer = Some(TitleBarPointer {
-                    window,
-                    part: *part,
-                    position: (*surface_x, *surface_y),
-                    cursor: None,
-                    pressed: None,
-                });
-                state.title_bar_pointer_moved(wl_pointer);
+        let input = match *event {
+            wl_pointer::Event::Enter {
+                serial,
+                ref surface,
+                surface_x,
+                surface_y,
+            } => {
+                let position = (surface_x, surface_y);
+                if !state.enter_title_bar(surface, position) {
+                    return false;
+                }
+                state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                TitleBarInput::Moved(position)
             }
-            return true;
-        }
-
-        let Some(pointer) = &mut state.title_bar_pointer else {
-            return false;
-        };
-        let window = pointer.window.clone();
-        match *event {
-            wl_pointer::Event::Leave { .. } => {
-                state.title_bar_pointer = None;
-                window.set_title_bar_pointer(None, None);
-            }
+            _ if state.title_bar_pointer.is_none() => return false,
+            wl_pointer::Event::Leave { .. } => TitleBarInput::Left,
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
                 ..
-            } => {
-                pointer.position = (surface_x, surface_y);
-                state.title_bar_pointer_moved(wl_pointer);
-            }
+            } => TitleBarInput::Moved((surface_x, surface_y)),
             wl_pointer::Event::Button {
                 serial,
                 button,
-                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                state: WEnum::Value(button_state),
                 ..
             } => {
+                let Some(button) = linux_button_to_gpui(button) else {
+                    return true;
+                };
+                match button_state {
+                    wl_pointer::ButtonState::Pressed => TitleBarInput::Pressed { button, serial },
+                    _ => TitleBarInput::Released(button),
+                }
+            }
+            _ => return true,
+        };
+        drop(state);
+        Self::title_bar_input(client, input);
+        client.borrow_mut().update_title_bar_cursor(wl_pointer);
+        true
+    }
+
+    /// Starts following a pointer or finger on `surface` if it is part of a title bar we draw.
+    fn enter_title_bar(&mut self, surface: &wl_surface::WlSurface, position: (f64, f64)) -> bool {
+        self.title_bar_pointer = None;
+        let Some(title_bar::PartOf { window, part }) = surface.data() else {
+            return false;
+        };
+        self.title_bar_pointer = self
+            .windows
+            .get(window)
+            .cloned()
+            .map(|window| TitleBarPointer {
+                window,
+                part: *part,
+                position,
+                cursor: None,
+                pressed: None,
+            });
+        true
+    }
+
+    fn title_bar_input(client: &RefCell<Self>, input: TitleBarInput) {
+        let mut state = client.borrow_mut();
+        let Some(pointer) = &mut state.title_bar_pointer else {
+            return;
+        };
+        let window = pointer.window.clone();
+        match input {
+            TitleBarInput::Left => {
+                state.title_bar_pointer = None;
+                window.set_title_bar_pointer(None, None);
+            }
+            TitleBarInput::Moved(position) => {
+                pointer.position = position;
+                pointer.show();
+                if let Some(TitleBarPress::Bar { at, serial }) = pointer.pressed
+                    && (position.0 - at.0).hypot(position.1 - at.1) > TITLE_BAR_DRAG_DISTANCE
+                    && let Some(toplevel) = window.toplevel()
+                {
+                    pointer.pressed = None;
+                    toplevel._move(&state.wl_seat, serial);
+                    state.title_bar_press = None;
+                }
+            }
+            TitleBarInput::Pressed { button, serial } => {
                 let (x, y) = pointer.position;
                 let hovered = pointer.hovered();
                 let edge = pointer.resize_edge();
@@ -2601,16 +2662,16 @@ impl WaylandClientState {
                     Some(window.surface()),
                 );
                 let Some(toplevel) = window.toplevel() else {
-                    return true;
+                    return;
                 };
-                match (linux_button_to_gpui(button), edge, hovered) {
-                    (Some(MouseButton::Left), Some(edge), _) => {
+                match (button, edge, hovered) {
+                    (MouseButton::Left, Some(edge), _) => {
                         toplevel.resize(&state.wl_seat, serial, edge);
                     }
-                    (Some(MouseButton::Left), None, Some(button)) => {
+                    (MouseButton::Left, None, Some(button)) => {
                         state.press_title_bar(TitleBarPress::Button(button));
                     }
-                    (Some(MouseButton::Left), None, None) => {
+                    (MouseButton::Left, None, None) => {
                         let twice = state
                             .title_bar_press
                             .replace(Instant::now())
@@ -2623,15 +2684,13 @@ impl WaylandClientState {
                             state.press_title_bar(TitleBarPress::Bar { at: (x, y), serial });
                         }
                     }
-                    (Some(MouseButton::Right), None, None) => {
+                    (MouseButton::Right, None, None) => {
                         toplevel.show_window_menu(&state.wl_seat, serial, x as i32, y as i32);
                     }
                     _ => {}
                 }
             }
-            wl_pointer::Event::Button { button, .. }
-                if linux_button_to_gpui(button) == Some(MouseButton::Left) =>
-            {
+            TitleBarInput::Released(MouseButton::Left) => {
                 let pressed = pointer.pressed.take();
                 let hovered = pointer.hovered();
                 pointer.show();
@@ -2642,9 +2701,8 @@ impl WaylandClientState {
                     window.press_title_bar_button(button);
                 }
             }
-            _ => {}
+            TitleBarInput::Released(_) => {}
         }
-        true
     }
 
     fn press_title_bar(&mut self, press: TitleBarPress) {
@@ -2654,22 +2712,10 @@ impl WaylandClientState {
         }
     }
 
-    fn title_bar_pointer_moved(&mut self, wl_pointer: &wl_pointer::WlPointer) {
+    fn update_title_bar_cursor(&mut self, wl_pointer: &wl_pointer::WlPointer) {
         let Some(pointer) = &mut self.title_bar_pointer else {
             return;
         };
-        pointer.show();
-        if let Some(TitleBarPress::Bar { at, serial }) = pointer.pressed
-            && let (x, y) = pointer.position
-            && (x - at.0).hypot(y - at.1) > TITLE_BAR_DRAG_DISTANCE
-            && let Some(toplevel) = pointer.window.toplevel()
-        {
-            pointer.pressed = None;
-            toplevel._move(&self.wl_seat, serial);
-            self.title_bar_press = None;
-            return;
-        }
-
         let style = pointer
             .resize_edge()
             .map_or(CursorStyle::Arrow, title_bar::resize_cursor);
@@ -3036,6 +3082,140 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         });
                         drop(state);
                         window.handle_input(input);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A finger on the screen, followed until it lifts wherever it goes.
+enum Touch {
+    Window {
+        window: WaylandWindowStatePtr,
+        start: Point<Pixels>,
+        position: Point<Pixels>,
+    },
+    TitleBar,
+}
+
+/// As far as a finger moves in a tap, like GPUI's own slop.
+const TAP_DISTANCE: f64 = 8.;
+
+impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        _: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        let send = |window: &WaylandWindowStatePtr, id: i32, phase, position| {
+            window.handle_input(PlatformInput::Touch(TouchEvent {
+                id: TouchId(id as u64),
+                phase,
+                position,
+                predicted_position: None,
+                force: None,
+            }));
+        };
+
+        match event {
+            wl_touch::Event::Down {
+                serial,
+                surface,
+                id,
+                x,
+                y,
+                ..
+            } => {
+                if state.enter_title_bar(&surface, (x, y)) {
+                    state.touches.insert(id, Touch::TitleBar);
+                    drop(state);
+                    let button = MouseButton::Left;
+                    WaylandClientState::title_bar_input(
+                        &client,
+                        TitleBarInput::Pressed { button, serial },
+                    );
+                    return;
+                }
+                let Some(window) = get_window(&mut state, &surface.id()) else {
+                    return;
+                };
+                state.serial_tracker.update_with_focused_surface(
+                    SerialKind::MousePress,
+                    serial,
+                    Some(surface),
+                );
+                let position = point(px(x as f32), px(y as f32));
+                let touch = Touch::Window {
+                    window: window.clone(),
+                    start: position,
+                    position,
+                };
+                let unfinished = state.touches.insert(id, touch);
+                drop(state);
+                // A compositor that moves the window by this finger need not say when it lifts.
+                if let Some(Touch::Window {
+                    window, position, ..
+                }) = unfinished {
+                    send(&window, id, TouchPhase::Cancelled, position);
+                }
+                send(&window, id, TouchPhase::Started, position);
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => match state.touches.get_mut(&id) {
+                Some(Touch::Window {
+                    window, position, ..
+                }) => {
+                    *position = point(px(x as f32), px(y as f32));
+                    let (window, position) = (window.clone(), *position);
+                    drop(state);
+                    send(&window, id, TouchPhase::Moved, position);
+                }
+                Some(Touch::TitleBar) => {
+                    drop(state);
+                    WaylandClientState::title_bar_input(&client, TitleBarInput::Moved((x, y)));
+                }
+                None => {}
+            },
+            wl_touch::Event::Up { id, .. } => match state.touches.remove(&id) {
+                Some(Touch::Window {
+                    window,
+                    start,
+                    position,
+                }) => {
+                    drop(state);
+                    send(&window, id, TouchPhase::Ended, position);
+                    if (position - start).magnitude() <= TAP_DISTANCE {
+                        window.open_screen_keyboard();
+                    }
+                }
+                Some(Touch::TitleBar) => {
+                    drop(state);
+                    let released = TitleBarInput::Released(MouseButton::Left);
+                    WaylandClientState::title_bar_input(&client, released);
+                    WaylandClientState::title_bar_input(&client, TitleBarInput::Left);
+                }
+                None => {}
+            },
+            // The compositor took the fingers over for a gesture of its own.
+            wl_touch::Event::Cancel => {
+                let touches = std::mem::take(&mut state.touches);
+                drop(state);
+                for (id, touch) in touches {
+                    match touch {
+                        Touch::Window {
+                            window, position, ..
+                        } => {
+                            send(&window, id, TouchPhase::Cancelled, position);
+                        }
+                        Touch::TitleBar => {
+                            WaylandClientState::title_bar_input(&client, TitleBarInput::Left);
+                        }
                     }
                 }
             }

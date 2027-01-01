@@ -388,6 +388,17 @@ pub(in crate::app) enum Surface {
     Dialog,
 }
 
+impl Surface {
+    /// Whether something open over it takes its scrolling.
+    fn covered(self, music: &Music) -> bool {
+        match self {
+            Self::Page => music.overlay.is_some() || music.guide_drawer,
+            Self::Guide => music.overlay.is_some(),
+            Self::Dialog => false,
+        }
+    }
+}
+
 struct ScrollbarArea {
     scroller: Scroller,
     /// The web scrolls a browse page with the whole document, so its thumb travels the
@@ -583,6 +594,26 @@ impl Render for Scrollbars {
                     scrollbar(surface, state, always_shown, self.music.clone())
                 }),
             )
+            .children(
+                [Surface::Page, Surface::Guide, Surface::Dialog].map(|surface| {
+                    let music = self.music.clone();
+                    touch::end_flings(Axis::Vertical, move |window, cx| {
+                        let music = music.upgrade()?;
+                        let music = music.read(cx);
+                        if surface.covered(music) {
+                            return None;
+                        }
+                        let scroller = music.scrollbar_area(surface, window)?.scroller;
+                        let (offset, max) = scroller.position();
+                        let bounds = scroller.bounds();
+                        Some(touch::Extent {
+                            bounds,
+                            offset,
+                            max,
+                        })
+                    })
+                }),
+            )
     }
 }
 
@@ -617,11 +648,7 @@ fn scrollbar(
             {
                 bar.press = None;
             }
-            let covered = match surface {
-                Surface::Page => music.overlay.is_some() || music.guide_drawer,
-                Surface::Guide => music.overlay.is_some(),
-                Surface::Dialog => false,
-            };
+            let covered = surface.covered(music);
             let now = Instant::now();
             // During a resize GPUI counts only the rows it just drew. Keep the
             // thumb in place until the rest of this list has height estimates.

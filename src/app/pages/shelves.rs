@@ -683,7 +683,8 @@ impl Music {
                         )
                     })
                     .children(columns),
-            );
+            )
+            .child(touch::end_row_flings(&scroll));
         // Below 500px the web shrinks the arrows to 24px, 8px apart, and below
         // 480px its More and Play all buttons to 24px with 12px text.
         let small_arrows = page.window < 500.;

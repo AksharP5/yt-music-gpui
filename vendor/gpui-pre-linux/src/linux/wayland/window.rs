@@ -1335,6 +1335,18 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Compositors open their on-screen keyboard as a text field asks for input once more.
+    pub fn open_screen_keyboard(&self) {
+        self.update_ime_enabled();
+        let state = self.state.borrow();
+        let client = state.client.clone();
+        let focused = state.active;
+        drop(state);
+        if focused && client.ime_enabled() == Some(true) {
+            client.enable_ime();
+        }
+    }
+
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
             let mut repeat = false;
