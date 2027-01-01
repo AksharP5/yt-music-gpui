@@ -93,7 +93,8 @@ use super::{
 
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
-    capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
+    capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
+    interface_scale::{interface_scale, set_interface_scale}, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
     open_uri_internal, read_fd_with_timeout, reveal_path_internal,
     wayland::{
@@ -1319,6 +1320,19 @@ impl WaylandConnection {
                         if let Some(client) = client.0.upgrade() {
                             let mut client = client.borrow_mut();
                             client.cursor.set_size(size);
+                        }
+                    }
+                    XDPEvent::TextScaleFactor(scale) => {
+                        let previous = interface_scale();
+                        if let Some(client) = client.0.upgrade()
+                            && scale != previous
+                        {
+                            set_interface_scale(scale);
+                            let windows: Vec<_> =
+                                client.borrow().windows.values().cloned().collect();
+                            for window in windows {
+                                window.interface_scale_changed(previous);
+                            }
                         }
                     }
                 }

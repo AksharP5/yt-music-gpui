@@ -27,7 +27,7 @@ pub const SHOWS_THROUGH_WINDOW: bool = cfg!(unix);
 /// Where the platform puts the video, which decides how it is positioned.
 #[derive(Clone, Copy)]
 enum Placement {
-    /// A subsurface below the window, positioned in logical pixels.
+    /// A subsurface below the window, positioned in the desktop's logical pixels.
     #[cfg(target_os = "linux")]
     Wayland,
     /// A child window above the app, positioned in physical pixels.
@@ -71,7 +71,10 @@ impl Geometry {
         );
         let (coordinates, buffer_scale) = match placement {
             #[cfg(target_os = "linux")]
-            Placement::Wayland => (1., scale),
+            Placement::Wayland => {
+                let interface = gpui_linux::interface_scale();
+                (interface, scale / interface)
+            }
             #[cfg(target_os = "linux")]
             Placement::X11 => (scale, 1.),
             #[cfg(target_os = "macos")]

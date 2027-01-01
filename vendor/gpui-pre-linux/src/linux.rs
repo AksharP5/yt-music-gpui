@@ -1,6 +1,7 @@
 mod dispatcher;
 mod display_connection;
 mod headless;
+mod interface_scale;
 mod keyboard;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -17,6 +18,7 @@ mod x11;
 mod xdg_desktop_portal;
 
 pub use dispatcher::*;
+pub use interface_scale::interface_scale;
 pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
 pub(crate) use headless::*;
 pub(crate) use keyboard::*;
