@@ -177,6 +177,57 @@ fn menu_keys_open_a_focused_autoplay_songs_menu_which_can_remove_it() -> anyhow:
     })
 }
 
+/// An autoplay song that plays joins the queue above the filters.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn up_next_focus_stays_on_its_song_as_autoplay_moves_on() -> anyhow::Result<()> {
+    use crate::app::{player_page::PlayerTab, sync::tests::page};
+    use crate::{catalog::WatchTarget, watch::QueueChip};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            view.player = None;
+            view.account = None;
+            view.library.autoplay = true;
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            let mut autoplay = page(3, false).tracks();
+            for (index, track) in autoplay.iter_mut().enumerate() {
+                track.id = format!("autoplay{index:03}");
+            }
+            view.autoplay_tracks = autoplay.into();
+            view.autoplay_chips = ["All", "Familiar", "Discover"]
+                .map(|label| QueueChip {
+                    label: label.into(),
+                    target: WatchTarget::try_from(
+                        serde_json::json!({"playlistId": "RDATpYabcdefghijk"}),
+                    )
+                    .unwrap(),
+                    selected: label == "All",
+                })
+                .into();
+            view.player_open = true;
+            view.select_player_tab(PlayerTab::UpNext, cx);
+            view.queue_focus.focus(2 + 3, window, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key("enter").await;
+        ui.update(|view, window, cx| {
+            assert_eq!(view.library.queue.index, Some(1), "Enter plays the song");
+            assert_eq!(view.queue_focus.focused(window), Some(2));
+            view.queue_focus.focus(4 + 3 + 1, window, cx);
+            view.next(true, cx);
+            assert_eq!(view.library.queue.tracks.len(), 3);
+            assert_eq!(
+                view.queue_focus.focused(window),
+                Some(6 + 3),
+                "The song after the one that started must keep the focus"
+            );
+        });
+    })
+}
+
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
 fn a_modified_key_cancels_a_pending_navigation_shortcut() -> anyhow::Result<()> {
