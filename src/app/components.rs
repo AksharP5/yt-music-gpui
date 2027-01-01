@@ -308,7 +308,7 @@ impl RenderOnce for ChipRow {
                 focus.controls = handles;
             }
             focus.controls.truncate(self.chips.len());
-            let mut line = TextLine::default();
+            let mut line = TextLine::new(window);
             let chips = self
                 .chips
                 .into_iter()
@@ -1878,29 +1878,45 @@ impl Element for ClampedText {
 }
 
 /// Places a line of text boxes. GPUI rounds each box up to whole pixels, which would push the
-/// last ones several pixels right of the web's, so each starts at the pixel nearest its place.
-#[derive(Default)]
+/// last ones several pixels right of the web's, so each starts at the screen pixel nearest its
+/// place.
 pub(in crate::app) struct TextLine {
+    scale: f32,
     end: Pixels,
     drawn_end: Pixels,
 }
 
 impl TextLine {
+    pub(in crate::app) fn new(window: &Window) -> Self {
+        Self {
+            scale: window.scale_factor(),
+            end: px(0.),
+            drawn_end: px(0.),
+        }
+    }
+
     pub(in crate::app) fn skip(&mut self, gap: Pixels) {
         self.end += gap;
     }
 
     /// The left margin of the next box, for text this wide.
     pub(in crate::app) fn push(&mut self, width: Pixels) -> Pixels {
-        self.push_box(width, width.ceil())
+        self.push_box(width, self.text_box(width))
     }
 
     /// The left margin of the next box, for texts this wide drawn in a box `drawn` wide.
     pub(in crate::app) fn push_box(&mut self, width: Pixels, drawn: Pixels) -> Pixels {
-        let margin = self.end.round() - self.drawn_end;
-        self.drawn_end += margin + drawn;
+        let start = px((self.end.as_f32() * self.scale).round() / self.scale);
+        let margin = start - self.drawn_end;
+        self.drawn_end = start + drawn;
         self.end += width;
         margin
+    }
+
+    /// How wide GPUI makes the box of text this wide: whole layout pixels, then whole screen
+    /// pixels.
+    pub(in crate::app) fn text_box(&self, width: Pixels) -> Pixels {
+        px((width.ceil().as_f32() * self.scale).ceil() / self.scale)
     }
 
     pub(in crate::app) fn drawn_width(&self) -> Pixels {
