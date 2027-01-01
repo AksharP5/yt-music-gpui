@@ -1694,24 +1694,25 @@ fn narrow_top_songs_truncate_each_byline_column() -> Result<()> {
 /// Home's Song mixes rows put the artist link, a separator and the plays in one
 /// byline column as separate runs. Each run is its own text element, rounded up to
 /// whole pixels, and the column must leave room for that, or a row with plenty of
-/// space cuts its plays to "76M pla…".
+/// space cuts its plays to "76M pla…". Plays that don't fit beside a long album are left
+/// out rather than cut to a different number.
 #[test]
 #[ignore = "requires an isolated native window; synthetic Home response only"]
-fn home_song_bylines_keep_a_linked_column_whole() -> Result<()> {
+fn home_song_bylines_show_plays_whole_or_not_at_all() -> Result<()> {
     use crate::catalog::{BrowseLink, CreditRun, Item, Track};
 
     super::navigation::check_cache_window(async |mut ui| {
-        let render = async |ui: &mut NativeWindow<'_>, artist: Vec<CreditRun>, name: &str| {
+        let render = async |ui: &mut NativeWindow<'_>,
+                            artist: Vec<CreditRun>,
+                            album: &str,
+                            name: &str| {
             let mut track: Track = serde_json::from_value(
                 serde_json::json!({"id":"abcdefghijk","title":"Amnesia","artist":"Dalvin La Melodia"}),
             )
             .unwrap();
             track.details.byline_columns = Some(Box::new([
                 artist,
-                vec![CreditRun::Link(BrowseLink::new(
-                    "MPREsongMixAlbum",
-                    "Amnesia",
-                ))],
+                vec![CreditRun::Link(BrowseLink::new("MPREsongMixAlbum", album))],
             ]));
             let mut page = crate::app::sync::tests::page(0, false);
             page.shelves[0].title = "Song mixes".into();
@@ -1729,19 +1730,19 @@ fn home_song_bylines_keep_a_linked_column_whole() -> Result<()> {
                 .map(|(x, y)| u64::from(image.get_pixel(x, y).0[1]))
                 .sum::<u64>()
         };
-        let linked = render(
-            &mut ui,
+        let artist = || CreditRun::Link(BrowseLink::new("UCsongMixArtist", "Dalvin La Melodia"));
+        let counted = || {
             vec![
-                CreditRun::Link(BrowseLink::new("UCsongMixArtist", "Dalvin La Melodia")),
+                artist(),
                 CreditRun::Plain(" • ".into()),
                 CreditRun::Plain("76M plays".into()),
-            ],
-            "home-song-byline-linked",
-        )
-        .await;
+            ]
+        };
+        let linked = render(&mut ui, counted(), "Amnesia", "home-song-byline-linked").await;
         let plain = render(
             &mut ui,
             vec![CreditRun::Plain("Dalvin La Melodia • 76M plays".into())],
+            "Amnesia",
             "home-song-byline-plain",
         )
         .await;
@@ -1749,6 +1750,20 @@ fn home_song_bylines_keep_a_linked_column_whole() -> Result<()> {
         assert!(
             linked.abs_diff(plain) * 50 < plain,
             "A Song mixes row with room to spare must show its plays whole, not \"76M pla…\": ink linked={linked} plain={plain}"
+        );
+        let album = "Amnesia ".repeat(12);
+        let crowded = render(&mut ui, counted(), &album, "home-song-byline-crowded").await;
+        let uncounted = render(
+            &mut ui,
+            vec![artist()],
+            &album,
+            "home-song-byline-uncounted",
+        )
+        .await;
+        println!("HOME_SONG_BYLINE_INK crowded={crowded} uncounted={uncounted}");
+        assert_eq!(
+            crowded, uncounted,
+            "Plays that don't fit must leave the same line as a song without plays"
         );
     })
 }
