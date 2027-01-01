@@ -469,7 +469,7 @@ impl Catalog {
     ) -> Result<Value> {
         let request = self.page_request(endpoint, body, continuation)?;
         // Edits come through here too, and must never be sent twice.
-        if matches!(endpoint, "browse" | "search" | "next") {
+        if matches!(endpoint, "browse" | "search" | "next" | "music/get_queue") {
             self.finish_read(send_read(request, &PAGES))
         } else {
             self.read(request)
