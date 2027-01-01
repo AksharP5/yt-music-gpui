@@ -240,6 +240,11 @@ impl MpvCore {
         ] {
             core.set_option(name, value)?;
         }
+        // YouTube slows a request for more than about 10 MB to 30 KB/s, so read long streams
+        // in parts. mpv 0.42 can download with curl; other builds use FFmpeg, which ignores
+        // the size before 8.1.
+        core.set_optional(c"curl-max-request-size", c"10000000")?;
+        core.set_option(c"stream-lavf-o", "request_size=10000000")?;
         // mpv also starts a Lua VM for each built-in script. This player is
         // controlled only over IPC, so none of them has any use. Older mpv
         // releases lack some of these scripts, and so their switches; an mpv
