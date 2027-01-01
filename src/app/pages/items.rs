@@ -6,6 +6,7 @@ use super::{
     shelves::{CARD_TEXT_LINES, ShelfSize},
 };
 use crate::catalog::{ChartMovement, ChartRank, CreditRun};
+use std::cmp::Ordering;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Web row thumbnails dim to this on hover behind the play glyph.
@@ -324,16 +325,84 @@ struct CreditSpan {
 }
 
 impl CreditSpan {
-    /// Moves each span to its place in the line.
-    fn place(spans: Vec<Self>, window: &Window) -> impl Iterator<Item = (Stateful<Div>, bool)> {
+    /// Moves each span to its place in the line, and tells where it ends.
+    fn place(spans: Vec<Self>, window: &Window) -> impl Iterator<Item = PlacedSpan> {
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
         let mut line = TextLine::default();
         spans.into_iter().map(move |span| {
             let width = text_width(&span.text, style.font(), size, window);
-            (span.element.ml(line.push(width)), span.link)
+            PlacedSpan {
+                element: span.element.ml(line.push(width)),
+                end: line.drawn_width(),
+                link: span.link,
+            }
         })
     }
+}
+
+struct PlacedSpan {
+    element: Stateful<Div>,
+    end: Pixels,
+    link: bool,
+}
+
+/// How many spans ending at `ends` stay whole in a line this wide, when a cut line also needs
+/// room for its ellipsis.
+fn whole_spans(ends: &[Pixels], width: Pixels, ellipsis: Pixels) -> usize {
+    // Layout can round a line that fits down by a fraction of a pixel.
+    if ends.last().is_none_or(|end| *end <= width + px(0.5)) {
+        return ends.len();
+    }
+    ends.iter()
+        .take_while(|end| **end + ellipsis <= width)
+        .count()
+}
+
+/// Spans on one line that ends in an ellipsis where it is cut, even between two of them.
+fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
+    let style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let ellipsis = text_width("…", style.font(), size, window);
+    div()
+        .w(ends.last().copied().unwrap_or_default())
+        .max_w_full()
+        .min_w_0()
+        .h(window.line_height())
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    let whole = whole_spans(&ends, bounds.size.width, ellipsis);
+                    let start = whole.checked_sub(1).map_or(px(0.), |last| ends[last]);
+                    let mut line = div()
+                        .flex()
+                        .size_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .children(spans.into_iter().enumerate().map(|(index, span)| {
+                            let span = div().child(span);
+                            match index.cmp(&whole) {
+                                Ordering::Less => span.flex_shrink_0(),
+                                // Short of its text, in case only the next span is cut.
+                                Ordering::Equal => {
+                                    span.min_w_0().max_w(ends[index] - start - px(1.))
+                                }
+                                Ordering::Greater => span.w_0().flex_shrink_0().overflow_hidden(),
+                            }
+                        }))
+                        .into_any_element();
+                    line.prepaint_as_root(
+                        bounds.origin,
+                        bounds.size.map(AvailableSpace::Definite),
+                        window,
+                        cx,
+                    );
+                    line
+                },
+                |_, mut line, window, cx| line.paint(window, cx),
+            )
+            .size_full(),
+        )
 }
 
 /// A one-line byline. Like the web's, it gives way from its end and ellipsizes there.
@@ -343,7 +412,7 @@ struct CreditLine(Vec<CreditSpan>);
 impl RenderOnce for CreditLine {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let spans = CreditSpan::place(self.0, window)
-            .map(|(span, _)| span.into_any_element())
+            .map(|span| span.element.into_any_element())
             .collect();
         div()
             .flex()
@@ -357,8 +426,8 @@ impl RenderOnce for CreditLine {
 const EXPLICIT_MARK: f32 = 16.;
 const EXPLICIT_GAP: f32 = 4.;
 
-/// A list row's text column, which the web lays out as one flex item per run: only the
-/// last run can shrink and end in an ellipsis, and the column clips the runs before it.
+/// A list row's text column. It ends in an ellipsis where the web clips every run but the
+/// last, as half an artist's name can read as another's.
 /// While a link has keyboard focus it takes priority, so a clipped name comes into view:
 /// the runs after it give way first, then the runs before it ellipsize from their end,
 /// and the link itself last.
@@ -378,7 +447,8 @@ impl RenderOnce for CreditColumn {
         let mut handles = focus.read(cx).clone().into_iter();
         let mut focused = None;
         let mut spans = Vec::with_capacity(self.spans.len());
-        for (span, link) in CreditSpan::place(self.spans, window) {
+        let mut ends = Vec::with_capacity(self.spans.len());
+        for PlacedSpan { element, end, link } in CreditSpan::place(self.spans, window) {
             let handle = link.then(|| handles.next()).flatten();
             if window.last_input_was_keyboard()
                 && handle
@@ -387,29 +457,20 @@ impl RenderOnce for CreditColumn {
             {
                 focused = Some(spans.len());
             }
+            ends.push(end);
             spans.push(
-                span.when_some(handle, |span, handle| span.track_focus(&handle))
+                element
+                    .when_some(handle, |span, handle| span.track_focus(&handle))
                     .into_any_element(),
             );
         }
-        let line = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
-        let clipped = |mut spans: Vec<AnyElement>| {
-            let last = spans.pop();
-            spans
-                .into_iter()
-                .map(|span| div().flex_shrink_0().child(span).into_any_element())
-                .chain(last)
-        };
         let Some(focused) = focused else {
-            return line.children(clipped(spans));
+            return cut_line(spans, ends, window);
         };
         let mut after = spans.split_off(focused);
         let link = after.remove(0);
-        let mut tail = div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .children(clipped(after));
+        let after_ends = ends[focused + 1..].iter().map(|end| *end - ends[focused]);
+        let mut tail = cut_line(after, after_ends.collect(), window);
         tail.style().flex_shrink = Some(1e18);
         let head = give_way_from_end(spans).map(|head| {
             div()
@@ -419,7 +480,12 @@ impl RenderOnce for CreditColumn {
                 .flex_shrink(1e9)
                 .child(head)
         });
-        line.children(head)
+        div()
+            .flex()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .children(head)
             .child(div().min_w_0().child(link))
             .child(tail)
     }
@@ -2898,7 +2964,22 @@ pub(in crate::app) fn spoken_track_name(track: &Track) -> SharedString {
 }
 #[cfg(test)]
 mod tests {
-    use super::{TrackControls, track_controls};
+    use super::{TrackControls, track_controls, whole_spans};
+    use gpui::px;
+
+    #[test]
+    fn a_cut_artist_list_always_has_room_for_its_ellipsis() {
+        // "Travis Scott", " & ", "Southside" with a 10px ellipsis.
+        let ends = [px(90.), px(105.), px(170.)];
+        let whole = |width| whole_spans(&ends, px(width), px(10.));
+        assert_eq!(whole(170.), 3);
+        assert_eq!(whole(169.7), 3);
+        assert_eq!(whole(169.), 2);
+        assert_eq!(whole(114.), 1);
+        // The separator fits but not its ellipsis, so the name before it gives way.
+        assert_eq!(whole(99.), 0);
+        assert_eq!(whole(5.), 0);
+    }
 
     #[test]
     fn unavailable_rows_mount_controls_only_for_signed_in_editable_playlists() {
