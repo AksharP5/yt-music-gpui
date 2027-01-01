@@ -332,6 +332,16 @@ impl PlayerPage {
         }
     }
 
+    pub(in crate::app) fn related_shelves_mut(&mut self) -> &mut [Shelf] {
+        match &mut self.related {
+            Some(Details {
+                result: Some(Ok(SongText::Related(page))),
+                ..
+            }) => &mut page.shelves,
+            _ => &mut [],
+        }
+    }
+
     /// Drop Lyrics, Comments and Related loaded or loading for an account that is no longer current.
     pub(in crate::app) fn reset_account(&mut self) {
         self.worker.cancel();
@@ -434,7 +444,7 @@ impl Music {
     ) {
         self.player_page.related = Some(Details {
             id: id.into(),
-            session: None,
+            session: self.account.as_ref().map(|account| account.session.clone()),
             request: 0,
             result: None,
         });

@@ -1714,7 +1714,7 @@ fn send_post(
     posted_comment(&response, reply)
 }
 
-fn playlist_id(id: &str) -> &str {
+pub(crate) fn playlist_id(id: &str) -> &str {
     id.strip_prefix("VL").unwrap_or(id)
 }
 
