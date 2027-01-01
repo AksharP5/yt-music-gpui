@@ -11,6 +11,7 @@ use super::*;
 use listening::Checkpoint;
 pub(in crate::app) use outage::Outage;
 pub(in crate::app) use queue::{PlaybackChannels, PlaybackJobs};
+use std::time::SystemTime;
 
 #[derive(Clone)]
 pub(in crate::app) enum PlaybackQuery {
@@ -200,7 +201,7 @@ impl QueueAdvance {
 pub(in crate::app) enum PendingAdvance {
     Queue {
         intent: QueueAdvance,
-        failed_at: Option<Instant>,
+        failed_at: Option<SystemTime>,
     },
     Autoplay(QueueAdvance),
 }
@@ -1385,7 +1386,7 @@ impl Music {
                         // Play while still offline starts a new wait, even if the
                         // previous one already timed out and paused the stream.
                         if !playback.is_paused() && self.waiting_since(id).is_some() {
-                            return self.wait_for_connection(id, Instant::now(), cx);
+                            return self.wait_for_connection(id, SystemTime::now(), cx);
                         }
                     }
                     Err(error) => self.error = Some(error.to_string()),
@@ -1529,7 +1530,7 @@ impl Music {
                     && message == crate::player::CONNECTION_FAILED
                     && !matches!(self.outage, Some(Outage::Resumed(resumed)) if resumed == id)
                 {
-                    let since = self.waiting_since(id).unwrap_or_else(Instant::now);
+                    let since = self.waiting_since(id).unwrap_or_else(SystemTime::now);
                     self.wait_for_connection(id, since, cx);
                     return;
                 }

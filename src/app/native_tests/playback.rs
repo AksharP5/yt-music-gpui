@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{collections::HashSet, path::PathBuf};
 
 fn continuation_page(indices: std::ops::Range<usize>, token: Option<&str>) -> crate::catalog::Page {
@@ -2053,9 +2053,7 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
             assert_eq!(requests(), [(300., false)]);
             // Music never starts unexpectedly long after it stopped.
             let track_id = play_to(view, cx, 310.);
-            let hour_ago = Instant::now()
-                .checked_sub(Duration::from_secs(3600))
-                .unwrap();
+            let hour_ago = SystemTime::now() - Duration::from_secs(3600);
             view.wait_for_connection(track_id, hour_ago, cx);
             view.back_online(cx);
             assert_eq!(requests(), [(310., true)]);
