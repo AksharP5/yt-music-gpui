@@ -154,5 +154,53 @@
         ]
       }
     }
+  },
+  {
+    "musicTwoRowItemRenderer": {
+      "title": {
+        "runs": [
+          {
+            "text": "Listen & Laugh with Ice Cube & Mike Epps",
+            "navigationEndpoint": {
+              "browseEndpoint": {
+                "browseId": "MPSPPLEh76Id3sxUo",
+                "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "subtitle": {
+        "runs": [
+          {
+            "text": "Listen and Laugh",
+            "navigationEndpoint": {
+              "browseEndpoint": {
+                "browseId": "UCE0T7l3JAU6E5NnZlCSHQXg",
+                "browseEndpointContextSupportedConfigs": {
+                  "browseEndpointContextMusicConfig": {
+                    "pageType": "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "navigationEndpoint": {
+        "browseEndpoint": {
+          "browseId": "MPSPPLEh76Id3sxUo",
+          "browseEndpointContextSupportedConfigs": {
+            "browseEndpointContextMusicConfig": {
+              "pageType": "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
+            }
+          }
+        }
+      }
+    }
   }
 ]

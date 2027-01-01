@@ -354,6 +354,7 @@ struct CachedPageHeader(
     Option<Value>,
     Option<Value>,
     #[serde(default)] Option<String>,
+    #[serde(default)] Option<BrowseLink>,
 );
 
 /// Header Shuffle and Radio destinations are public watch endpoints, kept so a cached
@@ -382,6 +383,7 @@ impl CachedPageHeader {
             header.shuffle.as_ref().map(|target| target.request()),
             header.mix.as_ref().map(|target| target.request()),
             header.banner.clone(),
+            header.owner_link.clone(),
         )
     }
 
@@ -395,6 +397,7 @@ impl CachedPageHeader {
             artist: self.3,
             artist_thumbnail: self.4,
             owner: self.5,
+            owner_link: self.16,
             owner_thumbnail: self.6,
             subtitle: self.7,
             stats: self.8,
@@ -2229,6 +2232,7 @@ mod tests {
                 artist: Some(HeaderArtist::Text("Auto playlist".into())),
                 artist_thumbnail: None,
                 owner: "You".into(),
+                owner_link: None,
                 owner_thumbnail: None,
                 subtitle: "Auto playlist".into(),
                 stats: "123 songs".into(),

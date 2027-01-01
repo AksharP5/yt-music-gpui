@@ -1162,6 +1162,7 @@ pub struct PageHeader {
     pub artist_thumbnail: Option<String>,
     /// The playlist owner the web prints under the title, such as "YouTube Music".
     pub owner: String,
+    pub owner_link: Option<BrowseLink>,
     pub owner_thumbnail: Option<String>,
     pub subtitle: String,
     pub stats: String,

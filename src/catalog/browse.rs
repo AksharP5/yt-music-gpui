@@ -131,6 +131,17 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 footer,
             })
         });
+    // A collaborative playlist names its people only for screen readers.
+    let owner = [
+        "/facepile/avatarStackViewModel/text/content",
+        "/facepile/avatarStackViewModel/rendererContext/accessibilityContext/label",
+    ]
+    .into_iter()
+    .filter_map(|path| header?.pointer(path)?.as_str())
+    .map(str::trim)
+    .find(|owner| !owner.is_empty())
+    .unwrap_or_default()
+    .to_owned();
     let mut page = Page {
         title,
         header: header.map(|header| PageHeader {
@@ -195,17 +206,10 @@ pub(super) fn parse_browse_page(data: &Value, fallback_title: &str, append: bool
                 })
             },
             artist_thumbnail: thumbnail(&header["straplineThumbnail"]),
-            // A collaborative playlist names its people only for screen readers.
-            owner: [
-                "/facepile/avatarStackViewModel/text/content",
-                "/facepile/avatarStackViewModel/rendererContext/accessibilityContext/label",
-            ]
-            .into_iter()
-            .filter_map(|path| header.pointer(path)?.as_str())
-            .map(str::trim)
-            .find(|owner| !owner.is_empty())
-            .unwrap_or_default()
-            .to_owned(),
+            owner_link: header
+                .pointer("/facepile/avatarStackViewModel/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint")
+                .and_then(|endpoint| BrowseLink::from_endpoint(endpoint, owner.clone())),
+            owner: owner.clone(),
             owner_thumbnail: header
                 .pointer(
                     "/facepile/avatarStackViewModel/avatars/0/avatarViewModel/image/sources/0/url",
