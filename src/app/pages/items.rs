@@ -2001,7 +2001,7 @@ impl Music {
             });
         let reveal = self
             .detail_list
-            .reveal_control
+            .reveal_card
             .take_if(|target| target.is_focused(window) && focus.contains(target, window))
             .is_some();
         div()

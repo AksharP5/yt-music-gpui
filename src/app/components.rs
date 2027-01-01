@@ -413,6 +413,24 @@ pub(in crate::app) fn reveal_in_strip(scroll: &ScrollHandle, index: usize, inset
     ));
 }
 
+/// Scrolls a vertical scroller to show `shown`, bounds on screen, and whether it had to.
+pub(in crate::app) fn reveal_in_column(scroll: &ScrollHandle, shown: Bounds<Pixels>) -> bool {
+    let view = scroll.bounds();
+    let shift = if shown.top() < view.top() {
+        view.top() - shown.top()
+    } else if shown.bottom() > view.bottom() {
+        (view.bottom() - shown.bottom()).max(view.top() - shown.top())
+    } else {
+        return false;
+    };
+    let offset = scroll.offset();
+    scroll.set_offset(point(
+        offset.x,
+        (offset.y + shift).clamp(-scroll.max_offset().y, px(0.)),
+    ));
+    true
+}
+
 /// The focused control, when the keyboard has moved focus since `key` was last drawn. Scrolling
 /// it into view only then lets the wheel and arrows move on from it.
 pub(in crate::app) fn keyboard_focus_moved(
@@ -707,25 +725,33 @@ impl Music {
     /// Scrolls the page to show all of `group` when Tab lands on one of its controls, for
     /// groups in a header that can be taller than the window.
     pub(in crate::app) fn reveal_on_tab(
-        &mut self,
+        &self,
         id: &'static str,
         group: Div,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> Div {
         let focus = window
             .use_keyed_state((id, self.list_id), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let reveal = self
-            .detail_list
-            .reveal_control
-            .take_if(|target| target.is_focused(window) && focus.contains(target, window))
-            .is_some();
+        let reveal = keyboard_focus_moved((id, self.list_id), window, cx)
+            .is_some_and(|target| focus.contains(&target, window));
+        // A header beside the songs scrolls on its own. One above them scrolls with the list.
+        let column =
+            (!self.detail_list.inline_header).then(|| self.collection_header_scroll.clone());
         group.track_focus(&focus).when(reveal, |group| {
-            group.on_children_prepainted(|parts, window, _| {
-                if let Some(area) = parts.into_iter().reduce(|area, part| area.union(&part)) {
-                    window.request_autoscroll(area.dilate(px(8.)));
+            group.on_children_prepainted(move |parts, window, _| {
+                let Some(area) = parts.into_iter().reduce(|area, part| area.union(&part)) else {
+                    return;
+                };
+                let area = area.dilate(px(8.));
+                let Some(column) = &column else {
+                    window.request_autoscroll(area);
+                    return;
+                };
+                if reveal_in_column(column, area) {
+                    window.request_animation_frame();
                 }
             })
         })
@@ -789,9 +815,9 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
-        // Request this once per keypress so the wheel can still move the control away.
+        // Request this once per keypress so the wheel can still move the card away.
         if self.detail_list.focused_item(window, cx).is_some() {
-            self.detail_list.reveal_control = window.focused(cx);
+            self.detail_list.reveal_card = window.focused(cx);
         }
         // The selection toolbar can cover a row that still has Tab stops.
         let selecting = !self.selected_songs.is_empty();
