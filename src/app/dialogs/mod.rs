@@ -1398,15 +1398,13 @@ impl Music {
             .border_color(self.theme.border)
     }
 
-    fn overlay_header(&self, title: &str, menu: bool, cx: &Context<Self>) -> Div {
+    fn overlay_header(&self, title: &str, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .items_center()
             .justify_between()
             .mb(px(24.))
             .gap(px(12.))
-            // This first child also counts toward the menu's scroll index.
-            .when(menu, |d| d.h(px(0.)).mb(px(0.)).overflow_hidden())
             .child(
                 div()
                     .flex_1()
@@ -1416,10 +1414,7 @@ impl Music {
                     .font_weight(FontWeight::BOLD)
                     .child(title.to_owned()),
             )
-            .child(
-                self.overlay_close_button("close-overlay", cx)
-                    .when(menu, |button| button.tab_stop(false)),
-            )
+            .child(self.overlay_close_button("close-overlay", cx))
     }
 
     fn dialog_body(&self, title: &str, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
@@ -1432,7 +1427,7 @@ impl Music {
             .w(width)
             .p(px(28.))
             .rounded(px(12.))
-            .child(self.overlay_header(title, false, cx))
+            .child(self.overlay_header(title, cx))
     }
 
     fn menu_scroll_handle(&self, window: &Window, height: Pixels) -> &ScrollHandle {
@@ -1451,8 +1446,8 @@ impl Music {
     ) -> AnyElement {
         let actions = actions.into_iter();
         let viewport = window.viewport_size();
-        let border = window.pixel_snap(px(1.));
-        let height = px(32. + 48. * actions.len() as f32) + border * 2.;
+        let [border, padding, row] = [1., 16., 48.].map(|length| window.pixel_snap(px(length)));
+        let height = (border + padding) * 2. + row * actions.len() as f32;
         let menu = size(px(MENU_WIDTH), height);
         let place = match self
             .overlay
@@ -1479,7 +1474,8 @@ impl Music {
             .rounded(px(2.))
             .max_h(place.size.height)
             .track_scroll(self.menu_scroll_handle(window, place.size.height))
-            .child(self.overlay_header(title, true, cx))
+            // Stands in for a dialog's header, which counts toward the scroll index.
+            .child(div())
             .children(actions)
             .map(|body| Self::over_live_page(body, cx));
         div()
