@@ -69,6 +69,11 @@ const KEYRING_ATTRIBUTES: [&str; 4] = [
     "youtube-session",
 ];
 const KEYRING_PREFIX: &[u8] = b"yt-music-session-v1:";
+#[cfg(target_os = "linux")]
+const COMPRESSED_PREFIX: &[u8] = b"yt-music-session-v2:";
+/// secret-tool drops what it reads from stdin beyond this.
+#[cfg(target_os = "linux")]
+const KEYRING_BYTES: usize = 8192;
 /// The app's generic password item in the user's default keychain.
 #[cfg(target_os = "macos")]
 use security_framework_sys::base::errSecItemNotFound;
@@ -298,24 +303,37 @@ impl Session {
         Ok(Some(session))
     }
     fn from_saved(value: &[u8]) -> Result<Self> {
-        let decoded;
-        let value = if let Some(encoded) = value.strip_prefix(KEYRING_PREFIX) {
-            decoded = STANDARD
-                .decode(encoded)
-                .context("The saved account is unreadable. Connect again.")?;
-            decoded.as_slice()
-        } else {
-            value
-        };
-        let session: Self = serde_json::from_slice(value)
-            .context("The saved account is unreadable. Connect your account again.")?;
+        const UNREADABLE: &str = "The saved account is unreadable. Connect your account again.";
+        let decode = |encoded| STANDARD.decode(encoded).context(UNREADABLE);
+        #[cfg(target_os = "linux")]
+        if let Some(encoded) = value.strip_prefix(COMPRESSED_PREFIX) {
+            let compressed = decode(encoded)?;
+            let json = flate2::read::ZlibDecoder::new(compressed.as_slice());
+            let session: Self = serde_json::from_reader(json).context(UNREADABLE)?;
+            session.validate()?;
+            return Ok(session);
+        }
+        let session: Self = match value.strip_prefix(KEYRING_PREFIX) {
+            Some(encoded) => serde_json::from_slice(&decode(encoded)?),
+            None => serde_json::from_slice(value),
+        }
+        .context(UNREADABLE)?;
         session.validate()?;
         Ok(session)
     }
     fn saved_value(&self) -> Result<Vec<u8>> {
         self.validate()?;
-        let mut value = KEYRING_PREFIX.to_vec();
-        value.extend_from_slice(STANDARD.encode(serde_json::to_vec(self)?).as_bytes());
+        let session = serde_json::to_vec(self)?;
+        let value = [KEYRING_PREFIX, STANDARD.encode(&session).as_bytes()].concat();
+        // The session holds every cookie twice, so compressing it halves it.
+        #[cfg(target_os = "linux")]
+        if value.len() > KEYRING_BYTES {
+            use flate2::{Compression, write::ZlibEncoder};
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(&session)?;
+            let compressed = STANDARD.encode(encoder.finish()?);
+            return Ok([COMPRESSED_PREFIX, compressed.as_bytes()].concat());
+        }
         Ok(value)
     }
     /// Saves to the keyring. Without one, it updates a session file the user already chose.
@@ -626,9 +644,8 @@ fn write_fallback_session(directory: &Path, value: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn store_in_keyring(value: &[u8]) -> Result<()> {
-    // secret-tool's stdin reader truncates input beyond 8192 bytes.
     ensure!(
-        value.len() <= 8192,
+        value.len() <= KEYRING_BYTES,
         "The account session exceeds the desktop keyring helper's storage limit"
     );
     // A RAM stdin file cannot block on a full pipe while the keyring is locked.
@@ -2143,6 +2160,56 @@ mod tests {
         }
         assert!(Session::from_saved(b"yt-music-session-v1:invalid!").is_err());
     }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_session_with_many_cookies_still_fits_in_the_keyring() {
+        let cookies = [
+            ("SAPISID", 34),
+            ("SID", 153),
+            ("__Secure-1PSID", 153),
+            ("__Secure-3PSID", 153),
+            ("LOGIN_INFO", 420),
+            ("PREF", 400),
+            ("NID", 600),
+            ("__Secure-1PSIDTS", 79),
+            ("__Secure-3PSIDTS", 79),
+            ("__Secure-1PSIDCC", 77),
+            ("__Secure-3PSIDCC", 77),
+            ("SIDCC", 76),
+            ("__Secure-YNID", 150),
+            ("__Secure-ROLLOUT_TOKEN", 150),
+        ]
+        .map(|(name, length)| Cookie {
+            name: name.into(),
+            value: (0..)
+                .flat_map(|part| {
+                    let digest = Sha1::digest(format!("{name}{part}"));
+                    STANDARD.encode(&digest[..18]).into_bytes()
+                })
+                .take(length)
+                .map(char::from)
+                .collect(),
+            domain: ".youtube.com".into(),
+            path: "/".into(),
+            secure: true,
+            expires: 0,
+        });
+        let (cookie, playback_cookie) = cookie_headers(&cookies).unwrap();
+        let mut expected = session(&cookie);
+        expected.playback_cookie = playback_cookie;
+        let plain = STANDARD.encode(serde_json::to_vec(&expected).unwrap());
+        assert!(plain.len() > KEYRING_BYTES);
+
+        let saved = expected.saved_value().unwrap();
+        assert!(
+            saved.len() <= KEYRING_BYTES,
+            "{} bytes do not fit",
+            saved.len()
+        );
+        let restored = Session::from_saved(&saved).unwrap();
+        assert!(restored.same_credentials(&expected));
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn secret_tool_rejects_values_it_would_truncate() {

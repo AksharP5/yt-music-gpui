@@ -29,8 +29,9 @@ pub(in crate::app) fn sized_style(size: f32, window: &Window) -> TextStyle {
 }
 
 pub(in crate::app) fn reads_right_to_left(text: &str) -> bool {
+    use BidiClass::{AL, R, RLE, RLI, RLO};
     text.chars()
-        .any(|ch| ch >= '\u{590}' && matches!(bidi_class(ch), BidiClass::R | BidiClass::AL))
+        .any(|ch| ch >= '\u{590}' && matches!(bidi_class(ch), R | AL | RLE | RLI | RLO))
 }
 
 /// Text with its lines already broken where needed, and where each came from.
