@@ -10,7 +10,7 @@ mod song_menu;
 
 use super::playback::queue::CollectionTrackSource;
 use super::*;
-use crate::account::HomeCard;
+use crate::account::{HomeCard, playlist_id};
 use crate::catalog::{ArtistRecommendations, CreditRun, Dismissal, DismissalKind, DismissalUndo};
 use crate::library::{SharedTracks, shared_tracks};
 use crate::playlist_choices::{ChoiceList, Destination};
@@ -306,10 +306,20 @@ impl Music {
                     return;
                 }
             };
+            let (title, description, privacy) =
+                match self.sync.unconfirmed_details.get(playlist_id(&link.id)) {
+                    Some(Mutation::EditPlaylist {
+                        title,
+                        description,
+                        privacy,
+                        ..
+                    }) => (title, description, *privacy),
+                    _ => (&self.page.title, &self.page.description, privacy),
+                };
             (
                 Some(link.id.clone()),
-                self.page.title.clone(),
-                self.page.description.clone(),
+                title.clone(),
+                description.clone(),
                 privacy,
             )
         } else {
@@ -500,7 +510,11 @@ impl Music {
 
     fn submit_edit(&mut self, mutation: Mutation, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
+        let details = matches!(mutation, Mutation::EditPlaylist { .. }).then(|| mutation.clone());
         if self.mutate(mutation, cx) {
+            if let Some(details) = details {
+                self.sync.unconfirmed_details.insert(details.key(), details);
+            }
             self.close_overlay(window, cx);
         } else if let Some(overlay) = &mut self.overlay {
             overlay.submission_error = self.error.take();
@@ -2853,7 +2867,10 @@ fn collection_actions(
     if PlaybackQuery::mix(collection).is_some() {
         actions.push(StartMix);
     }
-    if album || playlist {
+    // An album with nothing to play yet, or nothing here, offers only its mix.
+    let plays = (album || playlist)
+        && (collection.details.shuffle.is_some() || collection.details.mix.is_none());
+    if plays {
         actions.push(PlayNext);
         actions.push(AddToQueue);
     }
@@ -2866,6 +2883,8 @@ fn collection_actions(
             } else {
                 "Subscribe"
             }
+        } else if collection.details.upcoming {
+            if place.saved { "Pre-saved" } else { "Pre-save" }
         } else if album {
             if place.saved {
                 "Remove album from library"
@@ -2885,7 +2904,7 @@ fn collection_actions(
         };
         actions.push(SaveLibrary(label));
     }
-    if album || playlist {
+    if plays {
         actions.push(SaveToPlaylist);
     }
     if album && place.has_artist {
@@ -3021,6 +3040,16 @@ mod tests {
                 }
             ),
             [Find("Find in show"), SaveLibrary("Save to library"), Share,]
+        );
+        let mut upcoming = collection("MPREb_upcoming");
+        upcoming.details = CollectionDetails {
+            mix: upcoming.details.mix,
+            upcoming: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            collection_actions(&upcoming, CollectionMenuPlace::default()),
+            [StartMix, SaveLibrary("Pre-save"), Share]
         );
         let artist = collection("UCwK2Grm574W1u-sBzLikldQ");
         assert_eq!(

@@ -648,8 +648,11 @@ impl Music {
         let small = text_size < 16.;
         let header = self.page.header.clone();
         let title = self.page.title.clone();
-        let has_tracks = self.row_items().any(|item| matches!(item, Row::Track(_)));
+        let has_songs = self.row_items().any(|item| item.playable_track().is_some());
         let collection = self.page_collection();
+        let upcoming = collection
+            .as_ref()
+            .is_some_and(|collection| collection.details.upcoming);
         let episode = self.page_episode().cloned();
         let podcast = self.route.is_podcast_show();
         let mut cover = None;
@@ -923,9 +926,9 @@ impl Music {
         let mut actions = div()
             .flex()
             .items_center()
-            .when(!podcast, |actions| actions.flex_wrap())
+            .when(!podcast && !upcoming, |actions| actions.flex_wrap())
             .gap(px(
-                if playlist_shuffle.is_some() || podcast || episode.is_some() {
+                if playlist_shuffle.is_some() || podcast || episode.is_some() || upcoming {
                     16.
                 } else {
                     32.
@@ -961,6 +964,16 @@ impl Music {
                     })),
             );
         }
+        let collection = if upcoming {
+            actions = actions.children(
+                collection
+                    .iter()
+                    .flat_map(|album| self.upcoming_album_buttons(album, cx)),
+            );
+            None
+        } else {
+            collection
+        };
         if let Some(collection) = collection.as_ref() {
             if podcast {
                 let shared = collection.clone();
@@ -1100,7 +1113,7 @@ impl Music {
             };
             actions = actions.child(button);
         }
-        if has_tracks && !podcast && playlist_shuffle.is_none() {
+        if has_songs && !podcast && playlist_shuffle.is_none() {
             actions = actions.child(self.play_all_button(false, cx));
         }
         if let Some(collection) = collection {
@@ -1454,6 +1467,52 @@ impl Music {
                 .playing_page_track()
                 .and_then(|track| track.details.playlist_row.as_ref())
                 .is_some_and(|(source, _)| source.as_ref() == id)
+    }
+
+    /// What the header of an album that isn't out yet offers instead of Play.
+    fn upcoming_album_buttons(
+        &self,
+        album: &Collection,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let theme = self.theme;
+        let fill = gpui::white().opacity(0.1);
+        let round = |id, glyph, label| {
+            icon_button(id, icon(glyph, 24., theme.text), fill, theme)
+                .aria_label(label)
+                .bg(fill)
+                .keyboard_control(theme)
+        };
+        let mix = PlaybackQuery::mix(album).map(|query| {
+            round("album-mix", "mix", "Mix")
+                .queue_press(query.clone(), cx)
+                .on_click(cx.listener(move |view, _, _, cx| view.start_queue(query.clone(), cx)))
+        });
+        let (glyph, label, ink, background) = if self.is_saved(album) {
+            ("bookmark-filled", "Pre-saved", theme.text, fill)
+        } else {
+            ("bookmark", "Pre-save", rgb(0x030303).into(), gpui::white())
+        };
+        let saved = album.clone();
+        let save = icon_button("save-collection", icon(glyph, 24., ink), background, theme)
+            .aria_label(label)
+            .bg(background)
+            .text_color(ink)
+            .keyboard_control(theme)
+            .w(px(166.))
+            .h(px(36.))
+            .gap(px(8.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+            .on_click(cx.listener(move |view, _, _, cx| view.save_collection(saved.clone(), cx)));
+        let shared = album.clone();
+        let share = round("album-share", "menu-share", "Share").on_click(
+            cx.listener(move |view, _, window, cx| view.share_collection(&shared, window, cx)),
+        );
+        mix.into_iter()
+            .chain([save, share])
+            .map(|button| button.flex_shrink_0())
+            .collect()
     }
 
     fn play_all_button(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {

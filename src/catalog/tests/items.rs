@@ -1280,3 +1280,38 @@ fn a_song_without_an_artist_does_not_show_its_length_as_one() {
     assert_eq!(track.artist, "YouTube Music");
     assert_eq!(track.duration, Some(225));
 }
+
+#[test]
+fn an_album_that_is_not_out_yet_offers_its_mix_but_no_play() {
+    let queue = |id| json!({"watchPlaylistEndpoint":{"playlistId":id}});
+    let card = parse_item(&json!({"musicTwoRowItemRenderer":{
+        "title":{"runs":[{"text":"Next"}]},
+        "subtitle":{"runs":[{"text":"Album out Jan 29"}]},
+        "navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_next"}},
+        "thumbnailOverlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":queue("OLAK5uy_next")}}}},
+        "thumbnailOverlays":[{"overlay":{"thumbnailBadgeViewModel":{"text":"Coming soon"}}}],
+        "menu":{"menuRenderer":{"items":[{"menuNavigationItemRenderer":{"icon":{"iconType":"MIX"},"navigationEndpoint":queue("RDAMPLOLAK5uy_next")}}]}},
+    }}))
+    .unwrap();
+    let Item::Collection(card) = card else {
+        panic!("expected an album")
+    };
+    let page = parse_page(
+        &json!({"contents":[{"musicResponsiveHeaderRenderer":{
+            "title":{"runs":[{"text":"Next"}]},
+            "subtitle":{"runs":[{"text":"Upcoming Album"},{"text":" • "},{"text":"2027"}]},
+            "countdownTimer":{"countdownTimerViewModel":{"countdownEndTimestampMs":"1801198800000"}},
+            "buttons":[{"buttonRenderer":{"icon":{"iconType":"MIX"},"navigationEndpoint":queue("RDAMPLOLAK5uy_next")}}],
+        }}]}),
+        "Next",
+    )
+    .unwrap();
+    for details in [&card.details, &page.header.unwrap().collection] {
+        assert!(details.upcoming);
+        assert!(details.play.is_none());
+        assert_eq!(
+            details.mix.as_ref().unwrap().playlist_id(),
+            Some("RDAMPLOLAK5uy_next")
+        );
+    }
+}
