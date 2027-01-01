@@ -21,13 +21,13 @@ from yt_dlp.version import __version__
 REVIEWED_VERSION = "2026.12.12"
 REVIEWED_SHA256 = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
 
-DENO_VERSION = "2.9.8"
-DENO_SHA256 = "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609"
-DENO_SIZE = 41963064
+DENO_VERSION = "2.9.10"
+DENO_SHA256 = "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63"
+DENO_SIZE = 43006120
 # deno-aarch64-apple-darwin.zip, bundled in the macOS app.
-DENO_MACOS_SHA256 = "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e"
+DENO_MACOS_SHA256 = "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85"
 # deno-x86_64-pc-windows-msvc.zip, bundled in the Windows archive.
-DENO_WINDOWS_SHA256 = "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
+DENO_WINDOWS_SHA256 = "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d"
 
 # The cookie jar is capped at 128 KiB when the app reads it from the browser.
 _MAX_CREDENTIALS = 256 * 1024
