@@ -567,10 +567,17 @@ impl DetailList {
         })
     }
 
-    /// The item holding keyboard focus while it is scrolled entirely out of view.
-    pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
-        self.focused_item(window, cx)
-            .filter(|item| !self.shows(*item))
+    /// The item holding keyboard focus while the list's edge cuts it off, unless it is
+    /// too tall to ever show whole.
+    pub(in crate::app) fn cut_off_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+        let viewport = self.state.viewport_bounds();
+        self.focused_item(window, cx).filter(|item| {
+            let fits = self
+                .state
+                .bounds_for_item(*item)
+                .is_some_and(|bounds| bounds.size.height <= viewport.size.height);
+            fits || !self.shows(*item)
+        })
     }
 
     pub(in crate::app) fn retain_episode_focus(&mut self, window: &Window) {

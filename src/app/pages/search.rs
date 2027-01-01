@@ -196,13 +196,15 @@ impl Music {
                         .group_hover("featured-row", |style| style.mr(px(36.))),
                 )
                 .child(menu);
-            related.push(if song {
+            let row = if song {
                 self.song_row_click(row, id, cx)
             } else {
                 row.role(Role::Link)
                     .page_link(self.row_route(id), cx)
                     .on_click(cx.listener(move |view, _, _, cx| view.play_item(id, cx)))
-            });
+            };
+            let row = div().w_full().child(row);
+            related.push(self.reveal_on_tab(("featured-row-focus", id), row, window, cx));
         }
         // Without related songs the web lays the card out as one 132px row:
         // art, text, then the actions and the end control.
@@ -501,6 +503,23 @@ impl Music {
                         .child(end),
                 )
         };
+        let card =
+            card.bg(gpui::white().opacity(0.1))
+                .rounded(px(8.))
+                .when(!related.is_empty(), |card| {
+                    if stacked {
+                        card.rounded_b(px(0.))
+                    } else {
+                        card.rounded_r(px(0.))
+                    }
+                });
+        let card = if stacked {
+            let card = div().w_full().child(card.w_full());
+            self.reveal_on_tab(("featured-card-focus", shelf), card, window, cx)
+                .into_any_element()
+        } else {
+            card.into_any_element()
+        };
         // The web lays the result over its own art, blurred by 60px at 70%
         // under a gradient to black, then lightens the card by 10% and the
         // related songs by 5%. Both halves pad 16px, so they split evenly.
@@ -531,18 +550,7 @@ impl Music {
             )))
             .flex()
             .when(stacked, |panel| panel.flex_col())
-            .child(
-                card.bg(gpui::white().opacity(0.1))
-                    .rounded(px(8.))
-                    .when(!related.is_empty(), |card| {
-                        if stacked {
-                            card.rounded_b(px(0.))
-                        } else {
-                            card.rounded_r(px(0.))
-                        }
-                    })
-                    .when(stacked, |card| card.flex_none().w_full()),
-            )
+            .child(card)
             .when(!related.is_empty(), |body| {
                 body.child(
                     div()

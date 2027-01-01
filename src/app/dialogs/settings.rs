@@ -539,22 +539,7 @@ impl Music {
         let Some(bounds) = scroll.bounds_for_item(row) else {
             return false;
         };
-        let bounds = bounds.dilate(FOCUS_RING);
-        let view = scroll.bounds();
-        let offset = scroll.offset();
-        let (top, bottom) = (bounds.top() + offset.y, bounds.bottom() + offset.y);
-        let shift = if top < view.top() {
-            view.top() - top
-        } else if bottom > view.bottom() {
-            (view.bottom() - bottom).max(view.top() - top)
-        } else {
-            return false;
-        };
-        scroll.set_offset(point(
-            offset.x,
-            (offset.y + shift).clamp(-scroll.max_offset().y, px(0.)),
-        ));
-        true
+        reveal_in_column(scroll, bounds.dilate(FOCUS_RING) + scroll.offset())
     }
 
     /// An About row that opens `url` in the browser, the `control`th About tab stop.

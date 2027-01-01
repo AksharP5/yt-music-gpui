@@ -3627,7 +3627,9 @@ fn tab_carries_on_from_a_focused_row_that_scrolled_away() -> anyhow::Result<()> 
         let hidden = |cx: &mut gpui::AsyncApp| {
             window
                 .update(cx, |view, window, cx| {
-                    view.detail_list.hidden_focus(window, cx)
+                    let list = &view.detail_list;
+                    list.focused_item(window, cx)
+                        .filter(|item| !list.shows(*item))
                 })
                 .unwrap()
         };
@@ -4519,6 +4521,61 @@ fn tab_walks_rows_below_and_above_the_screen() -> anyhow::Result<()> {
     })
 }
 
+/// In a window too short for a page's header, Tab scrolls to the header's buttons and then
+/// past the shelf's heading, which has no Tab stop, to its songs.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_walks_a_header_taller_than_the_window() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        for (id, header, rows) in [
+            ("MPREbshort", "musicResponsiveHeaderRenderer", 1),
+            ("UCshort", "musicImmersiveHeaderRenderer", 2),
+        ] {
+            ui.update(|view, window, cx| {
+                window.resize(gpui::size(gpui::px(1100.), gpui::px(300.)));
+                let mut short = page(8, false);
+                short.shelves[0].title = "Songs".into();
+                let parsed = crate::catalog::parse_page(
+                    &serde_json::json!({"header":{header:{
+                        "title":{"simpleText":"Title"}
+                    }},"contents":[]}),
+                    "Title",
+                )
+                .unwrap();
+                short.header = parsed.header;
+                short.header.as_mut().unwrap().thumbnail = Some("https://yt3.test/art".into());
+                short.description = "Words ".repeat(200);
+                view.navigate(Route::Browse(BrowseLink::new(id, "Title")), cx);
+                reply(view, short, cx);
+            });
+            ui.frame().await;
+            for _ in 0..30 {
+                ui.key("tab").await;
+                ui.frame().await;
+                if ui.update(|view, window, cx| view.detail_list.focused_item(window, cx).is_some())
+                {
+                    break;
+                }
+            }
+            ui.update(|view, window, cx| {
+                let list = &view.detail_list;
+                assert_eq!(list.focused_item(window, cx), Some(0), "{id}");
+                let header = list.state.bounds_for_item(0).unwrap();
+                let viewport = list.state.viewport_bounds();
+                assert!(header.size.height > viewport.size.height, "{id}");
+                assert!(
+                    header.bottom() < viewport.bottom() + gpui::px(40.),
+                    "Tab must scroll to the buttons of {id}: {header:?} in {viewport:?}"
+                );
+            });
+            walk_rows(ui.window, ui.cx, "tab", rows + 2).await;
+            walk_rows(ui.window, ui.cx, "shift-tab", 0).await;
+        }
+    })
+}
+
 /// Presses the key until focus reaches the page list's item, checking that every step
 /// stays on the list and moves the right way.
 async fn walk_rows(
@@ -4594,12 +4651,14 @@ fn guest_like_edits_keep_keyboard_focus_on_the_same_song() -> anyhow::Result<()>
         });
         ui.frame().await;
         ui.update(|view, window, cx| {
-            assert_eq!(view.detail_list.hidden_focus(window, cx), Some(1));
+            assert_eq!(view.detail_list.focused_item(window, cx), Some(1));
+            assert!(!view.detail_list.shows(1));
             view.toggle_like(&song, cx);
         });
         ui.frame().await;
         ui.update(|view, window, cx| {
-            assert_eq!(view.detail_list.hidden_focus(window, cx), Some(0));
+            assert_eq!(view.detail_list.focused_item(window, cx), Some(0));
+            assert!(!view.detail_list.shows(0));
             assert!(focused.is_focused(window));
         });
     })

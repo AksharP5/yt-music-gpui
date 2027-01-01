@@ -413,6 +413,24 @@ pub(in crate::app) fn reveal_in_strip(scroll: &ScrollHandle, index: usize, inset
     ));
 }
 
+/// Scrolls a vertical scroller to show `shown`, bounds on screen, and whether it had to.
+pub(in crate::app) fn reveal_in_column(scroll: &ScrollHandle, shown: Bounds<Pixels>) -> bool {
+    let view = scroll.bounds();
+    let shift = if shown.top() < view.top() {
+        view.top() - shown.top()
+    } else if shown.bottom() > view.bottom() {
+        (view.bottom() - shown.bottom()).max(view.top() - shown.top())
+    } else {
+        return false;
+    };
+    let offset = scroll.offset();
+    scroll.set_offset(point(
+        offset.x,
+        (offset.y + shift).clamp(-scroll.max_offset().y, px(0.)),
+    ));
+    true
+}
+
 /// The focused control, when the keyboard has moved focus since `key` was last drawn. Scrolling
 /// it into view only then lets the wheel and arrows move on from it.
 pub(in crate::app) fn keyboard_focus_moved(
@@ -542,7 +560,8 @@ pub(super) struct PendingDetailTabs {
     list_id: usize,
     focus: FocusHandle,
     directions: VecDeque<bool>,
-    reveal: Option<usize>,
+    /// The item last brought into view for the first of `directions`.
+    revealed: Option<usize>,
 }
 
 impl PendingDetailTabs {
@@ -564,10 +583,10 @@ impl Music {
             pending.directions.push_back(reverse);
             return;
         }
-        let Some(item) = self.detail_tab_reveal(reverse, window, cx) else {
+        if self.detail_tab_reveal(reverse, window, cx).is_none() {
             self.step_keyboard_focus(reverse, window, cx);
             return;
-        };
+        }
         let Some(focus) = window.focused(cx) else {
             return;
         };
@@ -579,7 +598,7 @@ impl Music {
             list_id: self.list_id,
             focus,
             directions: VecDeque::from([reverse]),
-            reveal: Some(item),
+            revealed: None,
         });
     }
 
@@ -602,10 +621,20 @@ impl Music {
         let Some(&reverse) = pending.directions.front() else {
             return;
         };
-        if let Some(item) = pending.reveal.take() {
-            self.reveal_detail_tab_origin(item, reverse);
+        // A revealed heading has no Tab stops, so keep going until Tab finds one.
+        let reveal = self
+            .detail_tab_reveal(reverse, window, cx)
+            .filter(|(_, next)| match pending.revealed {
+                Some(last) if reverse => *next < last,
+                Some(last) => *next > last,
+                None => true,
+            });
+        if let Some((item, next)) = reveal {
+            self.reveal_detail_tab_origin(item, next);
+            pending.revealed = Some(next);
             cx.notify();
         } else {
+            pending.revealed = None;
             pending.directions.pop_front();
             self.step_keyboard_focus(reverse, window, cx);
             if pending.directions.is_empty() {
@@ -615,62 +644,70 @@ impl Music {
                 return;
             };
             pending.focus = focus;
-            pending.reveal = self.detail_tab_reveal(pending.directions[0], window, cx);
         }
         // Draw the revealed rows, or the newly focused row's controls, before the next step.
         self.pending_detail_tabs = Some(pending);
         Self::schedule_detail_tab(window, cx);
     }
 
-    /// The detail list item to bring into view before Tab moves on from it: one holding
-    /// focus that has scrolled away, or one Tab is about to leave while the next item in
-    /// Tab's direction is off screen. GPUI's list gives Tab stops only to the items it
-    /// renders, so stepping on from either would skip the rest of the page.
-    fn detail_tab_reveal(&self, reverse: bool, window: &mut Window, cx: &mut App) -> Option<usize> {
+    /// The detail list item holding focus and the next one in Tab's direction, when both
+    /// must come into view before Tab moves on: the focused item has scrolled away, or Tab
+    /// is about to leave the visible items with more of the list off screen. GPUI's list
+    /// gives Tab stops only to the items it renders, so stepping on from either would skip
+    /// the rest of the page.
+    fn detail_tab_reveal(
+        &self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(usize, usize)> {
         let list = &self.detail_list;
         let item = list.focused_item(window, cx)?;
-        if !list.shows(item) {
-            return Some(item);
-        }
-        let next = if reverse {
-            item.checked_sub(1)?
-        } else {
-            item + 1
+        let beyond = |item: usize| {
+            if reverse {
+                item.checked_sub(1)
+            } else {
+                Some(item + 1).filter(|next| *next < list.state.item_count())
+            }
         };
-        if next >= list.state.item_count() || list.shows(next) {
-            return None;
+        if !list.shows(item) {
+            return Some((item, beyond(item).unwrap_or(item)));
         }
-        // Whether Tab leaves the item is up to the stops GPUI rendered, so try the step.
+        let hidden = std::iter::successors(beyond(item), |item| beyond(*item))
+            .find(|next| !list.shows(*next))?;
+        // Whether Tab leaves the visible items is up to the stops GPUI rendered, so try the
+        // step.
         let focused = window.focused(cx)?;
         if reverse {
             window.focus_prev(cx);
         } else {
             window.focus_next(cx);
         }
-        let leaves = list.focused_item(window, cx) != Some(item);
+        let stays = list.focused_item(window, cx).is_some_and(|landed| {
+            if reverse {
+                landed <= item
+            } else {
+                landed >= item
+            }
+        });
         window.focus(&focused, cx);
-        leaves.then_some(item)
+        (!stays).then_some((item, hidden))
     }
 
-    fn reveal_detail_tab_origin(&self, item: usize, reverse: bool) {
+    fn reveal_detail_tab_origin(&self, item: usize, next: usize) {
         // GPUI paints a focused row that has scrolled away after the visible ones. Bring
-        // it and its neighbour back into the rendered Tab order before moving focus.
+        // it and the next one back into the rendered Tab order before moving focus.
         let list = &self.detail_list;
         list.state.scroll_to_reveal_item(item);
-        let adjacent = if reverse {
-            item.checked_sub(1)
-        } else {
-            (item + 1 < list.state.item_count()).then_some(item + 1)
-        };
-        let Some(adjacent) = adjacent.filter(|index| !list.shows(*index)) else {
+        if list.shows(next) {
             return;
-        };
-        list.state.scroll_to_reveal_item(adjacent);
+        }
+        list.state.scroll_to_reveal_item(next);
         if list.shows(item) {
             return;
         }
         // Too tall to fit on screen together: meet them in the middle of it.
-        let upper = item.min(adjacent);
+        let upper = item.min(next);
         list.state.scroll_to(ListOffset {
             item_ix: upper,
             offset_in_item: px(0.),
@@ -683,6 +720,42 @@ impl Music {
             item_ix: upper,
             offset_in_item: (height - list.state.viewport_bounds().size.height / 2.).max(px(0.)),
         });
+    }
+
+    /// Scrolls the page to show all of `group` when Tab lands on one of its controls, for
+    /// parts of a header or card that can be taller than the window.
+    pub(in crate::app) fn reveal_on_tab(
+        &self,
+        id: impl Into<ElementId>,
+        group: Div,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let id = id.into();
+        let focus = window
+            .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let reveal = keyboard_focus_moved(id, window, cx)
+            .is_some_and(|target| focus.contains(&target, window));
+        // A header beside the songs scrolls on its own. One above them scrolls with the list.
+        let column =
+            (!self.detail_list.inline_header).then(|| self.collection_header_scroll.clone());
+        group.track_focus(&focus).when(reveal, |group| {
+            group.on_children_prepainted(move |parts, window, _| {
+                let Some(area) = parts.into_iter().reduce(|area, part| area.union(&part)) else {
+                    return;
+                };
+                let area = area.dilate(px(8.));
+                let Some(column) = &column else {
+                    window.request_autoscroll(area);
+                    return;
+                };
+                if reveal_in_column(column, area) {
+                    window.request_animation_frame();
+                }
+            })
+        })
     }
 
     fn step_keyboard_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -744,7 +817,7 @@ impl Music {
             self.reveal_episode_focus(window, cx);
         }
         // Request this once per keypress so the wheel can still move the card away.
-        if self.collection_grid() && self.detail_list.focused_item(window, cx).is_some() {
+        if self.detail_list.focused_item(window, cx).is_some() {
             self.detail_list.reveal_card = window.focused(cx);
         }
         // The selection toolbar can cover a row that still has Tab stops.
@@ -752,7 +825,7 @@ impl Music {
         let reveal = if selecting {
             self.detail_list.focused_item(window, cx)
         } else {
-            self.detail_list.hidden_focus(window, cx)
+            self.detail_list.cut_off_focus(window, cx)
         };
         if let Some(item) = reveal {
             let list = &self.detail_list.state;
