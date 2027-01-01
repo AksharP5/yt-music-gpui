@@ -26,6 +26,8 @@ pub(crate) use mpv::release_freed_memory;
 pub(crate) const NO_AUDIO_OUTPUT: &str =
     "No audio output is available. Check your sound settings, then press Play.";
 mod native;
+#[cfg(target_os = "linux")]
+mod sound_server;
 mod stats;
 mod stream;
 mod volume;
