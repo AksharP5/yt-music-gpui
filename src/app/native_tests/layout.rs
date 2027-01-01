@@ -130,26 +130,32 @@ fn wide_carousel_cards_start_where_the_web_places_them() -> anyhow::Result<()> {
             cx.notify();
         });
         ui.hover(point(px(2.), px(2.))).await;
-        // Compare physical pixels so a one-pixel drift on the last card still fails.
-        // The web fits six 224 2/3 px cards, 24 px apart, starting at x = 346.
-        let (image, sample_x, expected) = ui.update(|_, window, _| {
-            let device = |x| super::device_pixel(window, x);
-            let starts: [u32; 6] =
-                std::array::from_fn(|i| device(346.) + device(i as f32 * (224. + 2. / 3. + 24.)));
-            (capture(window, "wide-carousel-cards"), device(400.), starts)
-        });
-        let green = |x: u32, y: u32| {
-            let pixel = image.get_pixel(x, y);
-            pixel[0] < 40 && pixel[1] > 240 && pixel[2] < 40
-        };
-        let y = (0..image.height())
-            .find(|&y| green(sample_x, y))
-            .expect("the first card's artwork should be drawn")
-            + 60;
-        let starts: Vec<_> = (1..image.width())
-            .filter(|&x| green(x, y) && !green(x - 1, y))
-            .collect();
-        assert_eq!(starts, expected);
+        for zoom in ["ctrl-0", "ctrl--"] {
+            ui.key(zoom).await;
+            ui.update(|_, win, _| win.resize(size(px(1920.), px(900.))));
+            ui.frame().await;
+            // Compare physical pixels so a one-pixel drift on the last card still fails.
+            // The web fits six 224 2/3 px cards, 24 px apart, starting at x = 346.
+            let (image, sample_x, expected) = ui.update(|_, window, _| {
+                let device = |x| super::device_pixel(window, x);
+                let starts: [u32; 6] = std::array::from_fn(|i| {
+                    device(346.) + device(i as f32 * (224. + 2. / 3. + 24.))
+                });
+                (capture(window, "wide-carousel-cards"), device(400.), starts)
+            });
+            let green = |x: u32, y: u32| {
+                let pixel = image.get_pixel(x, y);
+                pixel[0] < 40 && pixel[1] > 240 && pixel[2] < 40
+            };
+            let y = (0..image.height())
+                .find(|&y| green(sample_x, y))
+                .expect("the first card's artwork should be drawn")
+                + 60;
+            let starts: Vec<_> = (1..image.width())
+                .filter(|&x| green(x, y) && !green(x - 1, y))
+                .collect();
+            assert_eq!(starts, expected, "{zoom}");
+        }
     })
 }
 

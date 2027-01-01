@@ -2151,14 +2151,14 @@ impl Music {
             .take(grid.columns)
             .map(Row::into_item)
             .collect::<Vec<_>>();
-        // A share of the row, not a pixel width, so a fractional card width
+        // Shares of the row, not pixels, so a fractional card width or gap
         // doesn't round and push later columns off the web's positions.
         let share = grid.width / grid.layout.column;
         div()
             .w_full()
             .flex()
             .items_start()
-            .gap(px(grid.gap))
+            .gap_x(relative(grid.gap / grid.layout.column))
             .children(items.into_iter().enumerate().map(|(column, item)| {
                 let index = first + column;
                 let card = if grid.shelf == ShelfLayout::Episodes {
