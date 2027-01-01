@@ -2329,6 +2329,9 @@ fn skipping_to_an_unprepared_song_offline_keeps_the_offline_page_and_retry() -> 
             );
             let request = take_page_request(view);
             deliver_page(view, request, Err("Connection refused".into()), cx);
+            view.library
+                .queue
+                .replace(crate::app::sync::tests::page(1, false).tracks(), 0);
             view.back_online(cx);
             assert!(
                 view.error.is_none(),
@@ -2341,6 +2344,10 @@ fn skipping_to_an_unprepared_song_offline_keeps_the_offline_page_and_retry() -> 
             assert!(
                 view.playback == crate::app::Playback::Stopped,
                 "The connection's return must not start playback"
+            );
+            assert!(
+                view.watch_pending.is_some(),
+                "Back Online must load the details the song missed"
             );
             reply(view, page("Explore recovered", "explore-tail"), cx);
             assert_eq!(view.page.title, "Explore recovered");
