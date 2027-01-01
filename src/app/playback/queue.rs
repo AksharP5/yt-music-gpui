@@ -1305,8 +1305,38 @@ impl Music {
         if self.filtering_queue() || self.replacing_queue() {
             self.library.queue.additions.get_or_insert_default();
         }
+        let tracks: Vec<Arc<Track>> = tracks.into_iter().map(Into::into).collect();
+        self.load_lengths(&tracks, cx);
         self.library.queue.add(place, tracks);
         self.queue_changed(cx);
+    }
+
+    fn load_lengths(&self, tracks: &[Arc<Track>], cx: &mut Context<Self>) {
+        let ids: Vec<_> = tracks
+            .iter()
+            .filter(|track| track.duration.is_none())
+            .map(|track| track.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let session = self.account.as_ref().map(|account| account.session.clone());
+        let load = cx.background_executor().spawn(async move {
+            Catalog::new().and_then(|catalog| catalog.for_session(session).song_lengths(&ids))
+        });
+        cx.spawn(async move |view, cx| {
+            // The songs still play without their lengths.
+            let Ok(lengths) = load.await else { return };
+            let _ = view.update(cx, |view, cx| {
+                view.library.queue.update_tracks(
+                    |track| track.duration.is_none() && lengths.contains_key(&track.id),
+                    |track| track.duration = lengths.get(&track.id).copied(),
+                );
+                view.save();
+                view.notify_playback(cx);
+            });
+        })
+        .detach();
     }
 
     /// Load every song of an album or playlist, as the web does before

@@ -258,6 +258,12 @@ impl Catalog {
         )
     }
 
+    /// Song lengths by video ID. Home and Search list songs without them.
+    pub(crate) fn song_lengths(&self, ids: &[String]) -> Result<HashMap<String, u64>> {
+        let response = self.request("music/get_queue", json!({"videoIds": ids}))?;
+        Ok(parse_song_lengths(&response))
+    }
+
     pub fn watch_more(&self, continuation: &WatchContinuation) -> Result<WatchPage> {
         let same_session = match (&self.session, &continuation.session) {
             (None, None) => true,
@@ -319,6 +325,16 @@ fn playlist_row(item: &Value) -> Option<&Value> {
             "/playlistPanelVideoWrapperRenderer/primaryRenderer/playlistPanelVideoRenderer",
         )
     })
+}
+
+fn parse_song_lengths(response: &Value) -> HashMap<String, u64> {
+    entries(&response["queueDatas"])
+        .filter_map(|queued| playlist_row(&queued["content"]))
+        .filter_map(|row| {
+            let length = duration(&text(&row["lengthText"]))?;
+            Some((row["videoId"].as_str()?.to_owned(), length))
+        })
+        .collect()
 }
 
 fn counterpart_rows(wrapper: &Value) -> impl Iterator<Item = &Value> {
@@ -1385,6 +1401,27 @@ mod tests {
         let selected = parse_counterpart_watch(&response, "abcdefghijk");
         assert_eq!(selected.current_index, Some(0));
         assert!(selected.alternatives.is_none());
+    }
+
+    #[test]
+    fn song_lengths_cover_plain_and_paired_rows_and_skip_live_streams() {
+        let mut song = row("abcdefghijk", false);
+        song["playlistPanelVideoRenderer"]["lengthText"] = json!({"runs":[{"text":"3:43"}]});
+        let mut paired = media_wrapper(row("lmnopqrstuv", false), row("bcdefghijkl", false));
+        paired["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"]
+            ["lengthText"] = json!({"runs":[{"text":"1:02:03"}]});
+        let mut live = row("cdefghijklm", false);
+        live["playlistPanelVideoRenderer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("lengthText");
+        let response = json!({"queueDatas":[
+            {"content":song}, {"content":paired}, {"content":live}
+        ]});
+        assert_eq!(
+            parse_song_lengths(&response),
+            HashMap::from([("abcdefghijk".into(), 223), ("lmnopqrstuv".into(), 3723)])
+        );
     }
 
     #[test]
