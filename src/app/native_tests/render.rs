@@ -6513,12 +6513,26 @@ fn cached_chrome_keeps_scrollbar_and_guide_in_sync() -> Result<()> {
                 // header without touching any song row, verify zero idle redraws, and drag
                 // the scrollbar thumb cleanly deep into Liked Music.
                 for collapsed in [true, false] {
-                    ui.update(|music, _, cx| {
+                    let (first, frame) = async_channel::bounded(1);
+                    ui.update(|music, window, cx| {
                         music.detail_list.state.scroll_to_reveal_item(0);
                         music.sidebar_collapsed = collapsed;
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |window, _| {
+                                let image = logical_capture(window, "guide-width-change");
+                                first.try_send(image).unwrap();
+                            });
+                        });
                         cx.notify();
                     });
-                    ui.frame().await;
+                    let image = frame.recv().await.unwrap();
+                    let thumb = (0..image.height())
+                        .filter(|&y| image.get_pixel(image.width() - 5, y)[0] > 128)
+                        .count();
+                    assert!(
+                        (16..100).contains(&thumb),
+                        "200 songs should keep a short thumb on the first frame, got {thumb}px"
+                    );
                     ui.frame().await;
                     ui.frame().await;
 

@@ -82,6 +82,8 @@ impl Step {
 pub(in crate::app) struct ScrollAreas {
     /// The page, or the player page's open tab.
     pub(in crate::app) page: Option<Scroller>,
+    /// The page list has yet to measure rows at its new width.
+    pub(in crate::app) page_resizing: bool,
     /// A stacked album or playlist header taller than the window, which scrolls on its own.
     pub(in crate::app) header: Option<Scroller>,
 }
@@ -621,7 +623,14 @@ fn scrollbar(
                 Surface::Dialog => false,
             };
             let now = Instant::now();
-            let (offset, max) = scroller.position();
+            // During a resize GPUI counts only the rows it just drew. Keep the
+            // thumb in place until the rest of this list has height estimates.
+            let (offset, max) =
+                if spans_window && visit == bar.visit && music.scroll_areas.page_resizing {
+                    (bar.offset, bar.max)
+                } else {
+                    scroller.position()
+                };
             // A scroll shows the thumb. A new page, or more rows arriving, doesn't.
             if offset != bar.offset && max == bar.max && visit == bar.visit {
                 bar.scrolled = Some(now);
