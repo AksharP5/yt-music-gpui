@@ -11,11 +11,16 @@ const STALL: Duration = Duration::from_secs(3);
 /// After a longer wait the song comes back paused, so music never starts unexpectedly.
 const RESUME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
+/// Counts time the computer spent asleep, which `Instant` and timers leave out.
+fn waited(since: SystemTime) -> Duration {
+    since.elapsed().unwrap_or_default()
+}
+
 pub(in crate::app) enum Outage {
     /// This playback goes on once YouTube can be reached.
     Waiting {
         track_id: u64,
-        since: Instant,
+        since: SystemTime,
         _pause: Task<()>,
     },
     /// This playback started again after an outage. Another failed connection ends it.
@@ -79,7 +84,7 @@ impl Music {
             return;
         }
         if !reachable {
-            self.wait_for_connection(track_id, Instant::now(), cx);
+            self.wait_for_connection(track_id, SystemTime::now(), cx);
         } else if matches!(self.playback, Playback::Loaded { .. })
             && self.progressed_since_retry(self.position)
         {
@@ -100,19 +105,21 @@ impl Music {
     pub(in crate::app) fn wait_for_connection(
         &mut self,
         track_id: u64,
-        since: Instant,
+        since: SystemTime,
         cx: &mut Context<Self>,
     ) {
         // mpv can recover on its own before the next connection check. Pause
         // the open stream at the deadline, even if we never have to reload it.
-        let deadline = cx
-            .background_executor()
-            .timer(RESUME_LIMIT.saturating_sub(since.elapsed()));
         self.outage = Some(Outage::Waiting {
             track_id,
             since,
             _pause: cx.spawn(async move |view, cx| {
-                deadline.await;
+                while let left = RESUME_LIMIT.saturating_sub(waited(since))
+                    && !left.is_zero()
+                {
+                    let check = left.min(Duration::from_secs(5));
+                    cx.background_executor().timer(check).await;
+                }
                 let _ = view.update(cx, |view, cx| {
                     if view.active_id == Some(track_id) && !view.playback.is_paused() {
                         view.toggle_play(cx);
@@ -125,7 +132,7 @@ impl Music {
     }
 
     /// When this playback began to wait for the connection, if it does.
-    pub(super) fn waiting_since(&self, playback: u64) -> Option<Instant> {
+    pub(super) fn waiting_since(&self, playback: u64) -> Option<SystemTime> {
         match self.outage {
             Some(Outage::Waiting {
                 track_id, since, ..
@@ -141,7 +148,7 @@ impl Music {
                 intent,
                 failed_at: Some(failed_at),
             }) = &mut self.pending_advance
-                && failed_at.elapsed() > RESUME_LIMIT
+                && waited(*failed_at) > RESUME_LIMIT
             {
                 intent.playback = intent.playback.with_pause(true);
             }
@@ -150,7 +157,7 @@ impl Music {
         let Some(since) = self.active_id.and_then(|id| self.waiting_since(id)) else {
             return;
         };
-        if since.elapsed() > RESUME_LIMIT {
+        if waited(since) > RESUME_LIMIT {
             self.playback = self.playback.with_pause(true);
         }
         match self.reload_stream() {

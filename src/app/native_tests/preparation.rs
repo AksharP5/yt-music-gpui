@@ -12,7 +12,7 @@ use std::{
     cell::Cell,
     fs,
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[test]
@@ -509,7 +509,7 @@ fn the_sleep_timer_stops_at_the_end_of_the_track_and_pauses_when_time_is_up() ->
                     natural: true,
                     playback: Playback::loading(false),
                 },
-                failed_at: Some(Instant::now()),
+                failed_at: Some(SystemTime::now()),
             });
             view.set_sleep_timer(SleepChoice::Minutes(5), cx);
             view.sleep_minute(0, cx);
