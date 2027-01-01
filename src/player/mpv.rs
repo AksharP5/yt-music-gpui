@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use super::sound_server::SoundServer;
 use super::stream::ResolvedStream;
 use super::{AudioDevice, PlayOptions, PlaybackSpeed, PlayerEvent, PlayerOptions};
 use crate::os::{AsWaitable, IpcStream, Waitable, Waker};
@@ -403,6 +405,10 @@ impl MpvCore {
         connection.command(json!(["observe_property", 0, "seekable"]), None)?;
         if watch_audio_devices {
             connection.command(observe_audio_devices(), None)?;
+        }
+        #[cfg(target_os = "linux")]
+        for observer in SoundServer::observers() {
+            connection.command(observer, None)?;
         }
         #[cfg(target_os = "macos")]
         connection.command(json!(["observe_property", 8, "video-params"]), None)?;
@@ -888,6 +894,8 @@ pub(super) struct PlaybackState {
     pub(super) last_buffered: Option<EmittedBuffered>,
     pub(super) buffered: Option<f64>,
     pub(super) cue: Option<std::ops::Range<f64>>,
+    #[cfg(target_os = "linux")]
+    pub(super) sound_server: SoundServer,
 }
 
 /// glibc and macOS libmalloc keep freed memory resident, so the decoder and
@@ -1884,6 +1892,10 @@ impl PlaybackState {
             {
                 let _ = events.send_blocking(PlayerEvent::Speed(speed));
             }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.sound_server.property_change(value) {
             return;
         }
         if value["name"] == "audio-device-list" {

@@ -384,6 +384,7 @@ pub(super) fn run(
         let stats_due = actor.read_stats();
         let trim_due = actor.release_video_memory();
         let video_due = actor.check_video()?;
+        let sound_due = actor.reconnect_sound()?;
         let deadline = actor
             .resolver
             .deadline()
@@ -394,6 +395,7 @@ pub(super) fn run(
             .chain(stats_due)
             .chain(trim_due)
             .chain(video_due)
+            .chain(sound_due)
             .min();
         if actor.connection.has_message() {
             if actor.state.read_messages(&mut actor.connection, events)? {
@@ -1333,6 +1335,20 @@ impl Actor<'_> {
             .events
             .send_blocking(PlayerEvent::Stats(Box::new(stats)));
         Some(poll.due)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reconnect_sound(&mut self) -> Result<Option<Instant>> {
+        self.state
+            .sound_server
+            .reconnect(Instant::now(), |command| {
+                self.connection.command(command, None)
+            })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn reconnect_sound(&mut self) -> Result<Option<Instant>> {
+        Ok(None)
     }
 
     /// When a prepared or paused stream next needs a fresh URL. Expiry is
