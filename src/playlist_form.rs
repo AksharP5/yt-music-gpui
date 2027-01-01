@@ -74,6 +74,11 @@ impl PlaylistForm {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub fn title(&self, cx: &App) -> String {
+        self.title.read(cx).value().to_owned()
+    }
+
     fn save(&self, cx: &mut Context<Self>) {
         let title = self.title.read(cx).value().trim().to_owned();
         if title.is_empty() {

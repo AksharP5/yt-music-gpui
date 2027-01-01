@@ -29,6 +29,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 const MAX_ARCHIVE_DOWNLOAD_BYTES: usize = 150_000_000;
@@ -794,6 +795,16 @@ fn verify_installed_binary(path: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
+static REPLACING_FILES: Mutex<()> = Mutex::new(());
+
+/// Waits for an update that is replacing the installed files, so quitting can't leave the
+/// new helpers beside the old app. No other update starts while the guard lives.
+pub fn finish_staged_update() -> MutexGuard<'static, ()> {
+    REPLACING_FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 fn apply_staged_files(
     paths: &InstallPaths,
     mut unpacked: BTreeMap<String, Vec<u8>>,
@@ -801,6 +812,7 @@ fn apply_staged_files(
     original_manifest_raw: &[u8],
     write_fn: WriteFileFn<'_>,
 ) -> Result<()> {
+    let _replacing = finish_staged_update();
     let bin_path = paths.target("yt-music-gpui")?;
     verify_installed_binary(bin_path, manifest)?;
 
@@ -1085,7 +1097,7 @@ mod tests {
     use flate2::{Compression, write::GzEncoder};
     use std::collections::HashMap;
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     fn v(major: u64, minor: u64, patch: u64) -> Version {
@@ -1702,6 +1714,41 @@ mod tests {
         atomic_write_safe(&bin, b"custom-user-binary", 0o755).unwrap();
         let err = install_release_with(&paths, v(0, 2, 54), &mut hooks).unwrap_err();
         assert!(err.to_string().contains("modified outside the installer"));
+    }
+
+    #[test]
+    fn quitting_waits_until_an_update_has_replaced_every_file() {
+        let (_root, paths, bin) = setup_fake_home(b"old helper", "2.9.8");
+        let helper = paths.target("yt-dlp").unwrap();
+        let (mut manifest, original) = load_and_validate_manifest(&paths).unwrap();
+        let staged = BTreeMap::from([
+            ("yt-dlp".into(), b"new helper".to_vec()),
+            ("yt-music-gpui".into(), b"new binary".to_vec()),
+        ]);
+        let (helper_written, quit) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                apply_staged_files(
+                    &paths,
+                    staged,
+                    &mut manifest,
+                    &original,
+                    &mut |path, data, mode| {
+                        let dir = replace_file(path, data, mode)?;
+                        if path == helper {
+                            helper_written.send(())?;
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        Ok(dir)
+                    },
+                )
+                .unwrap();
+            });
+            quit.recv().unwrap();
+            let _updated = finish_staged_update();
+            assert_eq!(fs::read(&bin).unwrap(), b"new binary");
+        });
     }
 
     #[test]

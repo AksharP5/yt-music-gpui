@@ -1250,6 +1250,10 @@ impl Music {
                 let mut mutation = *mutation;
                 let key = mutation.key();
                 let mut waiting = self.pending_mutations.remove(&key).unwrap_or_default();
+                let edits_details = |edit: &Mutation| matches!(edit, Mutation::EditPlaylist { .. });
+                if edits_details(&mutation) && !waiting.iter().any(edits_details) {
+                    self.sync.unconfirmed_details.remove(&key);
+                }
                 // Until the reply the bookmark still offers the same action. A
                 // rejected edit should wait for a new click before retrying.
                 if let Mutation::CollectionLibrary { save, .. } = &mutation {
@@ -1259,7 +1263,11 @@ impl Music {
                         waiting.pop_front();
                     }
                 }
-                if matches!(mutation, Mutation::RateSong { .. }) {
+                // A newer rating still to send would take the failed one on screen for the
+                // one to go back to, should it fail as well.
+                let superseded =
+                    result.is_err() && waiting.iter().any(|next| requested_rating(next).is_some());
+                if matches!(mutation, Mutation::RateSong { .. }) && !superseded {
                     self.finish_rating(&key, result.is_err());
                 }
                 match result {
@@ -1452,6 +1460,7 @@ impl Music {
                         self.pending_mutations.insert(key, waiting);
                     } else {
                         self.finish_rating(&key, true);
+                        self.sync.unconfirmed_details.remove(&key);
                     }
                 }
             }

@@ -1157,6 +1157,16 @@ fn a_playlist_rename_is_applied_after_the_form_closes() -> anyhow::Result<()> {
                 "Saving closes the form before acknowledgement"
             );
             check_playlist(view, OLD_TITLE);
+            view.playlist_form(true, Vec::new(), window, cx);
+            let Some(crate::app::Overlay::PlaylistForm { form }) = view.overlay_kind() else {
+                panic!("Edit playlist opens the form again")
+            };
+            assert_eq!(
+                form.read(cx).title(cx),
+                NEW_TITLE,
+                "Saving again before the reply must not bring the old title back"
+            );
+            view.close_overlay(window, cx);
             confirm(view, window, *mutation, cx);
         });
         ui.frame().await;

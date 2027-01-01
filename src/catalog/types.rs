@@ -583,6 +583,9 @@ pub struct CollectionDetails {
     pub pinned: bool,
     #[serde(skip)]
     pub new_release: bool,
+    /// An album that isn't out yet, of which only a mix plays.
+    #[serde(skip)]
+    pub upcoming: bool,
     #[serde(skip)]
     pub wide_thumbnail: bool,
     #[serde(skip)]

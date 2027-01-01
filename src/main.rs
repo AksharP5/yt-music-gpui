@@ -323,6 +323,8 @@ fn main() {
     shutdown::finished();
     #[cfg(windows)]
     updates::finish_staged_update();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    std::mem::forget(updates::finish_staged_update());
     drop(_library_lock);
     drop(_instance);
     #[cfg(not(target_os = "macos"))]
