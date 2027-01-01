@@ -2195,6 +2195,16 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 let session = view.account.as_ref().unwrap().session.clone();
                 view.account_event(account::Event::Applied { session,mutation:newest,result:Ok(Effect::Changed),session_rejected:false },Some(window),cx);
                 assert!(view.is_liked(&other) && view.pending_mutations.is_empty() && commands.is_empty());
+                for _ in 0..2 {
+                    let shown = view.page.tracks()[454].clone();
+                    view.toggle_like(&shown,cx);
+                }
+                for _ in 0..2 {
+                    let Ok(account::Command::Apply { mutation, .. }) = commands.try_recv() else { panic!("Each rating is sent") };
+                    let session = view.account.as_ref().unwrap().session.clone();
+                    view.account_event(account::Event::Applied { session,mutation,result:Err("Synthetic save failure".into()),session_rejected:false },Some(window),cx);
+                }
+                assert!(!view.is_liked(&view.page.tracks()[454]),"A like and its removal both failed, so the song is as unrated as before");
                 let disliked = view.page.tracks()[451].clone();
                 view.ratings.insert(disliked.id.clone(),Rating::Dislike);
                 view.library.queue.replace(vec![track.clone(),disliked,view.page.tracks()[452].clone()],0);

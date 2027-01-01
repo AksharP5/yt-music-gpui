@@ -293,13 +293,16 @@ pub(super) fn collection_details(row: &Value, browse_id: &str) -> CollectionDeta
     } else {
         None
     };
+    let upcoming = upcoming(row);
     CollectionDetails {
+        upcoming,
         dismissals: Dismissal::from_menu(&row["menu"]),
         play: row.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint")
             .or_else(|| row.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint"))
             .or_else(|| find(&row["buttons"], "musicPlayButtonRenderer").and_then(|button| button.get("playNavigationEndpoint")))
             .and_then(PlaylistTarget::from_navigation)
             .or_else(|| card_action(row, "PLAY_ARROW"))
+            .filter(|_| !upcoming)
             .map(Arc::new),
         shuffle: collection_action(row, "MUSIC_SHUFFLE")
             .or_else(|| card_action(row, "MUSIC_SHUFFLE").map(Arc::new)),
@@ -344,14 +347,29 @@ pub(super) fn collection_details(row: &Value, browse_id: &str) -> CollectionDeta
     }
 }
 
-/// A top search result's own Play, Shuffle or Mix button.
+/// Whether a card's badge or a page header's countdown says an album isn't out yet.
+fn upcoming(row: &Value) -> bool {
+    row["countdownTimer"].is_object()
+        || entries(&row["thumbnailOverlays"]).any(|overlay| {
+            overlay
+                .pointer("/overlay/thumbnailBadgeViewModel/text")
+                .and_then(Value::as_str)
+                == Some("Coming soon")
+        })
+}
+
+/// The Play, Shuffle or Mix button of a top search result or a page's header.
 fn card_action(row: &Value, icon: &str) -> Option<PlaylistTarget> {
     row["buttons"]
         .as_array()?
         .iter()
         .filter_map(|button| button.get("buttonRenderer"))
         .find(|button| button.pointer("/icon/iconType").and_then(Value::as_str) == Some(icon))
-        .and_then(|button| PlaylistTarget::from_navigation(&button["command"]))
+        .and_then(|button| {
+            ["command", "navigationEndpoint"]
+                .into_iter()
+                .find_map(|key| PlaylistTarget::from_navigation(&button[key]))
+        })
 }
 
 fn collection_action(row: &Value, icon: &str) -> Option<Arc<PlaylistTarget>> {

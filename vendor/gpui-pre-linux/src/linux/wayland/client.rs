@@ -469,6 +469,7 @@ pub(crate) struct WaylandClientState {
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     title_bar_pointer: Option<TitleBarPointer>,
+    title_bar_finger: Option<TitleBarPointer>,
     title_bar_press: Option<Instant>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
@@ -957,10 +958,10 @@ impl WaylandClientStatePtr {
         state.touches.retain(|_, touch| {
             !matches!(touch, Touch::Window { window, .. } if window.ptr_eq(&closed_window))
         });
-        if let Some(pointer) = state.title_bar_pointer.take()
-            && !pointer.window.ptr_eq(&closed_window)
-        {
-            state.title_bar_pointer = Some(pointer);
+        for hand in [Hand::Mouse, Hand::Finger] {
+            state
+                .title_bar_hand(hand)
+                .take_if(|pointer| pointer.window.ptr_eq(&closed_window));
         }
         if let Some(window) = state.keyboard_focused_window.take()
             && !window.ptr_eq(&closed_window)
@@ -1281,6 +1282,7 @@ impl WaylandConnection {
             button_pressed: None,
             mouse_focused_window: None,
             title_bar_pointer: None,
+            title_bar_finger: None,
             title_bar_press: None,
             keyboard_focused_window: None,
             loop_handle: handle.clone(),
@@ -2520,7 +2522,14 @@ impl Dispatch<wl_surface::WlSurface, title_bar::PartOf> for WaylandClientStatePt
     }
 }
 
-/// The pointer while it is on a title bar or resize edge we draw around a window.
+/// What points at a title bar. A tap leaves the mouse where it was.
+#[derive(Clone, Copy)]
+enum Hand {
+    Mouse,
+    Finger,
+}
+
+/// The pointer or finger on a title bar or resize edge we draw around a window.
 struct TitleBarPointer {
     window: WaylandWindowStatePtr,
     part: title_bar::Part,
@@ -2537,7 +2546,9 @@ enum TitleBarPress {
 
 impl TitleBarPointer {
     fn hovered(&self) -> Option<WindowButton> {
-        if self.part != title_bar::Part::Bar {
+        // A press keeps reporting here after it has left the bar.
+        let on_bar = (0.0..f64::from(title_bar::HEIGHT)).contains(&self.position.1);
+        if self.part != title_bar::Part::Bar || !on_bar {
             return None;
         }
         self.window.title_bar_button(self.position.0)
@@ -2580,7 +2591,7 @@ impl WaylandClientState {
                 surface_y,
             } => {
                 let position = (surface_x, surface_y);
-                if !state.enter_title_bar(surface, position) {
+                if !state.enter_title_bar(Hand::Mouse, surface, position) {
                     return false;
                 }
                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
@@ -2610,18 +2621,23 @@ impl WaylandClientState {
             _ => return true,
         };
         drop(state);
-        Self::title_bar_input(client, input);
+        Self::title_bar_input(client, Hand::Mouse, input);
         client.borrow_mut().update_title_bar_cursor(wl_pointer);
         true
     }
 
     /// Starts following a pointer or finger on `surface` if it is part of a title bar we draw.
-    fn enter_title_bar(&mut self, surface: &wl_surface::WlSurface, position: (f64, f64)) -> bool {
-        self.title_bar_pointer = None;
+    fn enter_title_bar(
+        &mut self,
+        hand: Hand,
+        surface: &wl_surface::WlSurface,
+        position: (f64, f64),
+    ) -> bool {
+        *self.title_bar_hand(hand) = None;
         let Some(title_bar::PartOf { window, part }) = surface.data() else {
             return false;
         };
-        self.title_bar_pointer = self
+        *self.title_bar_hand(hand) = self
             .windows
             .get(window)
             .cloned()
@@ -2635,15 +2651,22 @@ impl WaylandClientState {
         true
     }
 
-    fn title_bar_input(client: &RefCell<Self>, input: TitleBarInput) {
+    fn title_bar_hand(&mut self, hand: Hand) -> &mut Option<TitleBarPointer> {
+        match hand {
+            Hand::Mouse => &mut self.title_bar_pointer,
+            Hand::Finger => &mut self.title_bar_finger,
+        }
+    }
+
+    fn title_bar_input(client: &RefCell<Self>, hand: Hand, input: TitleBarInput) {
         let mut state = client.borrow_mut();
-        let Some(pointer) = &mut state.title_bar_pointer else {
+        let Some(pointer) = state.title_bar_hand(hand) else {
             return;
         };
         let window = pointer.window.clone();
         match input {
             TitleBarInput::Left => {
-                state.title_bar_pointer = None;
+                *state.title_bar_hand(hand) = None;
                 window.set_title_bar_pointer(None, None);
             }
             TitleBarInput::Moved(position) => {
@@ -2675,7 +2698,7 @@ impl WaylandClientState {
                         toplevel.resize(&state.wl_seat, serial, edge);
                     }
                     (MouseButton::Left, None, Some(button)) => {
-                        state.press_title_bar(TitleBarPress::Button(button));
+                        state.press_title_bar(hand, TitleBarPress::Button(button));
                     }
                     (MouseButton::Left, None, None) => {
                         let twice = state
@@ -2687,11 +2710,13 @@ impl WaylandClientState {
                             drop(state);
                             window.press_title_bar_button(WindowButton::Maximize);
                         } else {
-                            state.press_title_bar(TitleBarPress::Bar { at: (x, y), serial });
+                            state.press_title_bar(hand, TitleBarPress::Bar { at: (x, y), serial });
                         }
                     }
                     (MouseButton::Right, None, None) => {
-                        toplevel.show_window_menu(&state.wl_seat, serial, x as i32, y as i32);
+                        // The menu opens at a place in the window, which starts below its bar.
+                        let y = y as i32 - title_bar::HEIGHT;
+                        toplevel.show_window_menu(&state.wl_seat, serial, x as i32, y);
                     }
                     _ => {}
                 }
@@ -2711,8 +2736,8 @@ impl WaylandClientState {
         }
     }
 
-    fn press_title_bar(&mut self, press: TitleBarPress) {
-        if let Some(pointer) = &mut self.title_bar_pointer {
+    fn press_title_bar(&mut self, hand: Hand, press: TitleBarPress) {
+        if let Some(pointer) = self.title_bar_hand(hand) {
             pointer.pressed = Some(press);
             pointer.show();
         }
@@ -3142,12 +3167,13 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 y,
                 ..
             } => {
-                if state.enter_title_bar(&surface, (x, y)) {
+                if state.enter_title_bar(Hand::Finger, &surface, (x, y)) {
                     state.touches.insert(id, Touch::TitleBar);
                     drop(state);
                     let button = MouseButton::Left;
                     WaylandClientState::title_bar_input(
                         &client,
+                        Hand::Finger,
                         TitleBarInput::Pressed { button, serial },
                     );
                     return;
@@ -3187,7 +3213,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 }
                 Some(Touch::TitleBar) => {
                     drop(state);
-                    WaylandClientState::title_bar_input(&client, TitleBarInput::Moved((x, y)));
+                    WaylandClientState::title_bar_input(&client, Hand::Finger, TitleBarInput::Moved((x, y)));
                 }
                 None => {}
             },
@@ -3206,8 +3232,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 Some(Touch::TitleBar) => {
                     drop(state);
                     let released = TitleBarInput::Released(MouseButton::Left);
-                    WaylandClientState::title_bar_input(&client, released);
-                    WaylandClientState::title_bar_input(&client, TitleBarInput::Left);
+                    WaylandClientState::title_bar_input(&client, Hand::Finger, released);
+                    WaylandClientState::title_bar_input(&client, Hand::Finger, TitleBarInput::Left);
                 }
                 None => {}
             },
@@ -3223,7 +3249,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                             send(&window, id, TouchPhase::Cancelled, position);
                         }
                         Touch::TitleBar => {
-                            WaylandClientState::title_bar_input(&client, TitleBarInput::Left);
+                            WaylandClientState::title_bar_input(&client, Hand::Finger, TitleBarInput::Left);
                         }
                     }
                 }
