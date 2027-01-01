@@ -405,39 +405,21 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
         )
 }
 
-/// A one-line byline. Like the web's, it gives way from its end and ellipsizes there.
-#[derive(IntoElement)]
-struct CreditLine(Vec<CreditSpan>);
-
-impl RenderOnce for CreditLine {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let spans = CreditSpan::place(self.0, window)
-            .map(|span| span.element.into_any_element())
-            .collect();
-        div()
-            .flex()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .children(give_way_from_end(spans))
-    }
-}
-
 const EXPLICIT_MARK: f32 = 16.;
 const EXPLICIT_GAP: f32 = 4.;
 
-/// A list row's text column. It ends in an ellipsis where the web clips every run but the
+/// Credits on one line. It ends in an ellipsis where the web clips every run but the
 /// last, as half an artist's name can read as another's.
 /// While a link has keyboard focus it takes priority, so a clipped name comes into view:
 /// the runs after it give way first, then the runs before it ellipsize from their end,
 /// and the link itself last.
 #[derive(IntoElement)]
-struct CreditColumn {
+struct CreditLine {
     key: SharedString,
     spans: Vec<CreditSpan>,
 }
 
-impl RenderOnce for CreditColumn {
+impl RenderOnce for CreditLine {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let links = self.spans.iter().filter(|span| span.link).count();
         let focus = window.use_keyed_state(self.key, cx, |_, _| Vec::<FocusHandle>::new());
@@ -792,28 +774,7 @@ impl Music {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let full: String = runs.iter().map(CreditRun::label).collect();
-        self.byline_line(explicit, full, self.linked_text(runs, cx), size)
-    }
-
-    /// A list row's byline, which clips like the web's row text columns.
-    fn column_byline(
-        &self,
-        explicit: bool,
-        runs: Vec<CreditRun>,
-        size: f32,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let full: String = runs.iter().map(CreditRun::label).collect();
-        self.byline_line(explicit, full, self.column_text(runs, cx), size)
-    }
-
-    fn byline_line(
-        &self,
-        explicit: bool,
-        full: String,
-        text: AnyElement,
-        size: f32,
-    ) -> Stateful<Div> {
+        let text = self.linked_text(runs, cx);
         let line = div()
             .min_w_0()
             .text_size(px(size))
@@ -849,14 +810,14 @@ impl Music {
             .grid_cols_max_content(2)
             .min_w_0()
             .gap(px(4.))
-            .child(div().truncate().child(self.column_text(artist, cx)))
+            .child(div().truncate().child(self.linked_text(artist, cx)))
             .child(
                 div()
                     .flex()
                     .min_w_0()
                     .gap(px(4.))
                     .child(div().flex_shrink_0().child("•"))
-                    .child(div().truncate().child(self.column_text(vec![album], cx))),
+                    .child(div().truncate().child(self.linked_text(vec![album], cx))),
             );
         let line = div()
             .min_w_0()
@@ -890,24 +851,12 @@ impl Music {
         runs: Vec<CreditRun>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if runs.iter().all(|r| r.link().is_none()) {
+        let Some(link) = runs.iter().find_map(CreditRun::link) else {
             let text = runs.iter().map(CreditRun::label).collect::<String>();
             return ClampedText::single_line(left_to_right(text)).into_any_element();
-        }
-        CreditLine(self.run_spans(runs, cx)).into_any_element()
-    }
-
-    /// A list row's text column. See [`CreditColumn`].
-    pub(in crate::app) fn column_text(
-        &self,
-        runs: Vec<CreditRun>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some(link) = runs.iter().find_map(CreditRun::link) else {
-            return self.linked_text(runs, cx);
         };
-        CreditColumn {
-            key: format!("credit-column-{}", link.id).into(),
+        CreditLine {
+            key: format!("credit-line-{}", link.id).into(),
             spans: self.run_spans(runs, cx),
         }
         .into_any_element()
@@ -1309,7 +1258,7 @@ impl Music {
             None => self.collection_subtitle_runs(item),
         };
         self.compact_heading(item, index, text_size, title_route, cx)
-            .child(self.column_byline(explicit, byline, text_size, cx))
+            .child(self.byline(explicit, byline, text_size, cx))
     }
 
     fn compact_heading(
@@ -1448,7 +1397,7 @@ impl Music {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(self.column_text(runs.clone(), cx)),
+                            .child(self.linked_text(runs.clone(), cx)),
                     ),
             );
         }
@@ -2511,7 +2460,7 @@ impl Music {
                     .flex_shrink_0()
                     .truncate()
                     .text_color(self.theme.muted)
-                    .child(self.column_text(runs, cx));
+                    .child(self.linked_text(runs, cx));
                 full_text(line.id(id), full, self.theme)
             };
             let artist = track.map(Track::artist_runs).unwrap_or_default();
@@ -2632,7 +2581,7 @@ impl Music {
                             );
                         }
                         let Some(badge) = badge else {
-                            return d.child(self.column_byline(explicit, subtitle, size, cx));
+                            return d.child(self.byline(explicit, subtitle, size, cx));
                         };
                         d.child(
                             div()
@@ -2647,7 +2596,7 @@ impl Music {
                                         line.child(badge.ml(px(4.)))
                                     }
                                 })
-                                .child(self.column_byline(false, subtitle, size, cx).flex_1()),
+                                .child(self.byline(false, subtitle, size, cx).flex_1()),
                         )
                     },
                 ),

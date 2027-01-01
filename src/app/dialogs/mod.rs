@@ -2188,7 +2188,7 @@ impl Music {
                         .hover(|card| card.bg(gpui::white().opacity(0.05)))
                         .child(cover)
                         .child(
-                            div()
+                            full_text(div().id("title"), choice.title.clone(), theme)
                                 .mt(px(if compact { 4. } else { 8. }))
                                 .w_full()
                                 .truncate()
@@ -2199,7 +2199,7 @@ impl Music {
                         )
                         .when(!choice.byline.is_empty(), |card| {
                             card.child(
-                                div()
+                                full_text(div().id("byline"), choice.byline.clone(), theme)
                                     .mt(px(2.))
                                     .w_full()
                                     .truncate()
@@ -2259,7 +2259,7 @@ impl Music {
                     uniform_list(
                         "playlist-choices",
                         count,
-                        cx.processor(|view, range: std::ops::Range<usize>, window, cx| {
+                        cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
                             let measuring = range == (0..1);
                             let choices = view.playlist_picker_choices().rows(range);
                             // Row zero also serves the uniform list's sizing pass.
@@ -2324,21 +2324,27 @@ impl Music {
                                                 .text_size(px(14.))
                                                 .line_height(px(20.))
                                                 .child(
-                                                    div()
-                                                        .truncate()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(ClampedText::single_line(
-                                                            choice.title.clone(),
-                                                        )),
+                                                    full_text(
+                                                        div().id("title"),
+                                                        choice.title.clone(),
+                                                        theme,
+                                                    )
+                                                    .truncate()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(ClampedText::single_line(
+                                                        choice.title.clone(),
+                                                    )),
                                                 )
                                                 .when(!byline.is_empty(), |text| {
                                                     text.child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_color(gpui::white().opacity(0.7))
-                                                            .child(ClampedText::single_line(
-                                                                byline,
-                                                            )),
+                                                        full_text(
+                                                            div().id("byline"),
+                                                            byline.clone(),
+                                                            theme,
+                                                        )
+                                                        .truncate()
+                                                        .text_color(gpui::white().opacity(0.7))
+                                                        .child(ClampedText::single_line(byline)),
                                                     )
                                                 }),
                                         )

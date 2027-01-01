@@ -692,7 +692,7 @@ impl Music {
                     // The web keeps 4px on both sides of the name.
                     .when(avatar.is_some(), |strapline| strapline.mr(px(4.)))
                     .children(avatar)
-                    .child(self.column_text(header.artist, cx))
+                    .child(self.linked_text(header.artist, cx))
             });
             if let Some(url) = header.thumbnail {
                 // The web sizes 16:9 art, an episode's or a playlist's led by a
