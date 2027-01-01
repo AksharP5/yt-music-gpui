@@ -502,6 +502,7 @@ impl Music {
         div()
             .id(id)
             .track_focus(&stop.handle)
+            .touch_drag()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
@@ -1315,6 +1316,7 @@ impl Music {
                                 }),
                             )
                             .track_focus(&sliders.volume.handle)
+                            .touch_drag()
                             .hint("Volume", theme)
                             .w(px(100.))
                             .h(px(32.))

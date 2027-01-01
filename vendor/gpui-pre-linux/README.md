@@ -28,6 +28,9 @@ edges to resize it by. They are subsurfaces outside the window's own surface, so
 app lays out as if the compositor had drawn them. Windows that ask for client
 decorations, like the mini player, don't get one.
 
+Touchscreens reach GPUI as touch events, and its core turns them into taps, scrolling and
+long presses. Upstream ignores them on Wayland. X11 servers send a pointer instead.
+
 On compositors older than xdg-shell v6, the window checks whether the
 compositor is still requesting frames after focus moves away. This lets
 the player skip video rendering on a hidden workspace while keeping an
@@ -73,6 +76,8 @@ On GNOME, drag the title bar and each edge, double-click the bar, and use each b
 Repeat after `gsettings set org.gnome.desktop.wm.preferences button-layout
 close,minimize,maximize:` and reset that key afterwards. Check that the bar is gone in
 full screen and that it stays sharp at 125% scaling.
+On a Wayland touchscreen, tap a button, swipe a page, hold a song for its menu, and drag
+the seek bar and the title bar.
 Run `gsettings set org.gnome.desktop.interface enable-animations false` and check that
 the player page opens at once, without sliding. Reset that key afterwards.
 On X11, hold R and check that Repeat changes once. Hold Right and check that

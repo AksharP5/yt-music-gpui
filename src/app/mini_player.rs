@@ -355,9 +355,11 @@ impl Music {
         #[cfg(not(windows))]
         let text = text.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
         #[cfg(target_os = "linux")]
-        let text = text.on_mouse_down(MouseButton::Right, |event, window, _| {
-            window.show_window_menu(event.position)
-        });
+        let text = text
+            .touch_drag()
+            .on_mouse_down(MouseButton::Right, |event, window, _| {
+                window.show_window_menu(event.position)
+            });
         div()
             .size_full()
             .relative()
@@ -370,6 +372,7 @@ impl Music {
             .key_context("Music")
             .track_focus(&focus)
             .capture_key_down(cx.listener(Self::mini_player_key))
+            .child(touch::listener())
             .child(
                 div()
                     .relative()

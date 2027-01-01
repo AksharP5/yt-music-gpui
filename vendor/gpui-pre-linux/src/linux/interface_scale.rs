@@ -69,6 +69,12 @@ pub(crate) fn scale_input(input: &mut PlatformInput, scale: f32) {
         PlatformInput::MouseMove(event) => &mut event.position,
         PlatformInput::MouseExited(event) => &mut event.position,
         PlatformInput::Pinch(event) => &mut event.position,
+        PlatformInput::Touch(event) => {
+            if let Some(predicted) = &mut event.predicted_position {
+                *predicted = scale_point(*predicted, scale);
+            }
+            &mut event.position
+        }
         PlatformInput::Scroll(event) => {
             if let ScrollDelta::Pixels(delta) = &mut event.delta {
                 *delta = scale_point(*delta, scale);

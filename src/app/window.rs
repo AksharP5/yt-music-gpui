@@ -1096,6 +1096,7 @@ impl Render for Music {
                     .take_if(|origin| *origin != event.position);
                 view.reconnect(cx);
             }))
+            .child(touch::listener())
             .child(
                 canvas(
                     |_, _, _| (),
