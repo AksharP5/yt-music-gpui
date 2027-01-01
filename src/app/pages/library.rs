@@ -7,7 +7,7 @@ impl Music {
     pub(in crate::app) fn library_filters(
         &mut self,
         mut content: Div,
-        inset: f32,
+        layout: super::PageLayout,
         below_heading: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -81,11 +81,17 @@ impl Music {
         // the header with 42px before the grid; under a browse heading (such as
         // an artist's discography), the 38px sort menu starts 16px below the
         // title (browse_heading's py(16)) and the 32px chips align to its bottom
-        // (+6px, 22px below the title) with 22px before the grid.
+        // (+6px, 22px below the title) with 22px before the grid. Windows up to 700px
+        // wide leave 20px more before the grid.
         let (top, bottom) = if below_heading { (0., 22.) } else { (29., 39.) };
+        let bottom = if layout.window <= 700. {
+            bottom + 20.
+        } else {
+            bottom
+        };
         content = content.child(
             div()
-                .mx(px(inset))
+                .mx(px(layout.inset))
                 .mt(px(top))
                 .mb(px(bottom))
                 .h(px(38.))

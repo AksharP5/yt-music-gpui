@@ -1807,6 +1807,43 @@ fn narrow_album_rows_shorten_credits_before_plays() -> Result<()> {
     })
 }
 
+/// Songs in History and Library name their album after the artist, and its name opens it.
+#[test]
+#[ignore = "requires an isolated native window; synthetic history only"]
+fn a_history_song_opens_its_album() -> Result<()> {
+    use crate::app::PendingNavigation;
+    use crate::catalog::{BrowseLink, Item, Track};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let album = BrowseLink::new("MPREhistoryAlbum", "Discovery");
+        let track: Track = serde_json::from_value(serde_json::json!({
+            "id":"abcdefghijk","title":"Digital Love","artist":"Daft Punk","album":album.title,
+            "details":{"plays":"300M plays","links":[album]}
+        }))
+        .unwrap();
+        let mut page = crate::app::sync::tests::page(0, false);
+        page.shelves[0].items = vec![Item::from(track)];
+        resize_for_render(&mut ui, (850., 800.), |music, _, _| {
+            set_responsive_page(music, Route::Recent, page, true);
+        });
+        ui.frame().await;
+        ui.frame().await;
+        let name = ui.update(|music, _, _| {
+            let list = &music.detail_list.state;
+            let row = list.bounds_for_item(list.item_count() - 1).unwrap();
+            point(row.left() + px(238.), row.top() + px(44.))
+        });
+        ui.hover(name).await;
+        ui.click(name, gpui::MouseButton::Left);
+        ui.update(|music, _, _| {
+            assert!(matches!(
+                &music.pending_navigation,
+                Some(PendingNavigation::Opening(Route::Browse(link))) if link.id == album.id
+            ));
+        });
+    })
+}
+
 /// An album by several artists names them all above its cover. Each name opens its own artist.
 #[test]
 #[ignore = "requires an isolated native window; synthetic album response only"]
