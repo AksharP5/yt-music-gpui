@@ -45,7 +45,7 @@ ring = "0.17"
 rustls-pki-types = "1"
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
-zbus = "=5.19.0"
+zbus = "=5.19.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

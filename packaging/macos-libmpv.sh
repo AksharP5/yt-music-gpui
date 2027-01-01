@@ -72,9 +72,9 @@ fetch dav1d 1.5.5 BSD-2-Clause \
     afc5378daba30eafd11d7b4f0ec863270d7b175f38393a2e1e0ff76f3a45c8b9 COPYING
 meson_install dav1d static -Denable_tools=false -Denable_examples=false -Denable_tests=false
 
-fetch ffmpeg 9.0.2 LGPL-2.1-or-later \
-    https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
-    8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e COPYING.LGPLv2.1 LICENSE.md
+fetch ffmpeg 9.0.3 LGPL-2.1-or-later \
+    https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz \
+    ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da COPYING.LGPLv2.1 LICENSE.md
 # Decoding, demuxing and https only. Nothing is detected implicitly; without
 # --enable-gpl, --enable-version3 or --enable-nonfree FFmpeg stays LGPL 2.1. This needs only
 # dav1d and takes most of a minute on one core, so the font libraries build meanwhile.
