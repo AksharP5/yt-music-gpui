@@ -1130,7 +1130,7 @@ impl Music {
     }
 
     fn switch_current_media_alternative(&mut self) -> Option<f64> {
-        let position = self.playback_position();
+        let position = self.transport_position();
         let position = switch_media_alternative(
             &mut self.library.queue,
             self.media_pair.as_deref(),
@@ -1243,10 +1243,18 @@ impl Music {
         if let Playback::Loading { retried, .. } = &mut self.playback {
             *retried = false;
         }
-        self.error = self.reload_stream().err().map(|error| error.to_string());
+        self.error = self
+            .reload_stream_at(self.transport_position())
+            .err()
+            .map(|error| error.to_string());
     }
 
     pub(in crate::app) fn reload_stream(&mut self) -> anyhow::Result<()> {
+        // After a stream failure only the last confirmed position is reliable.
+        self.reload_stream_at(self.playback_position())
+    }
+
+    fn reload_stream_at(&mut self, start: f64) -> anyhow::Result<()> {
         let track = self
             .library
             .queue
@@ -1265,7 +1273,6 @@ impl Music {
             } => (retried, full_lookup),
             _ => (false, false),
         };
-        let start = self.playback_position();
         let id = player.play(
             &track.id,
             &format!("{} - {}", track.artist, track.title),

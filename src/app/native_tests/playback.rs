@@ -799,6 +799,58 @@ fn a_playing_songs_menu_stays_open_when_its_details_arrive() -> Result<()> {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn start_sampled_song(view: &mut Music, cx: &mut gpui::Context<Music>) {
+    use crate::player::PlayerEvent;
+
+    let mut songs = continuation_page(0..1, None).tracks();
+    songs[0].duration = Some(180);
+    view.library.queue.replace(songs, 0);
+    view.play_current(cx);
+    let track_id = view.active_id.unwrap();
+    view.player_event(
+        PlayerEvent::Started {
+            track_id,
+            paused: false,
+            captions: false,
+            live: false,
+        },
+        cx,
+    );
+    for seconds in [9., 10.] {
+        view.player_event(PlayerEvent::Position { track_id, seconds }, cx);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn changing_quality_between_samples_keeps_the_running_position() -> Result<()> {
+    use crate::player::{AudioQuality, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, requests) = record_play_requests();
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.media_controls = Some(crate::media_controls::MediaControls::new().unwrap());
+            view.player = Some(player);
+            view.library.quality = AudioQuality::Normal;
+            start_sampled_song(view, cx);
+        });
+        assert_eq!(requests(), [(0., false)]);
+        ui.cx
+            .background_executor()
+            .timer(Duration::from_millis(150))
+            .await;
+        ui.update(|view, _, cx| view.set_audio_quality(AudioQuality::High, cx));
+        let replay = requests();
+        assert!(
+            matches!(replay.as_slice(), [(start, false)] if *start >= 10.1),
+            "{replay:?}"
+        );
+    })
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
@@ -806,7 +858,7 @@ fn quitting_between_position_samples_saves_the_running_clock() -> Result<()> {
     use crate::{
         app::{CatalogRequests, lifecycle},
         library::Store,
-        player::{PlayerEvent, record_play_requests},
+        player::record_play_requests,
     };
 
     super::run_window_test("Quit during playback", None, |cx| {
@@ -820,23 +872,7 @@ fn quitting_between_position_samples_saves_the_running_clock() -> Result<()> {
                 crate::account::start,
                 |_| CatalogRequests::new(),
             );
-            let mut songs = continuation_page(0..1, None).tracks();
-            songs[0].duration = Some(180);
-            view.library.queue.replace(songs, 0);
-            view.play_current(cx);
-            let track_id = view.active_id.unwrap();
-            view.player_event(
-                PlayerEvent::Started {
-                    track_id,
-                    paused: false,
-                    captions: false,
-                    live: false,
-                },
-                cx,
-            );
-            for seconds in [9., 10.] {
-                view.player_event(PlayerEvent::Position { track_id, seconds }, cx);
-            }
+            start_sampled_song(&mut view, cx);
             view
         })
         .unwrap();
