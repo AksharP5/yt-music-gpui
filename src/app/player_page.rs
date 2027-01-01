@@ -1995,11 +1995,7 @@ impl Music {
                     -page_step,
                 ))
         });
-        let avatar_size = match width {
-            ..=480. => 40.,
-            ..1150. => 48.,
-            _ => 56.,
-        };
+        let (avatar_size, avatar_gap) = pages::PageLayout::shelf_avatar(width);
         div()
             .w_full()
             .pt(px(if width >= 1150. { 32. } else { 16. }))
@@ -2020,7 +2016,7 @@ impl Music {
                             .self_center()
                             .flex()
                             .items_center()
-                            .gap(px(if small_arrows { 8. } else { 16. }))
+                            .gap(px(avatar_gap))
                             .children(thumbnail.map(|thumbnail| {
                                 self.shelf_avatar(&thumbnail, index, link.clone(), avatar_size, cx)
                             }))
