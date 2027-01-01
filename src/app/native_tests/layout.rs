@@ -1405,6 +1405,32 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window"]
+fn a_number_before_hebrew_or_arabic_is_drawn() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|_, window, _| {
+            let style = window.text_style();
+            let drawn = |text: &str| {
+                let run = style.to_run(text.len());
+                let line = window
+                    .text_system()
+                    .layout_line(text, px(16.), &[run], None);
+                let glyphs = line.runs.iter().map(|run| run.glyphs.len()).sum::<usize>();
+                (glyphs, f32::from(line.width))
+            };
+            for (number, rest) in [("2024", " שלום"), ("1:23", " مرحبا"), ("100%", "... שלום")]
+            {
+                let (number_glyphs, number_width) = drawn(number);
+                let (rest_glyphs, rest_width) = drawn(rest);
+                let (glyphs, width) = drawn(&format!("{number}{rest}"));
+                assert_eq!(glyphs, number_glyphs + rest_glyphs, "{number}{rest}");
+                assert!((width - number_width - rest_width).abs() < 1.);
+            }
+        });
+    })
+}
+
 /// Chrome shows a title attribute in its element's direction, and the web's rows read left
 /// to right, so "Lyrics" stays at the right end of a Hebrew title's tooltip as in its row.
 #[test]
