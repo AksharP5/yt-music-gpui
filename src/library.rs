@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     borrow::Borrow,
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     hash::{Hash, Hasher},
     io::{BufWriter, Write},
@@ -175,6 +175,19 @@ impl LikedSongs {
     }
 }
 
+fn fill_lengths(tracks: &mut SharedTracks, lengths: &HashMap<String, u64>) -> bool {
+    let missing = |track: &Track| track.duration.is_none() && lengths.contains_key(&track.id);
+    if !tracks.iter().any(|track| missing(track)) {
+        return false;
+    }
+    for track in Arc::make_mut(tracks) {
+        if missing(track) {
+            Arc::make_mut(track).duration = lengths.get(&track.id).copied();
+        }
+    }
+    true
+}
+
 pub(crate) fn clear_track_accounts(tracks: &mut SharedTracks) {
     if tracks.iter().any(|t| t.details.has_account_state()) {
         for track in Arc::make_mut(tracks) {
@@ -323,6 +336,17 @@ impl Library {
             details.shuffle = None;
             details.mix = None;
         }
+    }
+
+    /// Adds lengths to songs that came from a list without them. Returns whether any changed.
+    pub(crate) fn fill_lengths(&mut self, lengths: &HashMap<String, u64>) -> bool {
+        let queued = fill_lengths(&mut self.queue.tracks, lengths);
+        let recent = fill_lengths(&mut self.recent, lengths);
+        let liked = fill_lengths(&mut self.liked.tracks, lengths);
+        if liked {
+            self.liked.by_id.take();
+        }
+        queued || recent || liked
     }
 
     pub fn record_play(&mut self, track: &Track) -> bool {
@@ -2267,6 +2291,34 @@ mod tests {
         library.record_play(&track("b"));
         assert!(library.record_play(&song));
         assert!(library.recent.iter().map(|t| &t.id).eq(["a", "b"]));
+    }
+
+    #[test]
+    fn lengths_reach_every_list_and_never_replace_a_known_one() {
+        let mut library = Library::new();
+        let mut known = track("known");
+        known.duration = Some(10);
+        for song in [&known, &track("searched")] {
+            library.record_play(song);
+            library.liked.toggle(song, |_| {});
+            library.queue.add(QueuePlace::End, [song.clone()]);
+        }
+        let lengths = HashMap::from([("known".into(), 99), ("searched".into(), 223)]);
+        assert!(library.fill_lengths(&lengths));
+        assert!(!library.fill_lengths(&lengths));
+        for list in [
+            &library.queue.tracks,
+            &library.recent,
+            &library.liked.tracks,
+        ] {
+            assert!(
+                list.iter()
+                    .all(|song| song.duration == Some(if song.id == "known" { 10 } else { 223 }))
+            );
+        }
+        assert!(!library.liked.toggle(&track("searched"), |_| {}));
+        assert!(!library.liked.contains("searched"));
+        assert_eq!(library.liked.tracks.len(), 1);
     }
 
     #[test]

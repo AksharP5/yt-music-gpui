@@ -471,6 +471,9 @@ impl Music {
                                 track,
                                 fresh,
                             );
+                            if let Some(length) = track.duration {
+                                self.fill_lengths(&HashMap::from([(track.id.clone(), length)]));
+                            }
                         }
                         if self
                             .library
@@ -1306,14 +1309,18 @@ impl Music {
             self.library.queue.additions.get_or_insert_default();
         }
         let tracks: Vec<Arc<Track>> = tracks.into_iter().map(Into::into).collect();
-        self.load_lengths(&tracks, cx);
+        self.load_lengths(tracks.iter().map(Arc::as_ref), cx);
         self.library.queue.add(place, tracks);
         self.queue_changed(cx);
     }
 
-    fn load_lengths(&self, tracks: &[Arc<Track>], cx: &mut Context<Self>) {
+    pub(in crate::app) fn load_lengths<'a>(
+        &self,
+        tracks: impl IntoIterator<Item = &'a Track>,
+        cx: &mut Context<Self>,
+    ) {
         let ids: Vec<_> = tracks
-            .iter()
+            .into_iter()
             .filter(|track| track.duration.is_none())
             .map(|track| track.id.clone())
             .collect();
@@ -1328,11 +1335,7 @@ impl Music {
             // The songs still play without their lengths.
             let Ok(lengths) = load.await else { return };
             let _ = view.update(cx, |view, cx| {
-                view.library.queue.update_tracks(
-                    |track| track.duration.is_none() && lengths.contains_key(&track.id),
-                    |track| track.duration = lengths.get(&track.id).copied(),
-                );
-                view.save();
+                view.fill_lengths(&lengths);
                 view.notify_playback(cx);
             });
         })
