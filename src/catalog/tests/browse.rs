@@ -129,6 +129,43 @@ fn album_rows_inherit_artist_and_cover_before_reaching_the_queue() {
 }
 
 #[test]
+fn signed_out_album_rows_play_the_song_their_credits_name() {
+    let row = |id: &str, kind: &str, credits: Option<&str>| {
+        json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":id},
+            "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{
+                "text":"Within","navigationEndpoint":{"watchEndpoint":{
+                    "videoId":id,"playlistId":"OLAK5uy_album",
+                    "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":kind}}
+                }}
+            }]}}}],
+            "menu":{"menuRenderer":{"items":credits.map(|id| json!({"menuNavigationItemRenderer":{
+                "navigationEndpoint":{"browseEndpoint":{"browseId":format!("MPTC{id}")}}
+            }})).into_iter().collect::<Vec<_>>()}}
+        }})
+    };
+    let response = json!({"contents":[{"musicPlaylistShelfRenderer":{"contents":[
+        row("WLa3JlGANuU", "MUSIC_VIDEO_TYPE_OMV", Some("iNjGNNoUjkk")),
+        row("khnokW3Mw24", "MUSIC_VIDEO_TYPE_ATV", Some("khnokW3Mw24")),
+        row("diIFhc_Kzng", "MUSIC_VIDEO_TYPE_OMV", None)
+    ]}}]});
+    let page = parse_page(&response, "Album").unwrap();
+    let page = Catalog::new()
+        .unwrap()
+        .bind_page(page, &json!({}), None)
+        .unwrap();
+    let tracks = page.tracks();
+    let ids: Vec<_> = tracks.iter().map(|track| track.id.as_str()).collect();
+    assert_eq!(ids, ["iNjGNNoUjkk", "khnokW3Mw24", "diIFhc_Kzng"]);
+    let video = tracks[0].version(true);
+    assert_eq!(video.id, "WLa3JlGANuU");
+    assert!(
+        tracks[0].matches_playback(video),
+        "the row stays marked while its video plays"
+    );
+}
+
+#[test]
 fn a_song_on_a_compilation_keeps_its_own_artist_without_a_link() {
     let row = |id: &str, column: serde_json::Value| {
         json!({"musicResponsiveListItemRenderer":{

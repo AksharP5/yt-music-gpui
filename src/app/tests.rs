@@ -423,6 +423,29 @@ fn the_playing_song_keeps_its_explicit_badge_when_its_details_arrive() {
 }
 
 #[test]
+fn an_album_song_keeps_its_video_when_its_details_arrive() {
+    let song: Track = serde_json::from_value(serde_json::json!({
+        "id": "abcdefghijk", "title": "Song", "artist": "Artist"
+    }))
+    .unwrap();
+    let mut video = song.clone();
+    video.id = "bcdefghijkl".into();
+    video.details.video = true;
+    let mut queued = song.clone();
+    queued.details.pair = Some(std::sync::Arc::new(crate::watch::MediaPair {
+        song: song.clone(),
+        video,
+    }));
+    let mut queue = Queue::default();
+    queue.replace(vec![queued], 0);
+    let mut reply = song;
+    reply.details.explicit = true;
+    apply_track_details(&mut queue, &mut HashMap::new(), &reply, true);
+    assert!(queue.tracks[0].details.explicit);
+    assert_eq!(queue.tracks[0].version(true).id, "bcdefghijkl");
+}
+
+#[test]
 fn acknowledged_song_state_survives_old_reads_and_fresh_reads_can_remove_it() {
     let mut song: Track = serde_json::from_value(serde_json::json!({
         "id": "abcdefghijk", "title": "Song", "artist": "Artist"

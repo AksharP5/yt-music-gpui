@@ -1557,6 +1557,7 @@ pub(in crate::app) fn apply_track_details(
             }
         }
         details.watch = track.details.watch.clone().or(details.watch);
+        details.pair = details.pair.or_else(|| track.details.pair.clone());
         details.video |= track.details.video;
         // A song's own reply leaves out the explicit badge its album or playlist row shows.
         details.explicit |= track.details.explicit;

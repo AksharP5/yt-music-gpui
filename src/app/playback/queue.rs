@@ -506,9 +506,12 @@ impl Music {
                             .as_ref()
                             .zip(current)
                             .is_some_and(|(issued, current)| issued.id == current.id)
-                            && let Some(pair) = &watch.alternatives
+                            && let Some(pair) = watch
+                                .alternatives
+                                .as_deref()
+                                .or(current.and_then(|track| track.details.pair.as_deref()))
                         {
-                            let mut pair = pair.clone();
+                            let mut pair = Box::new(pair.clone());
                             pair.song.details.clear_account_state();
                             pair.video.details.clear_account_state();
                             self.media_pair = Some(pair);

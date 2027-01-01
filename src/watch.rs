@@ -1,15 +1,15 @@
 use crate::{
     auth::Session,
     catalog::{
-        Catalog, PODCAST_EPISODE, PlaybackActions, PlaylistTarget, Track, WatchTarget, duration,
-        entries, episode_context, episode_header, explicit, live, text, thumbnail, track_details,
-        valid_service_params, valid_video_id, wide_thumbnail,
+        BrowseLink, Catalog, PODCAST_EPISODE, Page, PlaybackActions, PlaylistTarget, Track,
+        WatchTarget, duration, entries, episode_context, episode_header, explicit, live, text,
+        thumbnail, track_details, valid_service_params, valid_video_id, wide_thumbnail,
     },
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
@@ -169,8 +169,41 @@ impl Catalog {
     fn watch_issued(&self, mut request: Value) -> Result<Watch> {
         request["enablePersistentPlaylistPanel"] = json!(true);
         request["isAudioOnly"] = json!(true);
-        let response = self.request("next", request.clone())?;
-        parse_playlist_watch(&response, request, self.session.clone())
+        let (response, songs) = self.request_queue(&request)?;
+        let mut watch = parse_watch(
+            &response,
+            None,
+            request,
+            self.session.clone(),
+            WatchMode::Issued,
+            &songs,
+        )?;
+        for track in watch.queue.iter_mut().chain(&mut watch.current) {
+            songs.prefer(track);
+        }
+        Ok(watch)
+    }
+
+    /// Signed out, YouTube Music queues an album as music videos and leaves the songs out.
+    /// The album's own playlist still lists them, and is read at the same time.
+    fn request_queue(&self, request: &Value) -> Result<(Value, AlbumSongs)> {
+        let album = request["playlistId"]
+            .as_str()
+            .filter(|id| self.session.is_none() && id.starts_with("OLAK5uy"));
+        std::thread::scope(|scope| {
+            let songs = album.map(|id| {
+                scope.spawn(move || {
+                    self.browse(&BrowseLink::new(format!("VL{id}"), "Album"))
+                        .map(|page| AlbumSongs::from_page(&page))
+                })
+            });
+            let response = self.request("next", request.clone())?;
+            // Without the list the album still plays, as the videos YouTube Music offers.
+            let songs = songs
+                .and_then(|songs| songs.join().ok()?.ok())
+                .unwrap_or_default();
+            Ok((response, songs))
+        })
     }
 
     pub fn watch(&self, track: &Track, mode: WatchMode) -> Result<Watch> {
@@ -194,7 +227,14 @@ impl Catalog {
         };
         let request = watch_request(track, mode)?;
         let response = self.request("next", request.clone())?;
-        parse_watch(&response, Some(track), request, self.session.clone(), mode)
+        parse_watch(
+            &response,
+            Some(track),
+            request,
+            self.session.clone(),
+            mode,
+            &AlbumSongs::default(),
+        )
     }
 
     /// The mix a chip filters to, continuing from `current` as on the web.
@@ -214,6 +254,7 @@ impl Catalog {
             request,
             self.session.clone(),
             WatchMode::Issued,
+            &AlbumSongs::default(),
         )
     }
 
@@ -227,8 +268,48 @@ impl Catalog {
             same_session,
             "The account changed before this radio queue could continue"
         );
-        let response = self.request("next", continuation.request.clone())?;
-        parse_watch_more(&response, continuation)
+        let (response, songs) = self.request_queue(&continuation.request)?;
+        let mut page = parse_watch_more(&response, continuation, &songs)?;
+        for track in &mut page.queue {
+            songs.prefer(track);
+        }
+        Ok(page)
+    }
+}
+
+/// An album's songs by their place in its playlist.
+#[derive(Default)]
+struct AlbumSongs(HashMap<String, Track>);
+
+impl AlbumSongs {
+    fn from_page(page: &Page) -> Self {
+        Self(
+            page.playable_tracks()
+                .filter(|track| !track.details.video)
+                .filter_map(|track| {
+                    let mut song = track.as_ref().clone();
+                    let entry = song.details.set_video_id.take()?;
+                    song.details.clear_account_state();
+                    Some((entry, song))
+                })
+                .collect(),
+        )
+    }
+
+    fn pair(&self, row: &Value, video: &Track) -> Option<Box<MediaPair>> {
+        let song = self.0.get(row["playlistSetVideoId"].as_str()?)?;
+        (video.details.video && song.id != video.id).then(|| {
+            Box::new(MediaPair {
+                song: song.clone(),
+                video: video.clone(),
+            })
+        })
+    }
+
+    fn prefer(&self, track: &mut Track) {
+        if !self.0.is_empty() {
+            track.switch_version(false);
+        }
     }
 }
 
@@ -245,12 +326,20 @@ fn counterpart_rows(wrapper: &Value) -> impl Iterator<Item = &Value> {
         .filter_map(|entry| entry.pointer("/counterpartRenderer/playlistPanelVideoRenderer"))
 }
 
+#[cfg(test)]
 pub(crate) fn parse_playlist_watch(
     response: &Value,
     request: Value,
     session: Option<Arc<Session>>,
 ) -> Result<Watch> {
-    parse_watch(response, None, request, session, WatchMode::Issued)
+    parse_watch(
+        response,
+        None,
+        request,
+        session,
+        WatchMode::Issued,
+        &AlbumSongs::default(),
+    )
 }
 
 fn playlist_seed(contents: &[Value]) -> Option<Track> {
@@ -326,6 +415,7 @@ fn parse_watch(
     request: Value,
     session: Option<Arc<Session>>,
     mode: WatchMode,
+    songs: &AlbumSongs,
 ) -> Result<Watch> {
     let tabs = watch_tabs(response)?;
     let panel = queue_panel(tabs)?;
@@ -341,7 +431,7 @@ fn parse_watch(
             &issued_seed
         }
     };
-    let (mut queue, current_index, mut alternatives) = parse_queue(contents, &seed.id);
+    let (mut queue, current_index, mut alternatives) = parse_queue(contents, &seed.id, songs);
     ensure!(
         !queue.is_empty(),
         "YouTube Music returned no playable songs"
@@ -465,7 +555,11 @@ fn watch_continuation(
     Some(WatchContinuation { request, session })
 }
 
-fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<WatchPage> {
+fn parse_watch_more(
+    response: &Value,
+    previous: &WatchContinuation,
+    songs: &AlbumSongs,
+) -> Result<WatchPage> {
     let (panel, chips) = if previous.starts_mix() {
         let tabs = watch_tabs(response)?;
         (queue_panel(tabs)?, queue_chips(tabs))
@@ -479,7 +573,7 @@ fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<Wa
         .as_array()
         .context("YouTube Music returned an unreadable continued radio queue")?;
     // Continuation rows are recommendations, never authoritative metadata for the selected song.
-    let (queue, _, _) = parse_queue(contents, "");
+    let (queue, _, _) = parse_queue(contents, "", songs);
     // Only a page without rows ends the queue. A page of unavailable rows can still continue.
     let continuation = if contents.is_empty() {
         None
@@ -496,6 +590,7 @@ fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<Wa
 fn parse_queue(
     contents: &[Value],
     current_id: &str,
+    songs: &AlbumSongs,
 ) -> (Vec<Track>, Option<usize>, Option<Box<MediaPair>>) {
     let mut queue = Vec::new();
     let mut first_match = None;
@@ -508,7 +603,9 @@ fn parse_queue(
             continue;
         };
         let wrapper = &item["playlistPanelVideoWrapperRenderer"];
-        let pair = media_pair(wrapper, &track, current_id);
+        let album_pair = songs.pair(row, &track);
+        let pair = media_pair(wrapper, &track, current_id)
+            .or_else(|| album_pair.clone().filter(|_| track.id == current_id));
         if track.id == current_id || pair.is_some() {
             let selected = row["selected"] == true
                 || (pair.is_some()
@@ -521,7 +618,9 @@ fn parse_queue(
                 first_match.get_or_insert((queue.len(), pair));
             }
         }
-        track.details.pair = media_pair(wrapper, &track, &track.id).map(Arc::from);
+        track.details.pair = media_pair(wrapper, &track, &track.id)
+            .or(album_pair)
+            .map(Arc::from);
         queue.push(track);
     }
     let Some((index, alternatives)) = selected_match.or(first_match) else {
@@ -630,6 +729,27 @@ fn parse_track(row: &Value, current_id: &str) -> Option<Track> {
 mod tests {
     use super::*;
     use crate::catalog::{BrowseLink, EpisodeContext, Rating, parse_page};
+
+    fn parse_watch(
+        response: &Value,
+        seed: Option<&Track>,
+        request: Value,
+        session: Option<Arc<Session>>,
+        mode: WatchMode,
+    ) -> Result<Watch> {
+        super::parse_watch(
+            response,
+            seed,
+            request,
+            session,
+            mode,
+            &AlbumSongs::default(),
+        )
+    }
+
+    fn parse_watch_more(response: &Value, previous: &WatchContinuation) -> Result<WatchPage> {
+        super::parse_watch_more(response, previous, &AlbumSongs::default())
+    }
 
     fn track(id: &str) -> Track {
         Track {
@@ -1122,6 +1242,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_signed_out_album_queues_its_songs_and_keeps_their_videos() {
+        let entry = |id: &str, selected, entry: &str| {
+            let mut row = media_row(id, selected, "MUSIC_VIDEO_TYPE_OMV");
+            row["playlistPanelVideoRenderer"]["playlistSetVideoId"] = json!(entry);
+            row
+        };
+        let song = |id: &str, entry: &str| {
+            json!({"musicResponsiveListItemRenderer":{
+                "playlistItemData":{"videoId":id,"playlistSetVideoId":entry},
+                "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+                    {"text":id,"navigationEndpoint":{"watchEndpoint":{"videoId":id}}}
+                ]}}}]
+            }})
+        };
+        let album = json!({"contents":[{"musicPlaylistShelfRenderer":{"contents":[
+            song("songAAAAAAA", "first"),
+            song("songBBBBBBB", "second")
+        ]}}]});
+        let songs = parse_page(&album, "Album").unwrap();
+        let songs = AlbumSongs::from_page(&songs);
+        // Two songs can share one music video. The third row has no song to offer.
+        let response = watch_response(json!([
+            entry("videoAAAAAA", false, "first"),
+            entry("videoAAAAAA", true, "second"),
+            entry("videoCCCCCC", false, "third")
+        ]));
+        let mut watch = super::parse_watch(
+            &response,
+            None,
+            json!({"playlistId":"OLAK5uy_album"}),
+            None,
+            WatchMode::Issued,
+            &songs,
+        )
+        .unwrap();
+        for track in watch.queue.iter_mut().chain(&mut watch.current) {
+            songs.prefer(track);
+        }
+        let ids: Vec<_> = watch.queue.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(ids, ["songAAAAAAA", "songBBBBBBB", "videoCCCCCC"]);
+        assert_eq!(watch.current.unwrap().id, "songBBBBBBB");
+        assert_eq!(watch.alternatives.unwrap().video.id, "videoAAAAAA");
+        assert_eq!(watch.queue[0].version(true).id, "videoAAAAAA");
     }
 
     #[test]
