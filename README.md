@@ -18,7 +18,7 @@ Medians for v0.2.108 in Linux guest mode. We timed Home in the published app and
 
 ### Linux
 
-Requires x86_64 Linux, glibc 2.39 or newer and a working Vulkan driver.
+Requires x86_64 Linux, glibc 2.39 or newer and a Vulkan or OpenGL driver.
 
 For in-app updates on Arch, Omarchy and other distributions, run the [home-folder installer](https://github.com/AksharP5/yt-music-gpui/blob/main/install.sh) from a desktop session.
 
