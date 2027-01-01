@@ -1777,7 +1777,8 @@ impl PlaybackState {
             return;
         };
         let seconds = if self.plays_live() {
-            if !self.restarted {
+            // mpv can report 0 before it reads the broadcast's own clock.
+            if !self.restarted || seconds == 0. {
                 return;
             }
             let origin = *self.live_origin.get_or_insert(seconds);
@@ -3410,6 +3411,7 @@ pub(super) mod tests {
         playback.message(json!({"event":"file-loaded"}));
         playback.message(property("time-pos", json!(0.)));
         playback.message(json!({"event":"playback-restart"}));
+        playback.message(property("time-pos", json!(0.)));
         playback.message(property("duration", json!(3599.9)));
         playback.message(property("time-pos", json!(3585.)));
         playback.message(property("time-pos", json!(3587.5)));
