@@ -42,7 +42,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -88,15 +88,17 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
+    title_bar,
     window::{ImeInput, WaylandWindowStatePtr},
 };
 
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
-    interface_scale::{on_interface_scale_changed, set_text_scale}, is_within_click_distance,
-    keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal, read_fd_with_timeout, reduce_motion::reduce_motion_changed,
+    interface_scale::{on_interface_scale_changed, set_text_scale},
+    is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
+    modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
+    reduce_motion::reduce_motion_changed,
     reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
@@ -113,8 +115,8 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButton, WindowButtonLayout,
+    WindowKind, WindowParams, point, px, size,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -253,6 +255,9 @@ fn set_ime_cursor_rectangle_after_done(
 /// failed-present frames, so matching the output's actual refresh rate wouldn't be observable.
 const FRAME_RETRY_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// How far a press on the title bar travels before it drags the window.
+const TITLE_BAR_DRAG_DISTANCE: f64 = 4.;
+
 pub(crate) fn take_startup_activation_token_from_environment() -> Option<String> {
     let token = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR)
         .ok()
@@ -304,6 +309,7 @@ pub struct Globals {
         Option<zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1>,
     pub wm_base: xdg_wm_base::XdgWmBase,
     pub shm: wl_shm::WlShm,
+    pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     pub seat: wl_seat::WlSeat,
     pub viewporter: Option<wp_viewporter::WpViewporter>,
     pub fractional_scale_manager:
@@ -352,6 +358,7 @@ impl Globals {
             shm: globals
                 .bind(&qh, 1..=1, ())
                 .context("Wayland compositor does not provide wl_shm")?,
+            subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             seat,
             // Accept any xdg_wm_base version up to 6, which added the `suspended`
             // toplevel state; older compositors bind at their own version.
@@ -459,6 +466,8 @@ pub(crate) struct WaylandClientState {
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
+    title_bar_pointer: Option<TitleBarPointer>,
+    title_bar_press: Option<Instant>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
@@ -937,6 +946,11 @@ impl WaylandClientStatePtr {
         {
             state.mouse_focused_window = Some(window);
         }
+        if let Some(pointer) = state.title_bar_pointer.take()
+            && !pointer.window.ptr_eq(&closed_window)
+        {
+            state.title_bar_pointer = Some(pointer);
+        }
         if let Some(window) = state.keyboard_focused_window.take()
             && !window.ptr_eq(&closed_window)
         {
@@ -1253,6 +1267,8 @@ impl WaylandConnection {
             horizontal_modifier: -1.0,
             button_pressed: None,
             mouse_focused_window: None,
+            title_bar_pointer: None,
+            title_bar_press: None,
             keyboard_focused_window: None,
             loop_handle: handle.clone(),
             enter_token: None,
@@ -1319,7 +1335,7 @@ impl WaylandConnection {
                             client.common.borrow_mut().button_layout = layout;
 
                             for window in client.windows.values_mut() {
-                                window.set_button_layout();
+                                window.set_button_layout(layout);
                             }
                         }
                     }
@@ -1512,7 +1528,8 @@ impl WaylandConnection {
         state.cursor_style = Some(style);
 
         // Don't clobber the invisible cursor; restore reads back from `cursor_style`.
-        if state.cursor_hidden_window.is_some() {
+        // The title bar picks its own.
+        if state.cursor_hidden_window.is_some() || state.title_bar_pointer.is_some() {
             return;
         }
 
@@ -1812,6 +1829,8 @@ delegate_noop!(WaylandClientStatePtr: ignore wl_shm::WlShm);
 delegate_noop!(WaylandClientStatePtr: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(WaylandClientStatePtr: ignore wl_buffer::WlBuffer);
 delegate_noop!(WaylandClientStatePtr: ignore wl_region::WlRegion);
+delegate_noop!(WaylandClientStatePtr: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(WaylandClientStatePtr: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(WaylandClientStatePtr: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
@@ -2469,6 +2488,205 @@ fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
     })
 }
 
+impl Dispatch<wl_surface::WlSurface, title_bar::PartOf> for WaylandClientStatePtr {
+    fn event(
+        _: &mut Self,
+        _: &wl_surface::WlSurface,
+        _: wl_surface::Event,
+        _: &title_bar::PartOf,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// The pointer while it is on a title bar or resize edge we draw around a window.
+struct TitleBarPointer {
+    window: WaylandWindowStatePtr,
+    part: title_bar::Part,
+    position: (f64, f64),
+    cursor: Option<CursorStyle>,
+    pressed: Option<TitleBarPress>,
+}
+
+#[derive(Clone, Copy)]
+enum TitleBarPress {
+    Button(WindowButton),
+    Bar { at: (f64, f64), serial: u32 },
+}
+
+impl TitleBarPointer {
+    fn hovered(&self) -> Option<WindowButton> {
+        if self.part != title_bar::Part::Bar {
+            return None;
+        }
+        self.window.title_bar_button(self.position.0)
+    }
+
+    fn resize_edge(&self) -> Option<xdg_toplevel::ResizeEdge> {
+        self.window.title_bar_resize_edge(self.part, self.position)
+    }
+
+    fn show(&self) {
+        let pressed = match self.pressed {
+            Some(TitleBarPress::Button(button)) => Some(button),
+            _ => None,
+        };
+        self.window.set_title_bar_pointer(self.hovered(), pressed);
+    }
+}
+
+impl WaylandClientState {
+    /// Handles the pointer on a title bar we draw, returning whether the event was for one.
+    fn title_bar_pointer_event(
+        client: &RefCell<Self>,
+        wl_pointer: &wl_pointer::WlPointer,
+        event: &wl_pointer::Event,
+    ) -> bool {
+        let mut state = client.borrow_mut();
+        if let wl_pointer::Event::Enter {
+            serial,
+            surface,
+            surface_x,
+            surface_y,
+        } = event
+        {
+            state.title_bar_pointer = None;
+            let Some(title_bar::PartOf { window, part }) = surface.data() else {
+                return false;
+            };
+            state.serial_tracker.update(SerialKind::MouseEnter, *serial);
+            if let Some(window) = get_window(&mut state, window) {
+                state.title_bar_pointer = Some(TitleBarPointer {
+                    window,
+                    part: *part,
+                    position: (*surface_x, *surface_y),
+                    cursor: None,
+                    pressed: None,
+                });
+                state.title_bar_pointer_moved(wl_pointer);
+            }
+            return true;
+        }
+
+        let Some(pointer) = &mut state.title_bar_pointer else {
+            return false;
+        };
+        let window = pointer.window.clone();
+        match *event {
+            wl_pointer::Event::Leave { .. } => {
+                state.title_bar_pointer = None;
+                window.set_title_bar_pointer(None, None);
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                pointer.position = (surface_x, surface_y);
+                state.title_bar_pointer_moved(wl_pointer);
+            }
+            wl_pointer::Event::Button {
+                serial,
+                button,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                let (x, y) = pointer.position;
+                let hovered = pointer.hovered();
+                let edge = pointer.resize_edge();
+                state.serial_tracker.update_with_focused_surface(
+                    SerialKind::MousePress,
+                    serial,
+                    Some(window.surface()),
+                );
+                let Some(toplevel) = window.toplevel() else {
+                    return true;
+                };
+                match (linux_button_to_gpui(button), edge, hovered) {
+                    (Some(MouseButton::Left), Some(edge), _) => {
+                        toplevel.resize(&state.wl_seat, serial, edge);
+                    }
+                    (Some(MouseButton::Left), None, Some(button)) => {
+                        state.press_title_bar(TitleBarPress::Button(button));
+                    }
+                    (Some(MouseButton::Left), None, None) => {
+                        let twice = state
+                            .title_bar_press
+                            .replace(Instant::now())
+                            .is_some_and(|last| last.elapsed() < DOUBLE_CLICK_INTERVAL);
+                        if twice {
+                            state.title_bar_press = None;
+                            drop(state);
+                            window.press_title_bar_button(WindowButton::Maximize);
+                        } else {
+                            state.press_title_bar(TitleBarPress::Bar { at: (x, y), serial });
+                        }
+                    }
+                    (Some(MouseButton::Right), None, None) => {
+                        toplevel.show_window_menu(&state.wl_seat, serial, x as i32, y as i32);
+                    }
+                    _ => {}
+                }
+            }
+            wl_pointer::Event::Button { button, .. }
+                if linux_button_to_gpui(button) == Some(MouseButton::Left) =>
+            {
+                let pressed = pointer.pressed.take();
+                let hovered = pointer.hovered();
+                pointer.show();
+                drop(state);
+                if let Some(TitleBarPress::Button(button)) = pressed
+                    && hovered == Some(button)
+                {
+                    window.press_title_bar_button(button);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn press_title_bar(&mut self, press: TitleBarPress) {
+        if let Some(pointer) = &mut self.title_bar_pointer {
+            pointer.pressed = Some(press);
+            pointer.show();
+        }
+    }
+
+    fn title_bar_pointer_moved(&mut self, wl_pointer: &wl_pointer::WlPointer) {
+        let Some(pointer) = &mut self.title_bar_pointer else {
+            return;
+        };
+        pointer.show();
+        if let Some(TitleBarPress::Bar { at, serial }) = pointer.pressed
+            && let (x, y) = pointer.position
+            && (x - at.0).hypot(y - at.1) > TITLE_BAR_DRAG_DISTANCE
+            && let Some(toplevel) = pointer.window.toplevel()
+        {
+            pointer.pressed = None;
+            toplevel._move(&self.wl_seat, serial);
+            self.title_bar_press = None;
+            return;
+        }
+
+        let style = pointer
+            .resize_edge()
+            .map_or(CursorStyle::Arrow, title_bar::resize_cursor);
+        if pointer.cursor.replace(style) == Some(style) {
+            return;
+        }
+        let serial = self.serial_tracker.get(SerialKind::MouseEnter).as_raw();
+        if let Some(cursor_shape_device) = &self.cursor_shape_device {
+            cursor_shape_device.set_shape(serial, to_shape(style));
+        } else {
+            let scale = pointer.window.primary_output_scale();
+            self.cursor
+                .set_icon(wl_pointer, serial, cursor_style_to_icon_names(style), scale);
+        }
+    }
+}
+
 impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -2479,6 +2697,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
         _: &QueueHandle<Self>,
     ) {
         let client = this.get_client();
+        if WaylandClientState::title_bar_pointer_event(&client, wl_pointer, &event) {
+            return;
+        }
         let mut state = client.borrow_mut();
 
         match event {

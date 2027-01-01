@@ -22,6 +22,12 @@ submit frames. If the compositor confirms the same size after a resize,
 the window acknowledges it without forcing a second redraw. Changes to
 tiling, fullscreen, maximization or visibility still request a redraw.
 
+GNOME leaves title bars to the app. [The title bar](src/linux/wayland/title_bar.rs)
+gives the window one there, with the buttons GNOME's settings ask for, and invisible
+edges to resize it by. They are subsurfaces outside the window's own surface, so the
+app lays out as if the compositor had drawn them. Windows that ask for client
+decorations, like the mini player, don't get one.
+
 On compositors older than xdg-shell v6, the window checks whether the
 compositor is still requesting frames after focus moves away. This lets
 the player skip video rendering on a hidden workspace while keeping an
@@ -63,6 +69,10 @@ plays. Check that the window, video and mini player all change size, that clicks
 where they should, and that the window reopens at the size it had. Then run
 `gsettings reset org.gnome.desktop.interface text-scaling-factor`.
 Repeat with Ctrl+= and Ctrl+- on both Wayland and X11.
+On GNOME, drag the title bar and each edge, double-click the bar, and use each button.
+Repeat after `gsettings set org.gnome.desktop.wm.preferences button-layout
+close,minimize,maximize:` and reset that key afterwards. Check that the bar is gone in
+full screen and that it stays sharp at 125% scaling.
 Run `gsettings set org.gnome.desktop.interface enable-animations false` and check that
 the player page opens at once, without sliding. Reset that key afterwards.
 On X11, hold R and check that Repeat changes once. Hold Right and check that

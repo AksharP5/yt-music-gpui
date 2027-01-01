@@ -4,6 +4,7 @@ mod cursor;
 mod display;
 mod popup;
 mod serial;
+mod title_bar;
 mod window;
 
 /// Contains Types for configuring layer_shell surfaces.

@@ -33,20 +33,25 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
 use crate::linux::interface_scale::{interface_scale, scale_input, scale_point, scale_size};
+use crate::linux::wayland::{
+    display::WaylandDisplay,
+    serial::SerialKind,
+    title_bar::{self, Framed, Part, TitleBar},
+};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
-    WindowKind, WindowParams, WindowVisibility,
+    WindowBackgroundAppearance, WindowBounds, WindowButton, WindowButtonLayout, WindowControlArea,
+    WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
 };
+use gpui_util::ResultExt as _;
 use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 #[derive(Default)]
@@ -124,6 +129,7 @@ pub struct WaylandWindowState {
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
+    requested_decorations: WindowDecorations,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
     maximized: bool,
@@ -148,6 +154,8 @@ pub struct WaylandWindowState {
     client_inset: Option<Pixels>,
     client_corner_radii: Corners<Pixels>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    /// Drawn by us where the app wants the compositor's frame and it has none to give.
+    title_bar: Option<TitleBar>,
 }
 
 pub enum WaylandSurfaceState {
@@ -288,7 +296,7 @@ impl WaylandSurfaceState {
             None
         };
 
-        set_min_size(&toplevel, params.window_min_size);
+        set_min_size(&toplevel, params.window_min_size, 0);
 
         // Attempt to set up window decorations based on the requested configuration
         let decoration = globals
@@ -308,10 +316,10 @@ impl WaylandSurfaceState {
 }
 
 /// The smallest size the interface is laid out for, drawn at its current scale.
-fn set_min_size(toplevel: &xdg_toplevel::XdgToplevel, size: Option<Size<Pixels>>) {
+fn set_min_size(toplevel: &xdg_toplevel::XdgToplevel, size: Option<Size<Pixels>>, title_bar: i32) {
     if let Some(size) = size {
         let size = scale_size(size, interface_scale()).map(|edge| f32::from(edge).ceil() as i32);
-        toplevel.set_min_size(size.width, size.height);
+        toplevel.set_min_size(size.width, size.height + title_bar);
     }
 }
 
@@ -595,8 +603,7 @@ impl WaylandWindowState {
                 },
                 // GPUI requests server decorations by default. Match that first
                 // request so the opaque window doesn't rebuild its pipelines.
-                // Without the protocol, client decorations need transparent edges.
-                transparent: surface_state.decoration().is_none(),
+                transparent: surface_state.toplevel().is_none(),
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
             };
@@ -637,6 +644,7 @@ impl WaylandWindowState {
             scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
+            requested_decorations: WindowDecorations::Client,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
             maximized: false,
@@ -661,6 +669,7 @@ impl WaylandWindowState {
             client_inset: None,
             client_corner_radii: Corners::default(),
             accesskit_adapter: None,
+            title_bar: None,
         })
     }
 
@@ -756,12 +765,89 @@ impl WaylandWindowState {
         scale
     }
 
+    fn title_bar_height(&self) -> i32 {
+        if self.title_bar.is_some() && !self.fullscreen {
+            title_bar::HEIGHT
+        } else {
+            0
+        }
+    }
+
+    fn update_min_size(&self) {
+        if let Some(toplevel) = self.surface_state.toplevel() {
+            let title_bar = self.title_bar.as_ref().map_or(0, |_| title_bar::HEIGHT);
+            set_min_size(toplevel, self.min_size, title_bar);
+        }
+    }
+
+    /// The window as the compositor sees it: without shadows, and with our title bar.
+    fn geometry(&self, size: Size<Pixels>) -> Bounds<Pixels> {
+        let mut geometry = inset_by_tiling(
+            Bounds {
+                origin: Point::default(),
+                size,
+            },
+            self.inset(),
+            self.tiling,
+        );
+        let title_bar = px(self.title_bar_height() as f32);
+        geometry.origin.y -= title_bar;
+        geometry.size.height += title_bar;
+        geometry
+    }
+
+    fn apply_geometry(&self, size: Size<Pixels>) {
+        let geometry = self
+            .geometry(size)
+            .map(|v| f32::from(v) as i32)
+            .map_size(|v| if v <= 0 { 1 } else { v });
+        self.surface_state.set_geometry(
+            geometry.origin.x,
+            geometry.origin.y,
+            geometry.size.width,
+            geometry.size.height,
+        );
+    }
+
+    /// Takes on the decorations the compositor settled for. Where it leaves a frame it was
+    /// asked for to us, the window gets our title bar and is otherwise as if it had one.
+    fn set_decorations(&mut self, granted: WindowDecorations, layout: WindowButtonLayout) {
+        let ours = self.requested_decorations == WindowDecorations::Server
+            && granted == WindowDecorations::Client
+            && self.surface_state.toplevel().is_some();
+        if !ours {
+            self.title_bar = None;
+        } else if self.title_bar.is_none() {
+            self.title_bar = TitleBar::new(&self.globals, &self.surface, layout);
+        }
+        self.decorations = if self.title_bar.is_some() {
+            WindowDecorations::Server
+        } else {
+            granted
+        };
+        self.update_min_size();
+        self.update_title_bar();
+    }
+
+    fn update_title_bar(&mut self) {
+        let framed = Framed {
+            size: self.bounds.size,
+            scale: self.scale,
+            active: self.active,
+            maximized: self.maximized,
+            fullscreen: self.fullscreen,
+            tiling: self.tiling,
+            controls: self.window_controls,
+        };
+        if let Some(title_bar) = &mut self.title_bar {
+            title_bar.update(&self.globals, framed).log_err();
+        }
+    }
+
     pub fn inset(&self) -> Pixels {
         match self.decorations {
             WindowDecorations::Server => px(0.0),
-            WindowDecorations::Client => {
-                self.client_inset.unwrap_or(px(0.0)) * interface_scale()
-            }
+            WindowDecorations::Client => self.client_inset.unwrap_or(px(0.0)) * interface_scale(),
         }
     }
 }
@@ -946,6 +1032,8 @@ impl Drop for WaylandWindow {
             background_effects.destroy();
         }
 
+        state.title_bar.take();
+
         // Decorations must be destroyed before the xdg state.
         // See https://wayland.app/protocols/xdg-decoration-unstable-v1#zxdg_toplevel_decoration_v1
         if let Some(decoration) = &state.surface_state.decoration() {
@@ -1073,11 +1161,7 @@ impl WaylandWindowStatePtr {
     /// rectangles are relative to it, while gpui coordinates are surface-local.
     pub fn window_geometry(&self) -> Bounds<Pixels> {
         let state = self.state.borrow();
-        inset_by_tiling(
-            state.bounds.map_origin(|_| px(0.0)),
-            state.inset(),
-            state.tiling,
-        )
+        state.geometry(state.bounds.size)
     }
 
     pub fn ptr_eq(&self, other: &Self) -> bool {
@@ -1277,6 +1361,10 @@ impl WaylandWindowStatePtr {
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;
+                    if let Some(size) = &mut configure.size {
+                        let title_bar = px(state.title_bar_height() as f32);
+                        size.height = (size.height - title_bar).max(px(1.));
+                    }
                     let reports_suspension = state.reports_suspension();
                     // Limit interactive resizes to once per vblank
                     let throttled = configure.resizing && state.resize_throttle;
@@ -1329,23 +1417,10 @@ impl WaylandWindowStatePtr {
                     }
                 }
             }
-            let state = self.state.borrow_mut();
+            let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
-
-            let window_geometry = inset_by_tiling(
-                state.bounds.map_origin(|_| px(0.0)),
-                state.inset(),
-                state.tiling,
-            )
-            .map(|v| f32::from(v) as i32)
-            .map_size(|v| if v <= 0 { 1 } else { v });
-
-            state.surface_state.set_geometry(
-                window_geometry.origin.x,
-                window_geometry.origin.y,
-                window_geometry.size.width,
-                window_geometry.size.height,
-            );
+            state.apply_geometry(state.bounds.size);
+            state.update_title_bar();
 
             let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
             update_window(state);
@@ -1363,9 +1438,12 @@ impl WaylandWindowStatePtr {
 
     pub fn handle_toplevel_decoration_event(&self, event: zxdg_toplevel_decoration_v1::Event) {
         if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
+            let layout = self.button_layout();
             match mode {
                 WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ServerSide) => {
-                    self.state.borrow_mut().decorations = WindowDecorations::Server;
+                    self.state
+                        .borrow_mut()
+                        .set_decorations(WindowDecorations::Server, layout);
                     let callback = self.callbacks.borrow_mut().appearance_changed.take();
                     if let Some(mut fun) = callback {
                         fun();
@@ -1373,7 +1451,9 @@ impl WaylandWindowStatePtr {
                     }
                 }
                 WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ClientSide) => {
-                    self.state.borrow_mut().decorations = WindowDecorations::Client;
+                    self.state
+                        .borrow_mut()
+                        .set_decorations(WindowDecorations::Client, layout);
                     // Update background to be transparent
                     let callback = self.callbacks.borrow_mut().appearance_changed.take();
                     if let Some(mut fun) = callback {
@@ -1687,11 +1767,7 @@ impl WaylandWindowStatePtr {
 
     /// Lays the interface out again at a new scale, in a window that keeps its size.
     pub fn interface_scale_changed(&self) {
-        let state = self.state.borrow();
-        if let Some(toplevel) = state.surface_state.toplevel() {
-            set_min_size(toplevel, state.min_size);
-        }
-        drop(state);
+        self.state.borrow().update_min_size();
         self.notify_resize();
         self.request_redraw();
     }
@@ -1717,11 +1793,12 @@ impl WaylandWindowStatePtr {
         }
         self.notify_resize();
 
-        let state = self.state.borrow_mut();
+        let mut state = self.state.borrow_mut();
         if let Some(viewport) = &state.viewport {
             let size = state.bounds.size;
             viewport.set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
         }
+        state.update_title_bar();
         update_window(state);
     }
 
@@ -1800,7 +1877,11 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn set_focused(&self, focus: bool) {
-        self.state.borrow_mut().active = focus;
+        {
+            let mut state = self.state.borrow_mut();
+            state.active = focus;
+            state.update_title_bar();
+        }
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1864,7 +1945,67 @@ impl WaylandWindowStatePtr {
         }
     }
 
-    pub fn set_button_layout(&self) {
+    fn button_layout(&self) -> WindowButtonLayout {
+        let client = self.state.borrow().client.get_client();
+        let common = client.borrow().common.clone();
+        common.borrow().button_layout
+    }
+
+    pub(super) fn title_bar_button(&self, x: f64) -> Option<WindowButton> {
+        self.state.borrow().title_bar.as_ref()?.button_at(x)
+    }
+
+    pub(super) fn title_bar_resize_edge(
+        &self,
+        part: Part,
+        position: (f64, f64),
+    ) -> Option<xdg_toplevel::ResizeEdge> {
+        let state = self.state.borrow();
+        state.title_bar.as_ref()?.resize_edge(part, position)
+    }
+
+    pub(super) fn set_title_bar_pointer(
+        &self,
+        hovered: Option<WindowButton>,
+        pressed: Option<WindowButton>,
+    ) {
+        let mut state = self.state.borrow_mut();
+        let title_bar = state.title_bar.as_mut();
+        if title_bar.is_some_and(|title_bar| title_bar.set_pointer(hovered, pressed)) {
+            state.update_title_bar();
+            drop(state);
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn press_title_bar_button(&self, button: WindowButton) {
+        if button == WindowButton::Close {
+            if self.handle_toplevel_event(xdg_toplevel::Event::Close) {
+                self.close();
+            }
+            return;
+        }
+        let state = self.state.borrow();
+        let Some(toplevel) = state.surface_state.toplevel() else {
+            return;
+        };
+        match button {
+            WindowButton::Minimize => toplevel.set_minimized(),
+            _ if state.maximized => toplevel.unset_maximized(),
+            _ => toplevel.set_maximized(),
+        }
+    }
+
+    pub fn set_button_layout(&self, layout: WindowButtonLayout) {
+        let mut state = self.state.borrow_mut();
+        if let Some(title_bar) = &mut state.title_bar {
+            title_bar.set_layout(layout);
+            state.update_title_bar();
+            drop(state);
+            self.request_redraw();
+        } else {
+            drop(state);
+        }
         let callback = self.callbacks.borrow_mut().button_layout_changed.take();
         if let Some(mut fun) = callback {
             fun();
@@ -1980,23 +2121,7 @@ impl PlatformWindow for WaylandWindow {
         // Keep window geometry consistent with configure handling. On Wayland, window geometry is
         // surface-local: resizing should not attempt to translate the window; the compositor
         // controls placement. We also account for client-side decoration insets and tiling.
-        let window_geometry = inset_by_tiling(
-            Bounds {
-                origin: Point::default(),
-                size,
-            },
-            state.inset(),
-            state.tiling,
-        )
-        .map(|v| f32::from(v) as i32)
-        .map_size(|v| if v <= 0 { 1 } else { v });
-
-        state.surface_state.set_geometry(
-            window_geometry.origin.x,
-            window_geometry.origin.y,
-            window_geometry.size.width,
-            window_geometry.size.height,
-        );
+        state.apply_geometry(size);
 
         state
             .globals
@@ -2406,23 +2531,19 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn request_decorations(&self, decorations: WindowDecorations) {
+        let layout = self.0.button_layout();
         let mut state = self.borrow_mut();
-        match state.surface_state.decoration().as_ref() {
+        state.requested_decorations = decorations;
+        // Until a compositor with the protocol answers, assume it agrees.
+        let granted = match state.surface_state.decoration() {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
-                state.decorations = decorations;
-                update_window(state);
+                decorations
             }
-            None => {
-                if matches!(decorations, WindowDecorations::Server) {
-                    log::info!(
-                        "Server-side decorations requested, but the Wayland server does not support them. Falling back to client-side decorations."
-                    );
-                }
-                state.decorations = WindowDecorations::Client;
-                update_window(state);
-            }
-        }
+            None => WindowDecorations::Client,
+        };
+        state.set_decorations(granted, layout);
+        update_window(state);
         self.0.request_redraw();
     }
 
