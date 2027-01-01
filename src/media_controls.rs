@@ -59,6 +59,9 @@ pub enum Event {
     Rate(PlaybackSpeed),
     LoopStatus(Repeat),
     Shuffle(bool),
+    /// A YouTube Music link from another launch of the app, or another app.
+    #[cfg(target_os = "linux")]
+    OpenLink(String),
     /// Another launch of the app asked for this window.
     Raise,
     /// The desktop asked the app to quit.

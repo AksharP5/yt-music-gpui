@@ -132,6 +132,10 @@ impl Music {
                     self.shuffle_queue(cx);
                 }
             }
+            #[cfg(target_os = "linux")]
+            Event::OpenLink(link) => {
+                self.follow_link(link, cx);
+            }
             Event::Error(error) => {
                 self.media_controls = None;
                 self.error = Some(error);

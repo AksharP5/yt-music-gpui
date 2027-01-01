@@ -240,15 +240,30 @@ impl Music {
         self.prefetch_queue(cx);
     }
 
-    pub(in crate::app) fn load_guest_home(&mut self, cx: &mut Context<Self>) {
+    /// Whether an account is about to replace the page on screen and the queue's session.
+    pub(in crate::app) fn account_starting(&self) -> bool {
+        matches!(
+            self.account_operation,
+            Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
+        )
+    }
+
+    /// Fills a blank Home and follows a link that waited for the account.
+    fn resume_browsing(&mut self, cx: &mut Context<Self>) {
+        self.load_guest_home(cx);
+        if !self.account_starting()
+            && let Some(link) = self.held_link.take()
+        {
+            self.follow_link(link, cx);
+        }
+    }
+
+    fn load_guest_home(&mut self, cx: &mut Context<Self>) {
         if self.account.is_none()
             && self.rows.is_empty()
             && self.route.is_home()
             && !self.catalog_requests.is_loading(CatalogTarget::Page)
-            && !matches!(
-                self.account_operation,
-                Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
-            )
+            && !self.account_starting()
         {
             let cached = (!matches!(
                 self.account_operation,
@@ -550,7 +565,7 @@ impl Music {
             self.playback = Playback::Stopped;
         }
         self.notice = None;
-        self.load_guest_home(cx);
+        self.resume_browsing(cx);
         self.publish_desktop();
         cx.notify();
     }
@@ -1028,7 +1043,7 @@ impl Music {
                                         "Could not activate playback credentials: {error:#}"
                                     )),
                                 );
-                                self.load_guest_home(cx);
+                                self.resume_browsing(cx);
                                 self.publish_desktop();
                                 cx.notify();
                                 return;
@@ -1181,7 +1196,7 @@ impl Music {
                                         view.report_connection(retry_change, Some(format!("Could not activate the account: {error:#}")));
                                     }
                                 }
-                                view.load_guest_home(cx);
+                                view.resume_browsing(cx);
                                 view.publish_desktop();
                                 cx.notify();
                             });
@@ -1523,7 +1538,7 @@ impl Music {
                 }
             }
         }
-        self.load_guest_home(cx);
+        self.resume_browsing(cx);
         self.publish_desktop();
         cx.notify();
     }

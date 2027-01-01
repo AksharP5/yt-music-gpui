@@ -226,6 +226,8 @@ pub struct Music {
     pending_navigation: Option<PendingNavigation>,
     /// Finds the page or song behind a pasted link; going anywhere else drops it.
     opening_link: Option<LinkLookup>,
+    /// A link to follow once the account at startup has settled.
+    held_link: Option<String>,
     list_id: usize,
     error: Option<String>,
     notice: Option<String>,
