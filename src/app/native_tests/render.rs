@@ -4805,6 +4805,34 @@ fn paused_mobile_player_shows_newly_buffered_audio() -> Result<()> {
     })
 }
 
+/// Keyboard focus must not paint over Play's white circle, which would hide its dark icon.
+#[test]
+#[ignore = "requires an isolated native window; synthetic playback events only"]
+fn tabbing_through_the_mobile_player_keeps_play_white() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (400., 800.), |music, _, _| {
+            let song = prepare_panel_song(music);
+            music.catalog_requests = crate::app::CatalogRequests::new();
+            music.now_playing = Some(watch_without_panels(song));
+        });
+        wait_for_quiescence(ui.window, ui.cx).await;
+        for step in 0..14 {
+            let frame = ui.logical_frame("mobile-play-focus");
+            let white = image::imageops::crop_imm(&frame, 160, 560, 80, 180)
+                .to_image()
+                .pixels()
+                .filter(|pixel| pixel.0[..3].iter().all(|channel| *channel > 240))
+                .count();
+            assert!(
+                white > 2_500,
+                "Play lost its circle after {step} tabs: {white}"
+            );
+            ui.key("tab").await;
+            ui.frame().await;
+        }
+    })
+}
+
 fn prepare_panel_song(music: &mut Music) -> crate::catalog::Track {
     super::isolate_playback(music);
     music.account = None;

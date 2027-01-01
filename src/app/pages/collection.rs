@@ -956,6 +956,7 @@ impl Music {
                     .aria_label("Shuffle")
                     .aria_toggled(shuffled.into())
                     .bg(background)
+                    .keyboard_control(theme)
                     .on_click(cx.listener(|view, _, _, cx| {
                         if let Some(shuffled) = view
                             .page
@@ -976,6 +977,7 @@ impl Music {
                     button("share-podcast", "menu-share", "Share", self.theme)
                         .size(px(36.))
                         .bg(self.theme.panel)
+                        .keyboard_control(self.theme)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.share_collection(&shared, window, cx);
                         })),
@@ -1014,9 +1016,12 @@ impl Music {
                         .when(podcast, |button| button.hint(label, self.theme))
                         .aria_label(label)
                         .bg(background)
+                        // The web's focus lightens this button's own fill.
+                        .focus_visible(|style| style.bg(gpui::white().opacity(0.19)))
                         .text_color(foreground)
                         .when(podcast, |button| {
                             button
+                                .keyboard_control(self.theme)
                                 .w_auto()
                                 .h(px(36.))
                                 .px(px(22.5))
@@ -1064,7 +1069,8 @@ impl Music {
             )
             .hint(label, self.theme)
             .size(px(36.))
-            .bg(fill);
+            .bg(fill)
+            .keyboard_control(self.theme);
             let button = if signed_in {
                 let track = track.clone();
                 button

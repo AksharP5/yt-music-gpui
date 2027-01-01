@@ -1475,6 +1475,7 @@ impl Music {
             self.theme,
         )
         .size(px(36.))
+        .keyboard_control(self.theme)
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
             view.toggle_like(&like_track, cx);
@@ -1519,6 +1520,7 @@ impl Music {
             self.theme,
         )
         .size(px(36.))
+        .keyboard_control(self.theme)
         .when(self.account.is_none(), |button| {
             button.child(
                 canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
@@ -1609,8 +1611,9 @@ impl Music {
             .w(px(WIDTH))
             .when(!keyboard_controls, |slot| slot.opacity(0.))
             .group_hover(group, |style| style.opacity(1.))
-            .child(like)
-            .child(dislike.ml(px(2.5)))
+            // The slot clips at the buttons' edges, so their rings sit inside them.
+            .child(like.inset_keyboard_control(self.theme))
+            .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
             .child(
                 menu.size(px(36.))
                     .opacity(1.)
@@ -2814,7 +2817,9 @@ impl Music {
                     control_slot(controls_width)
                         .child(like.inset_keyboard_control(self.theme))
                         .child(dislike.ml(px(2.5)).inset_keyboard_control(self.theme))
-                        .child(menu.ml(px(menu_gap)).inset_keyboard_control(self.theme)),
+                        .child(menu.ml(px(menu_gap)).when(!self.quiet_menu_button, |menu| {
+                            menu.inset_keyboard_control(self.theme)
+                        })),
                 )
             }
         };

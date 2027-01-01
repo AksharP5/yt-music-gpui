@@ -546,7 +546,7 @@ impl Music {
                 div()
                     .id("mobile-play-pause")
                     .role(Role::Button)
-                    .icon_keyboard_control()
+                    .keyboard_control(theme)
                     .size(px(play))
                     .min_w_0()
                     .rounded_full()
