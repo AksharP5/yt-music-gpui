@@ -1609,7 +1609,7 @@ impl Music {
         // never a dead end.
         let filtered = matches!(self.route, Route::Library(section) if section != Section::History);
         if (!guest_empty || filtered) && !title_scrolls {
-            content = self.library_filters(content, inset, false, cx);
+            content = self.library_filters(content, layout, false, cx);
         }
         let signing_in = matches!(self.overlay_kind(), Some(Overlay::SignIn { .. }));
         if !signing_in && let Some(warning) = self.library_warning(cx) {
@@ -1977,7 +1977,7 @@ impl Music {
                                     .children(view.playlist_sort(cx).map(|sort| sort.ml(px(inset))))
                             });
                         return view
-                            .library_filters(header, inset, true, cx)
+                            .library_filters(header, layout, true, cx)
                             .into_any_element();
                     }
                     let row = view.list_row(index - usize::from(inline), inset, window, cx);
@@ -2044,7 +2044,7 @@ impl Music {
                             .flex_col()
                             .child(view.browse_heading(layout, cx));
                         return view
-                            .library_filters(header, inset, true, cx)
+                            .library_filters(header, layout, true, cx)
                             .into_any_element();
                     };
                     view.prefetch_page(row + 1, rows, 2, cx);
