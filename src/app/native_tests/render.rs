@@ -972,6 +972,7 @@ async fn scrolled_artist_survives_tab(ui: &mut NativeWindow<'_>, bounds_changes:
             artist: None,
             artist_thumbnail: None,
             owner: String::new(),
+            owner_link: None,
             owner_thumbnail: None,
             subtitle: "Artist".into(),
             stats: String::new(),

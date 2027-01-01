@@ -449,6 +449,7 @@ fn playlist_sort_and_owner_come_from_the_captured_chart_page() {
     let page = parse_page(&data, "Chart").unwrap();
     let header = page.header.as_ref().unwrap();
     assert_eq!(header.owner, "YouTube Charts");
+    assert_eq!(header.owner_link.as_ref().unwrap().id, "FEmusic_charts");
     assert!(
         header
             .owner_thumbnail
