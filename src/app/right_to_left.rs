@@ -286,13 +286,12 @@ pub(super) fn end_with_ellipsis(
         .map(|(index, letter)| index + letter.len())
         .take_while(|end| widths.before(*end) <= room)
         .collect();
-    let joins = reads_right_to_left(line);
     loop {
         let kept = ends.pop().unwrap_or(0);
         let cut = format!("{}{ELLIPSIS}", line.get(..kept).unwrap_or(line));
-        // An Arabic letter that no longer joins the next one is drawn wider.
-        if kept == 0 || !joins || ReadingWidths::new(&cut, style, window).before(cut.len()) <= width
-        {
+        // A letter can be wider once it is the last, mostly in Arabic, where it then no
+        // longer joins the next one.
+        if kept == 0 || ReadingWidths::new(&cut, style, window).before(cut.len()) <= width {
             return cut;
         }
     }
