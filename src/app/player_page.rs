@@ -822,7 +822,6 @@ impl Music {
             .flex()
             .flex_col()
             .items_center()
-            .children(self.player_error(cx))
             .child(
                 div()
                     .w_full()
@@ -886,6 +885,10 @@ impl Music {
                     .px(px(spacing.horizontal))
                     .flex()
                     .flex_col()
+                    .children(
+                        self.player_error(cx)
+                            .map(|error| error.w(px(media_width)).pb(px(24.))),
+                    )
                     .child(main)
                     .child(side_panel),
             )
