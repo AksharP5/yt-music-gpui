@@ -2114,6 +2114,7 @@ impl Music {
                 },
             )
         });
+        let spoken = text.text.clone();
         let text = StyledText::new(text.text).with_highlights(highlights);
         #[cfg(all(test, unix))]
         crate::app::native_tests::keyboard::observe_comment_text(text.layout(), cx);
@@ -2140,6 +2141,7 @@ impl Music {
             window,
             cx,
         )
+        .spoken(spoken)
         .into_any_element()
     }
 

@@ -181,6 +181,8 @@ impl Music {
             cx,
         )
         .id("account-focus")
+        .track_focus(&self.overlay_focus)
+        .tab_stop(false)
         .role(Role::Menu)
         .aria_label("Account")
         .into_any_element()
@@ -241,6 +243,10 @@ impl Music {
             .when_some(description, |body, description| {
                 body.child(
                     div()
+                        .id("sign-in-status")
+                        .role(Role::Status)
+                        .aria_label(description.clone())
+                        .announced(Live::Polite)
                         .mt(px(20.))
                         .text_size(px(14.))
                         .line_height(px(20.))
@@ -251,6 +257,10 @@ impl Music {
             .when_some(error, |body, error| {
                 body.child(
                     div()
+                        .id("sign-in-error")
+                        .role(Role::Alert)
+                        .aria_label(error.to_owned())
+                        .announced(Live::Assertive)
                         .mt(px(16.))
                         .text_size(px(14.))
                         .text_color(rgb(0xf1a6ae))

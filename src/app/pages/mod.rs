@@ -1221,6 +1221,10 @@ impl Music {
                     .font_weight(FontWeight::BOLD)
                     .child(
                         div()
+                            .id(("section-title", shelf))
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(self.page.shelves[shelf].title.clone())
                             .flex_1()
                             .min_w_0()
                             .h(px(32.))

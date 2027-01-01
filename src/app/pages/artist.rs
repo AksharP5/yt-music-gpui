@@ -444,7 +444,11 @@ impl Music {
             #[cfg(all(test, unix))]
             crate::app::native_tests::render::observe_biography(Some(&toggle), &[], None, cx);
             if preview_links.is_empty() {
-                ClampedText::hanging(&preview, 2).into_any_element()
+                div()
+                    .id("artist-biography")
+                    .spoken(preview.clone())
+                    .child(ClampedText::hanging(&preview, 2))
+                    .into_any_element()
             } else {
                 let style = sized_style(14., window);
                 let space = px(hanging_space(14.));
@@ -469,12 +473,17 @@ impl Music {
                     window,
                     cx,
                 )
+                .spoken(self.page.description.clone())
                 .into_any_element()
             }
         } else if header.description_links.is_empty() {
             #[cfg(all(test, unix))]
             crate::app::native_tests::render::observe_biography(Some(&toggle), &[], None, cx);
-            wrapping_text(self.page.description.clone())
+            div()
+                .id("artist-biography")
+                .spoken(self.page.description.clone())
+                .child(wrapping_text(self.page.description.clone()))
+                .into_any_element()
         } else {
             let width = px(layout.column.min(640.));
             let style = sized_style(14., window);
@@ -606,14 +615,10 @@ impl Music {
             div()
                 .relative()
                 .on_children_prepainted(follow_focus)
-                .child(primary_text_links(
-                    link_id,
-                    text,
-                    links,
-                    open_biography_link,
-                    window,
-                    cx,
-                ))
+                .child(
+                    primary_text_links(link_id, text, links, open_biography_link, window, cx)
+                        .spoken(self.page.description.clone()),
+                )
                 .children(ring)
                 .children(controls)
                 .when_some(reveal, |body, (focus, offset)| {
@@ -660,7 +665,7 @@ impl Music {
                         .text_size(px(14.))
                         .line_height(px(20.))
                         .text_color(self.theme.muted)
-                        .child(header.subtitle),
+                        .child(text!(header.subtitle)),
                 )
             })
             .when(described, |d| {
