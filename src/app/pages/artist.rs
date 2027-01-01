@@ -249,10 +249,9 @@ fn citation_bounds(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixel
     fragments
 }
 
-/// The web clamps the open biography to 15 lines and caps its height at 1.4em
-/// (19.6px) per line, a little short of its 20px lines.
+/// The web clamps the open biography to 15 lines too, but cuts through the last one.
 const BIOGRAPHY_LINES: usize = 15;
-const BIOGRAPHY_LINE_CAP: f32 = 19.6;
+const BIOGRAPHY_LINE_HEIGHT: f32 = 20.;
 
 impl Music {
     /// Hides the artist from the account's recommendations, or brings it back.
@@ -567,7 +566,7 @@ impl Music {
                 let Some((start, end)) = focused else {
                     return;
                 };
-                let cap = px(BIOGRAPHY_LINE_CAP * BIOGRAPHY_LINES as f32);
+                let cap = px(BIOGRAPHY_LINE_HEIGHT * BIOGRAPHY_LINES as f32);
                 let next = match (fit.position_for_index(start), fit.position_for_index(end)) {
                     (Some(top), Some(bottom)) => {
                         let top = top.y - fit.bounds().top();
@@ -677,10 +676,10 @@ impl Music {
                         .mt(px(16.))
                         .max_w(px(640. + hanging_space(14.)))
                         .hanging_space(14.)
-                        .max_h(px(BIOGRAPHY_LINE_CAP * lines as f32))
+                        .max_h(px(BIOGRAPHY_LINE_HEIGHT * lines as f32))
                         .overflow_hidden()
                         .text_size(px(14.))
-                        .line_height(px(20.))
+                        .line_height(px(BIOGRAPHY_LINE_HEIGHT))
                         .map(|text| match scroll {
                             Some(scroll) => {
                                 text.child(div().relative().top(-scroll).child(description))
