@@ -2375,10 +2375,18 @@ impl Music {
                     .as_deref()
                     .filter(|album| {
                         !album.is_empty()
-                            && matches!(style, RowStyle::Playlist | RowStyle::ArtistStacked)
+                            && matches!(
+                                style,
+                                RowStyle::Playlist | RowStyle::ArtistStacked | RowStyle::List
+                            )
                     })
                     .map(|album| t.album_run(album));
-                if style == RowStyle::Playlist && plays.is_none() && !t.artist.is_empty() {
+                let credits = match style {
+                    RowStyle::Playlist => plays.is_none(),
+                    RowStyle::List => album.is_some(),
+                    _ => false,
+                };
+                if credits && !t.artist.is_empty() {
                     (artist, album)
                 } else {
                     (
