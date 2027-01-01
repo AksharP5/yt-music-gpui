@@ -16,7 +16,9 @@ the compositor offers server decorations. This avoids rebuilding the GPU pipelin
 before the first frame. The mini player's layer surface still starts transparent.
 It also leaves the last buffer on screen when GPUI asks to present an unchanged
 scene after rapid input. New draws, animated SVGs and presentation retries still
-submit frames.
+submit frames. If the compositor confirms the same size after a resize,
+the window acknowledges it without forcing a second redraw. Changes to
+tiling, fullscreen, maximization or visibility still request a redraw.
 
 On compositors older than xdg-shell v6, the window checks whether the
 compositor is still requesting frames after focus moves away. This lets
