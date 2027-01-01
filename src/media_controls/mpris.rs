@@ -1,7 +1,11 @@
 //! MPRIS over the D-Bus session bus.
 
 use super::{Event, PlaybackStatus, Published, State, TrayControls, tray::Tray};
-use crate::{catalog::larger_cover, library::Repeat, player::PlaybackSpeed};
+use crate::{
+    catalog::{PastedLink, larger_cover},
+    library::Repeat,
+    player::PlaybackSpeed,
+};
 use anyhow::Result;
 use std::{
     collections::HashMap,
@@ -147,15 +151,22 @@ pub(super) fn serve(
     Ok(())
 }
 
+/// Hands the running instance a link, if any, and brings its window forward.
 /// False means no instance has registered the name yet.
-pub fn raise_running(bus: &Connection) -> Result<bool> {
-    let reply = bus.call_method(
-        Some(NAME),
-        PATH,
-        Some("org.mpris.MediaPlayer2"),
-        "Raise",
-        &(),
-    );
+pub fn raise_running(bus: &Connection, link: Option<&str>) -> Result<bool> {
+    let opened = link.map_or(Ok(()), |link| {
+        bus.call_method(Some(NAME), PATH, Some(PLAYER), "OpenUri", &(link,))
+            .map(drop)
+    });
+    let reply = opened.and_then(|()| {
+        bus.call_method(
+            Some(NAME),
+            PATH,
+            Some("org.mpris.MediaPlayer2"),
+            "Raise",
+            &(),
+        )
+    });
     match reply.map_err(fdo::Error::from) {
         Ok(_) => Ok(true),
         Err(fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)) => Ok(false),
@@ -227,7 +238,7 @@ impl DesktopRoot {
     }
     #[zbus(property(emits_changed_signal = "const"))]
     fn supported_uri_schemes(&self) -> Vec<&str> {
-        Vec::new()
+        vec!["https"]
     }
     #[zbus(property(emits_changed_signal = "const"))]
     fn supported_mime_types(&self) -> Vec<&str> {
@@ -328,8 +339,13 @@ impl DesktopPlayer {
             seconds: position as f64 / 1_000_000.,
         })
     }
-    fn open_uri(&self, _uri: &str) -> fdo::Result<()> {
-        Err(unsupported("OpenUri"))
+    fn open_uri(&self, uri: &str) -> fdo::Result<()> {
+        if PastedLink::parse(uri).is_none() {
+            return Err(fdo::Error::InvalidArgs(
+                "Only links to YouTube Music can be opened".into(),
+            ));
+        }
+        self.send(Event::OpenLink(uri.to_owned()))
     }
     #[zbus(signal)]
     async fn seeked(
@@ -695,10 +711,12 @@ mod tests {
             player.set_shuffle(true),
             Err(fdo::Error::NotSupported(_))
         ));
-        assert!(matches!(
-            player.open_uri("file:///unused"),
-            Err(fdo::Error::NotSupported(_))
-        ));
+        for unknown in ["file:///unused", "https://example.com/watch?v=kTJczUoc26U"] {
+            assert!(matches!(
+                player.open_uri(unknown),
+                Err(fdo::Error::InvalidArgs(_))
+            ));
+        }
         player.set_shuffle(false).unwrap();
         assert!(mpris.events.try_recv().is_err());
         assert_eq!(player.volume(), 0.6);

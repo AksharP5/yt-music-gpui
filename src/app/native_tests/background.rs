@@ -124,10 +124,25 @@ fn second_launch_waits_for_the_first_to_publish_its_window_controls() -> Result<
 
     super::isolate()?;
     let _lock = crate::auth::lock_instance()?;
-    let second = std::thread::spawn(|| crate::wait_for_instance(Startup::Restore));
+    let second = std::thread::spawn(|| crate::wait_for_instance(Startup::Restore, None));
     std::thread::sleep(Duration::from_millis(100));
     let first = MediaControls::new()?;
     assert!(second.join().unwrap()?.is_none());
+    assert_eq!(first.events().try_recv()?, Event::Raise);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a private session bus"]
+fn second_launch_hands_its_link_to_the_first() -> Result<()> {
+    use crate::media_controls::{Event, MediaControls};
+
+    super::isolate()?;
+    let _lock = crate::auth::lock_instance()?;
+    let first = MediaControls::new()?;
+    let link = "https://youtu.be/kTJczUoc26U";
+    assert!(crate::wait_for_instance(Startup::Restore, Some(link))?.is_none());
+    assert_eq!(first.events().try_recv()?, Event::OpenLink(link.into()));
     assert_eq!(first.events().try_recv()?, Event::Raise);
     Ok(())
 }
@@ -139,7 +154,7 @@ fn explicit_account_modes_never_raise_the_current_window() -> Result<()> {
     let _lock = crate::auth::lock_instance()?;
     let first = crate::media_controls::MediaControls::new()?;
     for (startup, flag) in [(Startup::Guest, "--guest"), (Startup::Connect, "--connect")] {
-        let error = crate::wait_for_instance(startup).unwrap_err();
+        let error = crate::wait_for_instance(startup, None).unwrap_err();
         assert!(error.to_string().contains(flag));
     }
     assert!(first.events().is_empty());
@@ -156,7 +171,7 @@ fn second_launch_stops_waiting_when_the_running_app_does_not_answer() -> Result<
 
     let (send, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(crate::wait_for_instance(Startup::Restore));
+        let _ = send.send(crate::wait_for_instance(Startup::Restore, None));
     });
     assert!(result.recv_timeout(Duration::from_secs(5))?.is_err());
     Ok(())
@@ -168,7 +183,7 @@ fn reopening_while_quitting_waits_for_the_previous_instance_lock() -> Result<()>
     super::isolate()?;
     for startup in [Startup::Restore, Startup::Guest] {
         let first = crate::auth::lock_instance()?;
-        let second = std::thread::spawn(move || crate::wait_for_instance(startup));
+        let second = std::thread::spawn(move || crate::wait_for_instance(startup, None));
         std::thread::sleep(Duration::from_millis(100));
         drop(first);
         let _lock = second.join().unwrap()?.expect("new instance owns the lock");
