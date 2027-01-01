@@ -104,7 +104,7 @@ fn narrow_carousel_next_reveals_its_first_clipped_card() -> anyhow::Result<()> {
         ui.update(|view, _, _| {
             assert_eq!(
                 view.shelf_scroll[&0].offset().x,
-                px(-644.),
+                px(-650.),
                 "Next must bring in the fourth card rather than jump past it"
             );
         });
@@ -810,9 +810,9 @@ pub(in crate::app) fn observe_home_chips(
 fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         for (width, expected) in [
-            (700., 3),
+            (706., 3),
             (800., 3),
-            (900., 4),
+            (904., 4),
             (936., 3),
             (1000., 3),
             (1150., 5),
@@ -837,14 +837,16 @@ fn home_carousel_shows_the_expected_whole_covers_at_each_width() -> anyhow::Resu
                 let list = view.detail_list.state.viewport_bounds();
                 let carousel = &view.shelf_scroll[&0];
                 let clip = list.right().min(carousel.bounds().right());
-                let card_lead = if page.tier == crate::app::pages::Tier::Narrow {
-                    (page.inset - crate::app::pages::SCROLLBAR_WIDTH / 2.).max(0.)
-                } else {
-                    page.inset
-                };
-                let first = list.left() + px(card_lead);
                 let edge = px(page.card_width());
                 let stride = edge + px(page.card_gap());
+                let row = carousel.bounds_for_item(0).unwrap();
+                let first =
+                    row.left() + (row.size.width - (stride * 12. - px(page.card_gap()))) / 2.;
+                let title = list.left() + px(page.inset);
+                assert!(
+                    (first - title).abs() < px(1.),
+                    "first cover under the title at {width} px"
+                );
                 let whole = (0..12)
                     .take_while(|i| first + stride * *i as f32 + edge <= clip + px(0.5))
                     .count();

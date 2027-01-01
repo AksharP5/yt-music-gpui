@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::items::{live_badge, song_art_edge, thumbnail_size};
-use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
+use super::{PageLayout, Tier};
 use crate::catalog::ShelfThumbnail;
 
 /// The most lines a card gives its title, and its credits.
@@ -483,24 +483,15 @@ impl Music {
             };
         let scroll = self.carousel_scroll(index);
         // Below 936px the web lets cards scroll under the page margins, out to the
-        // window's edge, with 56px leading padding on the first card so four whole
-        // cards fit at 900px.
+        // window's edge. The first card still starts under the shelf's title, with a song
+        // or episode row's own 8px padding taken from the room before it.
         let lead = if page.tier == Tier::Narrow && !related {
             inset
         } else {
             0.
         };
-        // Below 616px the cards line up with the 16px page margin instead. A song
-        // row's own 8px padding gives way to the lead, so its art lines up too.
-        let card_lead = if page.window < 616. {
-            lead
-        } else {
-            (lead - SCROLLBAR_WIDTH / 2.).max(0.)
-        } - if layout == ShelfLayout::Songs && lead > 0. {
-            8.
-        } else {
-            0.
-        };
+        let padded = matches!(layout, ShelfLayout::Songs | ShelfLayout::Episodes);
+        let card_lead = if padded && lead > 0. { lead - 8. } else { lead };
         let viewport = available + 2. * lead;
         let stride = width + gap;
         let row_width = (count as f32 * stride - gap).max(0.) + 2. * card_lead;
