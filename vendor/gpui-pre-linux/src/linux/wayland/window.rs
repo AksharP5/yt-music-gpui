@@ -138,6 +138,7 @@ pub struct WaylandWindowState {
     watching_frame: bool,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
+    recommended_max: Option<Size<Pixels>>,
     min_size: Option<Size<Pixels>>,
     client: WaylandClientStatePtr,
     handle: AnyWindowHandle,
@@ -652,6 +653,7 @@ impl WaylandWindowState {
             watching_frame: false,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
+            recommended_max: None,
             min_size: options.window_min_size,
             in_progress_configure: None,
             resize_throttle: false,
@@ -1373,6 +1375,13 @@ impl WaylandWindowStatePtr {
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;
+                    let unsized_first_frame = configure.size.is_none()
+                        && self.frame_loop.get() == FrameLoop::Unconfigured;
+                    if unsized_first_frame && let Some(max) = state.recommended_max {
+                        let mut size = state.window_bounds.size;
+                        size.height += px(state.title_bar_height() as f32);
+                        configure.size = Some(size.min(&max));
+                    }
                     if let Some(size) = &mut configure.size {
                         let title_bar = px(state.title_bar_height() as f32);
                         size.height = (size.height - title_bar).max(px(1.));
@@ -1557,6 +1566,11 @@ impl WaylandWindowStatePtr {
                     tiling,
                 });
 
+                false
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                self.state.borrow_mut().recommended_max = (width > 0 && height > 0)
+                    .then(|| size(px(width as f32), px(height as f32)));
                 false
             }
             xdg_toplevel::Event::Close => {
