@@ -108,7 +108,7 @@ impl Music {
             Event::Seek { track_id, offset }
                 if Some(track_id) == self.active_id && self.seekable =>
             {
-                let seconds = (self.relative_seek_origin() + offset).max(0.);
+                let seconds = (self.transport_position() + offset).max(0.);
                 let duration = self.transport().duration;
                 if duration > 0. && seconds > duration {
                     return self.skip_next(cx);

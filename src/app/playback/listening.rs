@@ -392,7 +392,10 @@ impl Music {
     pub(in crate::app) fn finish_listening(&mut self, completed: bool) {
         // Resume at the displayed seek target even if mpv hasn't confirmed it yet.
         // Listening reports still use the last position the player actually reached.
-        let resume_at = self.playback_position();
+        self.finish_listening_at(completed, self.playback_position());
+    }
+
+    pub(in crate::app) fn finish_listening_at(&mut self, completed: bool, resume_at: f64) {
         let finished = self.listening.finish(
             &mut self.library,
             self.measured_duration.as_ref(),
@@ -459,6 +462,20 @@ impl Music {
                         | AccountOperation::RefreshFailed { resume: Some(_) }
                 )
             )
+    }
+
+    pub(in crate::app) fn transport_position(&self) -> f64 {
+        // Between whole-second updates the last sample trails the sound. Until
+        // a seek completes its requested target still takes precedence.
+        if self.playback.is_advancing()
+            && self.pending_seek.is_none()
+            && let Some(track_id) = self.active_id
+            && let Some(controls) = &self.media_controls
+            && let Some(position) = controls.current_position(track_id)
+        {
+            return position;
+        }
+        self.seek_position()
     }
 
     /// Before Play, the seek bar starts at the episode bookmark unless a queue

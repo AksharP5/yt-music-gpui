@@ -800,6 +800,63 @@ fn a_playing_songs_menu_stays_open_when_its_details_arrive() -> Result<()> {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
+fn quitting_between_position_samples_saves_the_running_clock() -> Result<()> {
+    use crate::{
+        app::{CatalogRequests, lifecycle},
+        library::Store,
+        player::{PlayerEvent, record_play_requests},
+    };
+
+    super::run_window_test("Quit during playback", None, |cx| {
+        let (player, requests) = record_play_requests();
+        lifecycle::open(cx, |window, cx| {
+            let mut view = Music::new_with_workers(
+                Startup::Guest,
+                window,
+                cx,
+                |_| Ok(player),
+                crate::account::start,
+                |_| CatalogRequests::new(),
+            );
+            let mut songs = continuation_page(0..1, None).tracks();
+            songs[0].duration = Some(180);
+            view.library.queue.replace(songs, 0);
+            view.play_current(cx);
+            let track_id = view.active_id.unwrap();
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id,
+                    paused: false,
+                    captions: false,
+                    live: false,
+                },
+                cx,
+            );
+            for seconds in [9., 10.] {
+                view.player_event(PlayerEvent::Position { track_id, seconds }, cx);
+            }
+            view
+        })
+        .unwrap();
+        cx.spawn(async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            drop(requests);
+        })
+    })?;
+    let (_, saved) = Store::load()?;
+    let position = saved.last_position.context("missing resume position")?;
+    ensure!(
+        position.seconds >= 10.1,
+        "saved the last sample: {position:?}"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an isolated desktop; synthetic player startup failure"]
 fn play_after_navigation_shows_why_the_player_could_not_start() -> Result<()> {
     use crate::app::{CatalogRequests, lifecycle};

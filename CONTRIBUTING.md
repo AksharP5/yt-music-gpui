@@ -53,7 +53,7 @@ Skipping tracks changes the selection immediately. Guest History adds each song 
 
 Moving through an unchanged queue can save its index and guest History alongside resume positions in `library.progress.json`. Volume, playback speed and repeat changes can use the same file. This works from the first change if `library.json` already has a checkpoint ID. The player recovers the smaller file only when the IDs match. Quit normally before switching to an older version so the latest changes reach `library.json`. If copying a running profile, keep both files together.
 
-Pausing or seeking saves the current song's position for the next launch. Starting that song elsewhere still plays it from the beginning. Episodes also keep individual bookmarks and update them every 30 seconds during playback.
+Pausing, seeking or quitting saves the current song's position for the next launch. When quitting during playback, the app uses the desktop clock between player samples. Starting that song elsewhere still plays it from the beginning. Episodes also keep individual bookmarks and update them every 30 seconds during playback.
 
 If the app can't read an existing `library.json`, it leaves the file untouched and shows a warning until you dismiss it. Hover over the warning for details. Guest likes, queue edits and preference changes last until you quit.
 
