@@ -29,9 +29,10 @@ fn level(keystroke: &Keystroke, zoom: u16) -> Option<u16> {
         return None;
     }
     let level = match (keystroke.key.as_str(), modifiers.shift) {
-        ("=" | "+", _) => LEVELS.into_iter().find(|level| *level > zoom),
-        ("-", false) => LEVELS.into_iter().rfind(|level| *level < zoom),
-        ("0", false) => Some(100),
+        ("=" | "+" | "add", _) => LEVELS.into_iter().find(|level| *level > zoom),
+        ("-" | "subtract", false) => LEVELS.into_iter().rfind(|level| *level < zoom),
+        // A French keyboard's 0 key types "à".
+        ("0" | "agrave", false) => Some(100),
         _ => return None,
     };
     Some(level.unwrap_or(zoom))
@@ -70,6 +71,9 @@ mod tests {
         assert_eq!(press("ctrl-+", 110), Some(125));
         assert_eq!(press("ctrl--", 100), Some(90));
         assert_eq!(press("ctrl-0", 175), Some(100));
+        assert_eq!(press("ctrl-add", 100), Some(110));
+        assert_eq!(press("ctrl-subtract", 100), Some(90));
+        assert_eq!(press("ctrl-agrave", 175), Some(100));
         assert_eq!(press("ctrl-=", 200), Some(200));
         assert_eq!(press("ctrl--", 75), Some(75));
         // Volume, Like and Dislike.
