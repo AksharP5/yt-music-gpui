@@ -1,7 +1,7 @@
 //! Discord desktop RPC: https://docs.discord.com/developers/topics/rpc
 
 use crate::{
-    catalog::Track,
+    catalog::{Track, larger_cover},
     os::{AsWaitable, IpcStream, Waker, wait_readable},
 };
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ const RETRY: Duration = Duration::from_secs(5);
 const APPLICATION_ID: &str = "1582483954437586968";
 /// The longest title or artist Discord accepts, counted in UTF-16 units.
 const MAX_LENGTH: usize = 128;
+const MAX_COVER_LENGTH: usize = 256;
 
 pub struct Presence(Arc<Worker>);
 
@@ -36,12 +37,13 @@ enum Desired {
 struct Activity {
     title: String,
     artist: String,
+    cover: Option<String>,
     start: i64,
     length: i64,
 }
 
 impl Activity {
-    fn payload(&self) -> Value {
+    fn payload(&self, with_cover: bool) -> Value {
         let mut activity = json!({
             "type": 2,
             "timestamps": {"start": self.start},
@@ -51,6 +53,9 @@ impl Activity {
         }
         if !self.artist.is_empty() {
             activity["state"] = json!(self.artist);
+        }
+        if let Some(cover) = self.cover.as_ref().filter(|_| with_cover) {
+            activity["assets"] = json!({"large_image": cover});
         }
         if self.length > 0 {
             activity["timestamps"]["end"] = json!(self.start.saturating_add(self.length));
@@ -95,9 +100,15 @@ impl Presence {
         let length = (duration / speed).round() as i64;
         let title = field(&track.title);
         let artist = field(&track.artist);
+        let cover = track
+            .thumbnail
+            .as_deref()
+            .map(|url| larger_cover(url).0)
+            .filter(|url| url.starts_with("https://") && url.len() <= MAX_COVER_LENGTH);
         let next = || Activity {
             title: title.as_ref().to_owned(),
             artist: artist.as_ref().to_owned(),
+            cover: cover.map(str::to_owned),
             start,
             length,
         };
@@ -108,6 +119,7 @@ impl Presence {
                 Desired::Active(a)
                     if a.title == *title
                         && a.artist == *artist
+                        && a.cover.as_deref() == cover
                         && a.length.abs_diff(length) <= 1
                         && a.start.abs_diff(start) <= 1
             ) {
@@ -210,10 +222,11 @@ impl Worker {
         }
         let mut nonce = 0_u64;
         let mut sent_clear = false;
+        let mut with_cover = true;
         loop {
             self.wake.drain()?;
             let (activity, shutdown) = match &*self.state() {
-                Desired::Active(activity) => (Some(activity.payload()), false),
+                Desired::Active(activity) => (Some(activity.payload(with_cover)), false),
                 Desired::Clear => (None, false),
                 Desired::Shutdown => (None, true),
             };
@@ -239,9 +252,14 @@ impl Worker {
                     None,
                 )?;
                 if changed {
+                    with_cover = true;
                     break;
                 }
                 if readable && receive(socket)?["evt"] == "ERROR" {
+                    // One refused field refuses the whole status, so try again without the cover.
+                    if std::mem::take(&mut with_cover) {
+                        break;
+                    }
                     return Err(io::ErrorKind::InvalidData.into());
                 }
             }
@@ -378,6 +396,63 @@ mod tests {
         task.join().unwrap()
     }
 
+    fn accept(server: &mut IpcStream) -> io::Result<()> {
+        let mut header = [0; 8];
+        server.read_exact(&mut header)?;
+        let mut body = vec![0; u32::from_le_bytes(header[4..].try_into().unwrap()) as usize];
+        server.read_exact(&mut body)?;
+        send(server, 1, &json!({"evt": "READY"}))
+    }
+
+    #[test]
+    fn a_refused_cover_leaves_the_song_without_it() -> io::Result<()> {
+        let song = |title: &str, cover: &str| -> Track {
+            serde_json::from_value(json!({
+                "id": title, "title": title, "artist": "Artist", "thumbnail": cover
+            }))
+            .unwrap()
+        };
+        let worker = Arc::new(Worker {
+            application_id: None,
+            wake: Waker::new()?,
+            state: Mutex::new(Desired::Clear),
+        });
+        let mut presence = Some(Presence(worker.clone()));
+        let first = song(
+            "First",
+            "https://example.com/1.jpg#https://example.com/big.jpg",
+        );
+        Presence::publish(&mut presence, None, &first, 0., 120., 1.);
+        let (mut client, mut server) = IpcStream::pair()?;
+        server.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let task = std::thread::spawn(move || worker.session(&mut client));
+        accept(&mut server)?;
+        let shown = |message: Value| {
+            let activity = &message["args"]["activity"];
+            (
+                activity["details"].clone(),
+                activity["assets"]["large_image"].clone(),
+            )
+        };
+
+        let cover = json!("https://example.com/1.jpg");
+        assert_eq!(shown(receive(&mut server)?), (json!("First"), cover));
+        send(&mut server, 1, &json!({"evt": "ERROR"}))?;
+        assert_eq!(shown(receive(&mut server)?), (json!("First"), Value::Null));
+
+        let second = song("Second", "https://example.com/2.jpg");
+        Presence::publish(&mut presence, None, &second, 0., 120., 1.);
+        let cover = json!("https://example.com/2.jpg");
+        assert_eq!(shown(receive(&mut server)?), (json!("Second"), cover));
+
+        let long = format!("https://example.com/{}", "a".repeat(MAX_COVER_LENGTH));
+        Presence::publish(&mut presence, None, &song("Third", &long), 0., 120., 1.);
+        assert_eq!(shown(receive(&mut server)?), (json!("Third"), Value::Null));
+        drop(presence);
+        receive(&mut server)?;
+        task.join().unwrap()
+    }
+
     #[test]
     fn pausing_clears_activity_without_closing_the_ipc_session() -> io::Result<()> {
         let track1: Track = serde_json::from_value(json!({
@@ -397,11 +472,7 @@ mod tests {
         server.set_read_timeout(Some(Duration::from_secs(5)))?;
         let task = std::thread::spawn(move || worker.session(&mut client));
 
-        let mut header = [0; 8];
-        server.read_exact(&mut header)?;
-        let mut body = vec![0; u32::from_le_bytes(header[4..].try_into().unwrap()) as usize];
-        server.read_exact(&mut body)?;
-        send(&mut server, 1, &json!({"evt": "READY"}))?;
+        accept(&mut server)?;
 
         let first = receive(&mut server)?;
         assert_eq!(first["args"]["activity"]["details"], "First Song");

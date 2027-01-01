@@ -60,13 +60,14 @@ Quit the player first, then launch with `--guest` to skip your saved account or 
 ## Using the player
 
 - Press `/` to search or paste a YouTube Music link. Press `q` to open the queue, synced lyrics, comments and related music.
+- On Linux, `yt-music-gpui <link>` opens a YouTube Music page or plays a song, in the running player if there is one. MPRIS tools such as `playerctl open <link>` work too.
 - Drag songs to reorder them. In the expanded player, click the cover or video to pause or resume. Double-click for full screen.
 - Closing the window keeps music playing. Reopen it from the tray or Dock. Linux needs MPRIS for background playback.
 - Find the sleep timer, equalizer and audio output in **Settings > Playback**.
 
 ### Discord Rich Presence
 
-Enable activity sharing in the Discord desktop app, then turn on **Settings > General > Show what I'm listening to on Discord**. Sharing is off by default.
+Enable activity sharing in the Discord desktop app, then turn on **Settings > General > Show what I'm listening to on Discord**. Your status shows the song, artist and cover. Sharing is off by default.
 
 ## Keyboard shortcuts
 

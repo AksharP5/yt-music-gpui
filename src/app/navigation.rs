@@ -1124,13 +1124,29 @@ impl Music {
         self.opening_link.take_if(|link| link.plays);
     }
 
+    /// Follows a YouTube Music link, or returns false when `text` is not one.
+    pub(in crate::app) fn follow_link(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        let Some(link) = PastedLink::parse(&text) else {
+            return false;
+        };
+        if self.account_starting() {
+            self.held_link = Some(text);
+            return true;
+        }
+        match link {
+            PastedLink::Page(page) => self.open_link(page, text, cx),
+            PastedLink::Search(words) => self.search_for(words, cx),
+            PastedLink::Song { video_id, start } => self.play_link(video_id, start, text, cx),
+            PastedLink::Queue(playlist) => {
+                self.close_narrow_search(cx);
+                self.start_queue(PlaybackQuery::Playlist(playlist.into()), cx);
+            }
+        }
+        true
+    }
+
     /// Opens the page a pasted link leads to, or searches for the link's text without one.
-    pub(in crate::app) fn open_link(
-        &mut self,
-        page: reqwest::Url,
-        query: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_link(&mut self, page: reqwest::Url, query: String, cx: &mut Context<Self>) {
         let session = self.account.as_ref().map(|account| account.session.clone());
         let resolve = cx
             .background_executor()
@@ -1148,7 +1164,7 @@ impl Music {
     }
 
     /// Plays the song a pasted link leads to, or searches for the link's text without one.
-    pub(in crate::app) fn play_link(
+    fn play_link(
         &mut self,
         video_id: String,
         start: Option<f64>,
@@ -1482,11 +1498,7 @@ impl Music {
     pub(in crate::app) fn page_blank(&self) -> bool {
         self.rows.is_empty()
             && self.pending_navigation.is_none()
-            && (self.catalog_requests.is_loading(CatalogTarget::Page)
-                || matches!(
-                    self.account_operation,
-                    Some(AccountOperation::Restoring(_) | AccountOperation::Activating { .. })
-                ))
+            && (self.catalog_requests.is_loading(CatalogTarget::Page) || self.account_starting())
     }
 
     /// Whether a page is on its way, either for a navigation or to fill a blank page.

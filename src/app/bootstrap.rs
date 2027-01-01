@@ -561,6 +561,7 @@ impl Music {
             forward_page: Some(ForwardPage::new(0, 0, 0)),
             pending_navigation: None,
             opening_link: None,
+            held_link: None,
             list_id: 0,
             error,
             notice: None,
@@ -813,17 +814,8 @@ impl Music {
                         // The web's keyboard use starts only with Tab, not typing, so
                         // the results of a typed search leave focus on the window.
                         view.keyboard_in_use = false;
-                        match PastedLink::parse(query) {
-                            Some(PastedLink::Page(page)) => view.open_link(page, query.clone(), cx),
-                            Some(PastedLink::Search(words)) => view.search_for(words, cx),
-                            Some(PastedLink::Song { video_id, start }) => {
-                                view.play_link(video_id, start, query.clone(), cx);
-                            }
-                            Some(PastedLink::Queue(playlist)) => {
-                                view.close_narrow_search(cx);
-                                view.start_queue(PlaybackQuery::Playlist(playlist.into()), cx);
-                            }
-                            None => view.search_for(query.clone(), cx),
+                        if !view.follow_link(query.clone(), cx) {
+                            view.search_for(query.clone(), cx);
                         }
                         window.focus(&view.focus, cx);
                     }
