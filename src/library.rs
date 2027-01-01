@@ -155,6 +155,20 @@ impl LikedSongs {
         }
     }
 
+    /// Before v0.2.109, liking an album's song signed out saved its music video instead.
+    fn prefer_credited_songs(&mut self) {
+        let tracks = Arc::make_mut(&mut self.tracks);
+        let mut changed = false;
+        for track in tracks.iter_mut() {
+            changed |= track.prefer_credited_song();
+        }
+        if changed {
+            self.by_id.take();
+            let mut seen = HashSet::new();
+            tracks.retain(|track| seen.insert(track.id.clone()));
+        }
+    }
+
     pub(crate) fn clear_account_state(&mut self) {
         self.by_id.take();
         clear_track_accounts(&mut self.tracks);
@@ -838,6 +852,7 @@ impl Store {
     fn read_library(path: PathBuf, ready: impl FnOnce(ContentSettings)) -> Result<(Self, Library)> {
         let mut store = Self::new(path);
         let mut library = store.read(ready)?;
+        library.liked.prefer_credited_songs();
         // Shuffling the queue or removing a like moves songs to different rows.
         // An ID finds a candidate, but the queue may have newer details.
         if !library.liked.tracks.is_empty() && !library.queue.tracks.is_empty() {
@@ -2458,6 +2473,30 @@ mod tests {
             restored.queue.tracks[1].credits_id().as_deref(),
             Some("MPTCabcdefghijk")
         );
+    }
+
+    #[test]
+    fn album_songs_liked_as_their_videos_become_the_songs() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.json");
+        let mut video = track("lmnopqrstuv");
+        video.details.video = true;
+        video.details.credits_id = Some("MPTCabcdefghijk".into());
+        let mut liked_twice = video.clone();
+        liked_twice.id = "mnopqrstuvw".into();
+        liked_twice.details.credits_id = Some("MPTCbcdefghijkl".into());
+        let mut music_video = track("nopqrstuvwx");
+        music_video.details.video = true;
+        let library = Library {
+            liked: vec![video, track("bcdefghijkl"), music_video, liked_twice].into(),
+            ..Library::default()
+        };
+        fs::write(&path, serde_json::to_vec(&library).unwrap()).unwrap();
+        let (_, library) = Store::open(path).unwrap();
+        let liked: Vec<_> = library.liked.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(liked, ["abcdefghijk", "bcdefghijkl", "nopqrstuvwx"]);
+        assert!(library.liked.contains("abcdefghijk"));
+        assert!(!library.liked.iter().next().unwrap().details.video);
     }
 
     #[test]

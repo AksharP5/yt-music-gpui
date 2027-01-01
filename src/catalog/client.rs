@@ -7,7 +7,8 @@ use super::{
     playlist::{parse_playlist_suggestions, playlist_metadata_visible, playlist_order_visible},
     podcast::{apply_episode_page, associate_show},
     types::{
-        Account, ArtistRecommendations, BrowseLink, Continuation, Page, PlaylistSuggestions, Track,
+        Account, ArtistRecommendations, BrowseLink, Continuation, Item, Page, PlaylistSuggestions,
+        Track,
     },
 };
 use crate::auth::{self, Session};
@@ -422,6 +423,13 @@ impl Catalog {
         }
         if let Some((id, title)) = previous.and_then(|continuation| continuation.show.as_ref()) {
             associate_show(&mut page, id, title);
+        }
+        if self.session.is_none() {
+            for item in page.shelves.iter_mut().flat_map(|shelf| &mut shelf.items) {
+                if let Item::Track(track) = item {
+                    track.prefer_credited_song();
+                }
+            }
         }
         Ok(page)
     }

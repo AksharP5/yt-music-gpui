@@ -59,7 +59,7 @@ impl Track {
     }
 
     pub(crate) fn matches_playback(&self, current: &Track) -> bool {
-        if self.id != current.id {
+        if self.version(false).id != current.id && self.version(true).id != current.id {
             return false;
         }
         let (Some(row), Some(playing)) =
@@ -93,6 +93,31 @@ impl Track {
         version.details.playlist_row = self.details.playlist_row.take();
         version.details.pair = self.details.pair.take();
         *self = version;
+    }
+
+    /// Signed out, YouTube Music lists most album songs as their music videos, though
+    /// each row's credits still name the song. Becomes that song, and keeps the video.
+    pub(crate) fn prefer_credited_song(self: &mut Arc<Self>) -> bool {
+        let Some(song) = self
+            .details
+            .credits_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix("MPTC"))
+            .filter(|id| self.details.video && *id != self.id && valid_video_id(id))
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        let video = self.as_ref().clone();
+        let track = Arc::make_mut(self);
+        track.id = song;
+        track.details.video = false;
+        track.details.wide_thumbnail = false;
+        track.details.pair = Some(Arc::new(MediaPair {
+            song: track.clone(),
+            video,
+        }));
+        true
     }
 
     pub(crate) fn mix(&self) -> Self {
