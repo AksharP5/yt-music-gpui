@@ -421,10 +421,16 @@ impl Music {
                             .text_size(px(title_size))
                             .line_height(px(title_line))
                             .font_weight(FontWeight::BOLD)
+                            .id("promo-title")
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label(shelf.title.clone())
                             .child(shelf.title.clone()),
                     )
                     .child(
                         div()
+                            .id("promo-text")
+                            .spoken(shelf.strapline.clone())
                             .mt(px(8.))
                             .text_color(self.theme.muted)
                             .child(wrapping_text(shelf.strapline.clone())),

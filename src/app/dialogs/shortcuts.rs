@@ -20,18 +20,24 @@ impl Music {
         let width = f32::from(viewport.width);
         let stacked = width < 936.;
         let section_size = if width < 616. { 18. } else { 20. };
-        let section = |(title, rows): &(&str, &[(&str, &str)])| {
+        let section = |&(title, rows): &(&'static str, &[(&str, &str)])| {
             div()
                 .child(
                     div()
+                        .id(title)
+                        .role(Role::Heading)
+                        .aria_label(title)
                         .mb(px(16.))
                         .text_size(px(section_size))
                         .line_height(px(section_size + 8.))
                         .font_weight(FontWeight::BOLD)
-                        .child(title.to_string()),
+                        .child(title),
                 )
-                .children(rows.iter().map(|(action, keys)| {
+                .children(rows.iter().enumerate().map(|(index, (action, keys))| {
+                    let keys = keys.replace("CTRL/CMD", crate::input::SHORTCUT_MODIFIER);
                     div()
+                        .id((title, index))
+                        .spoken(format!("{action}: {keys}"))
                         .py(px(8.))
                         .border_t_1()
                         .border_color(rgb(0x4e4e4e))
@@ -55,12 +61,12 @@ impl Music {
                                 .line_height(px(16.))
                                 .font_family("Roboto Mono")
                                 .font_weight(FontWeight::BOLD)
-                                .child(keys.replace("CTRL/CMD", crate::input::SHORTCUT_MODIFIER)),
+                                .child(keys),
                         )
                 }))
         };
         let (left, right) = SHORTCUTS.split_at(2);
-        let column = |sections: Vec<&(&str, &[(&str, &str)])>| {
+        let column = |sections: Vec<&(&'static str, &[(&str, &str)])>| {
             div()
                 .flex_1()
                 .min_w_0()
