@@ -639,13 +639,7 @@ impl Music {
                 })
                 .into_any_element()
         };
-        div()
-            .relative()
-            .child(measure)
-            .w_full()
-            .px(px(inset))
-            .pt(px(if phone { 26. } else { top }))
-            .pb(px(if phone { 36. } else { 32. }))
+        let details = div()
             .flex()
             .flex_col()
             .child(
@@ -714,7 +708,15 @@ impl Music {
                         }),
                 )
             })
-            .child(actions)
+            .child(actions);
+        div()
+            .relative()
+            .child(measure)
+            .w_full()
+            .px(px(inset))
+            .pt(px(if phone { 26. } else { top }))
+            .pb(px(if phone { 36. } else { 32. }))
+            .child(self.reveal_on_tab("artist-heading-focus", details, window, cx))
             .into_any_element()
     }
 

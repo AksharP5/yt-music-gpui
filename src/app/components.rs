@@ -542,7 +542,8 @@ pub(super) struct PendingDetailTabs {
     list_id: usize,
     focus: FocusHandle,
     directions: VecDeque<bool>,
-    reveal: Option<usize>,
+    /// The item last brought into view for the first of `directions`.
+    revealed: Option<usize>,
 }
 
 impl PendingDetailTabs {
@@ -564,10 +565,10 @@ impl Music {
             pending.directions.push_back(reverse);
             return;
         }
-        let Some(item) = self.detail_tab_reveal(reverse, window, cx) else {
+        if self.detail_tab_reveal(reverse, window, cx).is_none() {
             self.step_keyboard_focus(reverse, window, cx);
             return;
-        };
+        }
         let Some(focus) = window.focused(cx) else {
             return;
         };
@@ -579,7 +580,7 @@ impl Music {
             list_id: self.list_id,
             focus,
             directions: VecDeque::from([reverse]),
-            reveal: Some(item),
+            revealed: None,
         });
     }
 
@@ -602,10 +603,20 @@ impl Music {
         let Some(&reverse) = pending.directions.front() else {
             return;
         };
-        if let Some(item) = pending.reveal.take() {
-            self.reveal_detail_tab_origin(item, reverse);
+        // A revealed heading has no Tab stops, so keep going until Tab finds one.
+        let reveal = self
+            .detail_tab_reveal(reverse, window, cx)
+            .filter(|(_, next)| match pending.revealed {
+                Some(last) if reverse => *next < last,
+                Some(last) => *next > last,
+                None => true,
+            });
+        if let Some((item, next)) = reveal {
+            self.reveal_detail_tab_origin(item, next);
+            pending.revealed = Some(next);
             cx.notify();
         } else {
+            pending.revealed = None;
             pending.directions.pop_front();
             self.step_keyboard_focus(reverse, window, cx);
             if pending.directions.is_empty() {
@@ -615,62 +626,70 @@ impl Music {
                 return;
             };
             pending.focus = focus;
-            pending.reveal = self.detail_tab_reveal(pending.directions[0], window, cx);
         }
         // Draw the revealed rows, or the newly focused row's controls, before the next step.
         self.pending_detail_tabs = Some(pending);
         Self::schedule_detail_tab(window, cx);
     }
 
-    /// The detail list item to bring into view before Tab moves on from it: one holding
-    /// focus that has scrolled away, or one Tab is about to leave while the next item in
-    /// Tab's direction is off screen. GPUI's list gives Tab stops only to the items it
-    /// renders, so stepping on from either would skip the rest of the page.
-    fn detail_tab_reveal(&self, reverse: bool, window: &mut Window, cx: &mut App) -> Option<usize> {
+    /// The detail list item holding focus and the next one in Tab's direction, when both
+    /// must come into view before Tab moves on: the focused item has scrolled away, or Tab
+    /// is about to leave the visible items with more of the list off screen. GPUI's list
+    /// gives Tab stops only to the items it renders, so stepping on from either would skip
+    /// the rest of the page.
+    fn detail_tab_reveal(
+        &self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(usize, usize)> {
         let list = &self.detail_list;
         let item = list.focused_item(window, cx)?;
-        if !list.shows(item) {
-            return Some(item);
-        }
-        let next = if reverse {
-            item.checked_sub(1)?
-        } else {
-            item + 1
+        let beyond = |item: usize| {
+            if reverse {
+                item.checked_sub(1)
+            } else {
+                Some(item + 1).filter(|next| *next < list.state.item_count())
+            }
         };
-        if next >= list.state.item_count() || list.shows(next) {
-            return None;
+        if !list.shows(item) {
+            return Some((item, beyond(item).unwrap_or(item)));
         }
-        // Whether Tab leaves the item is up to the stops GPUI rendered, so try the step.
+        let hidden = std::iter::successors(beyond(item), |item| beyond(*item))
+            .find(|next| !list.shows(*next))?;
+        // Whether Tab leaves the visible items is up to the stops GPUI rendered, so try the
+        // step.
         let focused = window.focused(cx)?;
         if reverse {
             window.focus_prev(cx);
         } else {
             window.focus_next(cx);
         }
-        let leaves = list.focused_item(window, cx) != Some(item);
+        let stays = list.focused_item(window, cx).is_some_and(|landed| {
+            if reverse {
+                landed <= item
+            } else {
+                landed >= item
+            }
+        });
         window.focus(&focused, cx);
-        leaves.then_some(item)
+        (!stays).then_some((item, hidden))
     }
 
-    fn reveal_detail_tab_origin(&self, item: usize, reverse: bool) {
+    fn reveal_detail_tab_origin(&self, item: usize, next: usize) {
         // GPUI paints a focused row that has scrolled away after the visible ones. Bring
-        // it and its neighbour back into the rendered Tab order before moving focus.
+        // it and the next one back into the rendered Tab order before moving focus.
         let list = &self.detail_list;
         list.state.scroll_to_reveal_item(item);
-        let adjacent = if reverse {
-            item.checked_sub(1)
-        } else {
-            (item + 1 < list.state.item_count()).then_some(item + 1)
-        };
-        let Some(adjacent) = adjacent.filter(|index| !list.shows(*index)) else {
+        if list.shows(next) {
             return;
-        };
-        list.state.scroll_to_reveal_item(adjacent);
+        }
+        list.state.scroll_to_reveal_item(next);
         if list.shows(item) {
             return;
         }
         // Too tall to fit on screen together: meet them in the middle of it.
-        let upper = item.min(adjacent);
+        let upper = item.min(next);
         list.state.scroll_to(ListOffset {
             item_ix: upper,
             offset_in_item: px(0.),
@@ -683,6 +702,33 @@ impl Music {
             item_ix: upper,
             offset_in_item: (height - list.state.viewport_bounds().size.height / 2.).max(px(0.)),
         });
+    }
+
+    /// Scrolls the page to show all of `group` when Tab lands on one of its controls, for
+    /// groups in a header that can be taller than the window.
+    pub(in crate::app) fn reveal_on_tab(
+        &mut self,
+        id: &'static str,
+        group: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let focus = window
+            .use_keyed_state((id, self.list_id), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let reveal = self
+            .detail_list
+            .reveal_control
+            .take_if(|target| target.is_focused(window) && focus.contains(target, window))
+            .is_some();
+        group.track_focus(&focus).when(reveal, |group| {
+            group.on_children_prepainted(|parts, window, _| {
+                if let Some(area) = parts.into_iter().reduce(|area, part| area.union(&part)) {
+                    window.request_autoscroll(area.dilate(px(8.)));
+                }
+            })
+        })
     }
 
     fn step_keyboard_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -743,16 +789,16 @@ impl Music {
         if self.route.is_podcast_show() {
             self.reveal_episode_focus(window, cx);
         }
-        // Request this once per keypress so the wheel can still move the card away.
-        if self.collection_grid() && self.detail_list.focused_item(window, cx).is_some() {
-            self.detail_list.reveal_card = window.focused(cx);
+        // Request this once per keypress so the wheel can still move the control away.
+        if self.detail_list.focused_item(window, cx).is_some() {
+            self.detail_list.reveal_control = window.focused(cx);
         }
         // The selection toolbar can cover a row that still has Tab stops.
         let selecting = !self.selected_songs.is_empty();
         let reveal = if selecting {
             self.detail_list.focused_item(window, cx)
         } else {
-            self.detail_list.hidden_focus(window, cx)
+            self.detail_list.cut_off_focus(window, cx)
         };
         if let Some(item) = reveal {
             let list = &self.detail_list.state;

@@ -386,7 +386,7 @@ pub(in crate::app) struct DetailList {
     grid_anchor: Option<GridAnchor>,
     pub(in crate::app) state: ListState,
     pub(in crate::app) inline_header: bool,
-    pub(in crate::app) reveal_card: Option<FocusHandle>,
+    pub(in crate::app) reveal_control: Option<FocusHandle>,
     pub(in crate::app) has_grid_shelf: bool,
     pub(in crate::app) roboto_share_cache: std::cell::RefCell<Option<(String, u32, f32)>>,
     pub(in crate::app) episode_focus: VirtualListFocus,
@@ -406,7 +406,7 @@ impl DetailList {
             grid_anchor: None,
             state: ListState::new(0, ListAlignment::Top, px(DETAIL_OVERDRAW)),
             inline_header: false,
-            reveal_card: None,
+            reveal_control: None,
             has_grid_shelf: false,
             roboto_share_cache: std::cell::RefCell::new(None),
             episode_focus: VirtualListFocus::default(),
@@ -420,7 +420,7 @@ impl DetailList {
 
     pub(in crate::app) fn reset(&mut self, items: usize) {
         self.state.reset(items);
-        self.reveal_card = None;
+        self.reveal_control = None;
         self.handles.clear();
         self.attached_focus = None;
         self.estimate.invalidate();
@@ -567,10 +567,17 @@ impl DetailList {
         })
     }
 
-    /// The item holding keyboard focus while it is scrolled entirely out of view.
-    pub(in crate::app) fn hidden_focus(&self, window: &Window, cx: &App) -> Option<usize> {
-        self.focused_item(window, cx)
-            .filter(|item| !self.shows(*item))
+    /// The item holding keyboard focus while the list's edge cuts it off, unless it is
+    /// too tall to ever show whole.
+    pub(in crate::app) fn cut_off_focus(&self, window: &Window, cx: &App) -> Option<usize> {
+        let viewport = self.state.viewport_bounds();
+        self.focused_item(window, cx).filter(|item| {
+            let fits = self
+                .state
+                .bounds_for_item(*item)
+                .is_some_and(|bounds| bounds.size.height <= viewport.size.height);
+            fits || !self.shows(*item)
+        })
     }
 
     pub(in crate::app) fn retain_episode_focus(&mut self, window: &Window) {

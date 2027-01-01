@@ -638,7 +638,7 @@ impl Music {
         &mut self,
         edge: f32,
         layout: PageLayout,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text_size = layout.text_size();
@@ -1191,7 +1191,7 @@ impl Music {
                 ),
             );
         }
-        let heading = heading.child(actions);
+        let heading = self.reveal_on_tab("heading-focus", heading.child(actions), window, cx);
         match cover {
             Some(cover) => div()
                 .flex()
@@ -1199,13 +1199,18 @@ impl Music {
                 .items_center()
                 .gap(px(16.))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(16.))
-                        .children(creator)
-                        .child(cover),
+                    self.reveal_on_tab(
+                        "cover-focus",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(16.))
+                            .children(creator)
+                            .child(cover),
+                        window,
+                        cx,
+                    ),
                 )
                 .child(heading)
                 .into_any_element(),
