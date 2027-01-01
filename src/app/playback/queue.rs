@@ -304,18 +304,27 @@ impl Music {
         }
     }
 
+    fn advance_with_autoplay(&mut self, natural: bool) -> bool {
+        let layout = self.up_next_layout();
+        let autoplay = self.library.music_autoplay();
+        let advanced = self.library.queue.advance_with_autoplay(
+            self.library.repeat,
+            natural,
+            autoplay,
+            &mut self.autoplay_tracks,
+            |track| is_disliked(&self.ratings, track),
+        );
+        if advanced {
+            self.follow_autoplay_focus(layout);
+        }
+        advanced
+    }
+
     pub(in crate::app) fn resume_autoplay(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(PendingAdvance::Autoplay(intent)) = self.pending_advance else {
             return false;
         };
-        let autoplay = self.library.music_autoplay();
-        if self.library.queue.advance_with_autoplay(
-            self.library.repeat,
-            intent.natural,
-            autoplay,
-            &mut self.autoplay_tracks,
-            |track| is_disliked(&self.ratings, track),
-        ) {
+        if self.advance_with_autoplay(intent.natural) {
             self.pending_advance = None;
             self.follow_queue_selection(intent.playback, cx);
             return true;
@@ -827,12 +836,14 @@ impl Music {
     }
 
     pub(in crate::app) fn play_recommendation(&mut self, index: usize, cx: &mut Context<Self>) {
+        let layout = self.up_next_layout();
         let Some(track) = self.autoplay_tracks.remove(index) else {
             return;
         };
         self.autoplay_tracks.drain(..index);
         let selected = self.library.queue.tracks.len();
         self.library.queue.tracks_mut().push(Arc::new(track));
+        self.follow_autoplay_focus(layout);
         self.play_queue_row(selected, cx);
     }
 
@@ -1133,7 +1144,6 @@ impl Music {
         intent: QueueAdvance,
         cx: &mut Context<Self>,
     ) -> bool {
-        let autoplay = self.library.music_autoplay();
         let pending = self.watch_pending.as_ref().map(|pending| &pending.request);
         let wait_for_queue = pending.is_some_and(PlaybackQuery::replaces_queue)
             || (matches!(
@@ -1149,15 +1159,7 @@ impl Music {
                     is_disliked(&self.ratings, track)
                 })
                 .is_none());
-        if !wait_for_queue
-            && self.library.queue.advance_with_autoplay(
-                self.library.repeat,
-                intent.natural,
-                autoplay,
-                &mut self.autoplay_tracks,
-                |track| is_disliked(&self.ratings, track),
-            )
-        {
+        if !wait_for_queue && self.advance_with_autoplay(intent.natural) {
             self.follow_queue_selection(intent.playback, cx);
             return true;
         }
@@ -1207,7 +1209,7 @@ impl Music {
             return false;
         }
         let mut advanced = false;
-        if autoplay {
+        if self.library.music_autoplay() {
             self.pending_advance = Some(PendingAdvance::Autoplay(intent));
             self.extend_autoplay(cx);
             advanced = self.resume_autoplay(cx);

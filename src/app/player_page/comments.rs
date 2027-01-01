@@ -2076,7 +2076,8 @@ impl Music {
         }
     }
 
-    /// Like the web, a timestamp seeks only while its song plays and web links open in the browser.
+    /// Like the web, a timestamp seeks only while its song plays, YouTube links play here and
+    /// other links open in the browser.
     fn comment_text(
         &self,
         index: usize,
@@ -2089,7 +2090,7 @@ impl Music {
         let links: Vec<_> = links
             .into_iter()
             .filter(|(_, link)| match link {
-                CommentLink::Web(_) => true,
+                CommentLink::Web(_) | CommentLink::YouTube(_) => true,
                 CommentLink::Timestamp { video_id, .. } => Some(video_id.as_str()) == current,
             })
             .collect();
@@ -2125,6 +2126,9 @@ impl Music {
             links,
             move |link, cx| match link {
                 CommentLink::Web(url) => cx.open_url(url.as_str()),
+                CommentLink::YouTube(link) => {
+                    let _ = music.update(cx, |view, cx| view.follow_link(link.clone(), cx));
+                }
                 CommentLink::Timestamp { video_id, seconds } => {
                     let _ = music.update(cx, |view, cx| {
                         if view
