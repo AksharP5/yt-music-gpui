@@ -1276,7 +1276,7 @@ impl Actor<'_> {
                 let refresh = self
                     .current_stream
                     .as_ref()
-                    .map(|stream| stream_refresh_time(&stream.url))
+                    .map(ResolvedStream::refresh_time)
                     .unwrap_or_else(|| {
                         self.connection
                             .request(json!(["get_property", "path"]), |value| {
