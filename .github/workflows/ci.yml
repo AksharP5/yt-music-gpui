@@ -135,6 +135,7 @@ jobs:
           bin/test -- --ignored --exact
           player::tests::plays_with_the_installed_libmpv
           player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
+          player::tests::reads_long_streams_in_parts_with_the_installed_libmpv
           player::tests::verifies_https_with_the_installed_libmpv
           player::tests::natural_eof_does_not_reappend_the_prepared_song
 
@@ -203,6 +204,7 @@ jobs:
           player::tests::plays_with_the_installed_libmpv
           player::tests::draws_video_with_the_installed_libmpv
           player::tests::mpv_shutdown_wakes_the_player_without_socket_readiness
+          player::tests::reads_long_streams_in_parts_with_the_installed_libmpv
           player::tests::verifies_https_with_the_installed_libmpv
 
   # Each measure needs its own long build, so each gets a machine. The base was built and saved as

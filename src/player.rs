@@ -2509,6 +2509,78 @@ os.kill(os.getpid(), signal.SIGSTOP)
     }
 
     #[test]
+    #[ignore = "requires libmpv 0.42 or FFmpeg 8.1; loopback HTTP, silent audio and null audio output"]
+    fn reads_long_streams_in_parts_with_the_installed_libmpv() -> Result<()> {
+        use std::{
+            io::{BufRead, BufReader},
+            net::{Ipv4Addr, TcpListener, TcpStream},
+            sync::mpsc,
+        };
+
+        const PART: usize = 10_000_000;
+        let directory = tempfile::tempdir()?;
+        let media: Arc<[u8]> =
+            fs::read(silent_audio_at_rate(directory.path(), 130, 48_000))?.into();
+        assert!(media.len() > PART);
+        // mpv 0.42 downloads with curl, and FFmpeg when that is off or missing.
+        for curl in ["yes", "no"] {
+            let (_core, mut socket) = silent_mpv(directory.path())?;
+            socket.command(json!(["set_property", "curl-enabled", curl]), None)?;
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let url = format!("http://{}/silence.wav", listener.local_addr()?);
+            let (sender, ranges) = mpsc::channel();
+            let served = media.clone();
+            let serve = move |stream: TcpStream| -> Result<()> {
+                let last = served.len() - 1;
+                let mut requests = BufReader::new(stream.try_clone()?);
+                let mut stream = stream;
+                let mut line = String::new();
+                while requests.read_line(&mut line)? > 0 {
+                    line.make_ascii_lowercase();
+                    if let Some((start, end)) = line
+                        .strip_prefix("range: bytes=")
+                        .and_then(|range| range.trim_end().split_once('-'))
+                    {
+                        let start: usize = start.parse()?;
+                        let end = end.parse().unwrap_or(last).min(last);
+                        sender.send((start, end))?;
+                        write!(
+                            stream,
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\n\r\n",
+                            served.len(),
+                            end - start + 1
+                        )?;
+                        stream.write_all(&served[start..=end])?;
+                    }
+                    line.clear();
+                }
+                Ok(())
+            };
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let serve = serve.clone();
+                    // mpv drops a connection to start reading elsewhere.
+                    thread::spawn(move || serve(stream.unwrap()).ok());
+                }
+            });
+            socket.command(
+                load_command(&url, "Long silence", 0., PlayOptions::default()),
+                None,
+            )?;
+            loop {
+                let (start, end) = ranges
+                    .recv_timeout(Duration::from_secs(10))
+                    .context("mpv stopped before the end of the stream")?;
+                assert!(end - start < PART, "curl {curl}: asked for {start}-{end}");
+                if end == media.len() - 1 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires libmpv, loopback TLS and a public Google audio sample; null audio output"]
     fn verifies_https_with_the_installed_libmpv() -> Result<()> {
         use rustls::{
