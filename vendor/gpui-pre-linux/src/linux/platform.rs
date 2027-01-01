@@ -1278,6 +1278,26 @@ pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bo
     diff.x.abs() <= DOUBLE_CLICK_DISTANCE && diff.y.abs() <= DOUBLE_CLICK_DISTANCE
 }
 
+/// Where the pointer counts as being while it is off a window.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) const OUTSIDE: Point<Pixels> = Point {
+    x: px(-1.),
+    y: px(-1.),
+};
+
+/// A move off the window as the pointer leaves it. GPUI tests hover at the last position it
+/// was given, so the exit alone would leave something lit. A held button keeps its drag.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn unhover(exit: &gpui::MouseExitEvent) -> Option<gpui::PlatformInput> {
+    exit.pressed_button.is_none().then(|| {
+        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: OUTSIDE,
+            pressed_button: None,
+            modifiers: exit.modifiers,
+        })
+    })
+}
+
 /// Creates an XKB context for keymaps supplied by Wayland or X11.
 ///
 /// Server keymaps are already resolved and need no local keyboard definitions.
