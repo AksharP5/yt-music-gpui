@@ -1274,8 +1274,8 @@ impl Music {
             .child(art);
         let play = self.episode_play_button(play, track, index, group, cx);
         let link = BrowseLink::new(format!("MPED{}", track.id), track.title.clone());
-        let title = div()
-            .id(("show-episode-title", index))
+        let title = div().id(("show-episode-title", index));
+        let title = full_text(title, track.title.clone(), self.theme)
             .role(Role::Link)
             .aria_label(track.title.clone())
             .keyboard_control(self.theme)

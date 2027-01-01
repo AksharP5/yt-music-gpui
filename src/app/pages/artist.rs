@@ -877,8 +877,7 @@ impl Music {
             .gap(px(8.))
             .children(self.subscribe_button(header, cx))
             .child(share);
-        let title = div()
-            .id("profile-name")
+        let title = full_text(div().id("profile-name"), self.page.title.clone(), self.theme)
             .role(Role::Heading)
             .aria_level(1)
             .aria_label(self.page.title.clone())

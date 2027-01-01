@@ -1433,13 +1433,13 @@ impl Music {
             .flex_shrink_0()
             .picture(image, 4., self.theme.raised);
         let play = self.episode_play_button(play, &track, id, "episode-row", cx);
-        let title = div()
+        let title = div().id(("episode-row-title", id));
+        let title = full_text(title, track.title.clone(), self.theme)
             .font_weight(FontWeight::MEDIUM)
             .hanging_space(page.text_size())
             .child(ClampedText::hanging(&track.title, 2));
         let title = if let Some(link) = episode.and_then(|episode| episode.page_link.clone()) {
             title
-                .id(("episode-row-title", id))
                 .keyboard_control(self.theme)
                 .role(Role::Link)
                 .aria_label(track.title.clone())
