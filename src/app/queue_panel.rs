@@ -504,7 +504,7 @@ impl Music {
                                 )
                                 .child(
                                     full_text(div().id("queue-source"), source.clone(), theme)
-                                        .truncate()
+                                        .one_line()
                                         .text_size(px(14.))
                                         .line_height(px(20.))
                                         .font_weight(FontWeight::MEDIUM)
@@ -1132,7 +1132,7 @@ impl Music {
                     .child(full_text(
                         div()
                             .id("title")
-                            .truncate()
+                            .one_line()
                             .font_weight(FontWeight::MEDIUM)
                             .child(ClampedText::single_line(left_to_right(title.clone()))),
                         title,

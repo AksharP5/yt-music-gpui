@@ -813,7 +813,7 @@ impl Music {
                                         heading.child(
                                             div()
                                                 .mb(px(2.))
-                                                .truncate()
+                                                .one_line()
                                                 .text_size(px(size))
                                                 // Chrome's normal line box for Roboto at 14 and 16px.
                                                 .line_height(px(if size >= 16. {
@@ -916,14 +916,11 @@ impl Music {
     ) -> AnyElement {
         let text = div()
             .max_w_full()
-            // The web wraps long titles to a second line, then clips them.
-            .line_clamp(2)
-            .max_h(px((text_size * 1.2).round() * 2.))
-            .overflow_hidden()
             .text_size(px(text_size))
             .line_height(relative(1.2))
             .font_weight(FontWeight::BOLD)
-            .child(wrapping_text(left_to_right(title.clone())))
+            // The web wraps long titles to a second line, then clips them.
+            .child(ClampedText::new(left_to_right(title.clone()), usize::MAX).showing(2))
             .id(("shelf-title", index))
             .aria_label(title);
         let Some(link) = link else {
@@ -1389,7 +1386,7 @@ impl Music {
                     div()
                         .flex()
                         .min_w_0()
-                        .overflow_hidden()
+                        .clip_sides()
                         .whitespace_nowrap()
                         .text_color(rgb(0xaaaaaa))
                         .when(!views.is_empty(), |line| {
@@ -1398,7 +1395,7 @@ impl Music {
                         .child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .one_line()
                                 .child(left_to_right(age.to_owned())),
                         ),
                 )
@@ -1407,7 +1404,7 @@ impl Music {
                 div()
                     .flex_shrink_0()
                     .max_w_full()
-                    .truncate()
+                    .one_line()
                     .child(left_to_right(duration))
             }));
         let frame = EPISODE_FRAME;

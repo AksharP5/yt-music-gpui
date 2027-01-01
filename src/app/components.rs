@@ -956,6 +956,24 @@ struct HintState {
 /// one, and as much again in case the frame that shows it comes late.
 const PRESS_HIDES_HINT: Duration = Duration::from_secs(1);
 
+pub(crate) trait OneLine: Styled + Sized {
+    /// Keeps text on one line, cut with an ellipsis. GPUI's `truncate` also hides what falls
+    /// outside the line's height, such as the dots below Arabic letters.
+    fn one_line(self) -> Self {
+        self.min_w_0().whitespace_nowrap().text_ellipsis()
+    }
+
+    /// Hides what runs past the sides, but not the marks above and below tall letters.
+    fn clip_sides(self) -> Self {
+        self.overflow_hidden().py(TALL_LETTERS).my(-TALL_LETTERS)
+    }
+}
+
+/// Room for the marks that Arabic or Thai letters carry outside the line's height.
+pub(in crate::app) const TALL_LETTERS: Pixels = px(6.);
+
+impl<E: Styled> OneLine for E {}
+
 pub(crate) trait Hinted: Sized {
     /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
@@ -1684,6 +1702,8 @@ pub(in crate::app) struct ClampedText {
     hanging: bool,
     /// Lines that read right to left start at the right edge.
     from_right: bool,
+    /// The lines past this many are hidden.
+    shown: usize,
 }
 
 impl ClampedText {
@@ -1693,6 +1713,7 @@ impl ClampedText {
             lines: Some(lines),
             hanging: false,
             from_right: false,
+            shown: usize::MAX,
         }
     }
 
@@ -1714,6 +1735,7 @@ impl ClampedText {
             lines: None,
             hanging: false,
             from_right: false,
+            shown: usize::MAX,
         }
     }
 
@@ -1732,6 +1754,11 @@ impl ClampedText {
             from_right: !ltr_mark(title).is_empty(),
             ..Self::new(format!("{title} "), lines)
         }
+    }
+
+    /// Hides the lines past the first `shown`, without an ellipsis.
+    pub(in crate::app) fn showing(self, shown: usize) -> Self {
+        Self { shown, ..self }
     }
 }
 
@@ -1753,6 +1780,8 @@ pub(in crate::app) struct ClampedLayout {
     line_height: Pixels,
     size: Size<Pixels>,
     lines: Vec<WrappedLine>,
+    /// Whether some lines are hidden.
+    cut: bool,
 }
 
 impl Element for ClampedText {
@@ -1780,7 +1809,7 @@ impl Element for ClampedText {
         // Only wrapped lines lose their trailing space. A single line must measure
         // the same text with or without a width, including spaces between credits.
         let right_to_left = max_lines.is_some() && reads_right_to_left(&text);
-        let (hanging, from_right) = (self.hanging, self.from_right);
+        let (hanging, from_right, shown) = (self.hanging, self.from_right, self.shown);
         let style = window.text_style();
         let id =
             window.request_measured_layout(Style::default(), move |known, available, window, _| {
@@ -1828,6 +1857,8 @@ impl Element for ClampedText {
                     size.height += line.height;
                     size.width = size.width.max(line.width).ceil();
                 }
+                let full_height = size.height;
+                size.height = full_height.min(line_height * shown as f32);
                 // Its lines have lost the space at their end, which others count.
                 let margin = if right_to_left { space } else { px(0.) };
                 size.width += margin;
@@ -1843,6 +1874,7 @@ impl Element for ClampedText {
                     line_height,
                     size,
                     lines: lines.into_vec(),
+                    cut: size.height < full_height,
                 };
                 size
             });
@@ -1880,15 +1912,18 @@ impl Element for ClampedText {
             size: size(bounds.size.width - layout.margin, bounds.size.height),
             ..bounds
         };
-        let mut origin = bounds.origin;
-        for line in &layout.lines {
-            if let Err(error) =
-                line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
-            {
-                eprintln!("Could not draw text: {error:#}");
+        let mask = layout.cut.then_some(ContentMask { bounds });
+        window.with_content_mask(mask, |window| {
+            let mut origin = bounds.origin;
+            for line in &layout.lines {
+                if let Err(error) =
+                    line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
+                {
+                    eprintln!("Could not draw text: {error:#}");
+                }
+                origin.y += line.size(layout.line_height).height;
             }
-            origin.y += line.size(layout.line_height).height;
-        }
+        });
     }
 }
 
