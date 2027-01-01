@@ -1405,6 +1405,29 @@ fn hovering_a_cut_short_song_title_shows_all_of_it() -> anyhow::Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires a native window"]
+fn a_cut_arabic_title_fits_with_its_ellipsis() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|_, window, _| {
+            let style = crate::app::right_to_left::sized_style(16., window);
+            for width in (30..90).map(|width| px(width as f32)) {
+                let cut = crate::app::right_to_left::end_with_ellipsis(
+                    "مرحبا بالعالم",
+                    &style,
+                    width,
+                    window,
+                );
+                let run = style.to_run(cut.len());
+                let line = window
+                    .text_system()
+                    .layout_line(&cut, px(16.), &[run], None);
+                assert!(line.width <= width, "{cut} is wider than {width:?}");
+            }
+        });
+    })
+}
+
 /// Chrome shows a title attribute in its element's direction, and the web's rows read left
 /// to right, so "Lyrics" stays at the right end of a Hebrew title's tooltip as in its row.
 #[test]

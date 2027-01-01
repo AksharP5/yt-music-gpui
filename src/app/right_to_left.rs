@@ -281,11 +281,19 @@ pub(super) fn end_with_ellipsis(
     const ELLIPSIS: &str = "…";
     let room = width - ReadingWidths::new(ELLIPSIS, style, window).before(ELLIPSIS.len());
     let widths = ReadingWidths::new(line, style, window);
-    let fitting = line
+    let mut ends: Vec<_> = line
         .grapheme_indices(true)
         .map(|(index, letter)| index + letter.len())
         .take_while(|end| widths.before(*end) <= room)
-        .last()
-        .unwrap_or(0);
-    format!("{}{ELLIPSIS}", line.get(..fitting).unwrap_or(line))
+        .collect();
+    let joins = reads_right_to_left(line);
+    loop {
+        let kept = ends.pop().unwrap_or(0);
+        let cut = format!("{}{ELLIPSIS}", line.get(..kept).unwrap_or(line));
+        // An Arabic letter that no longer joins the next one is drawn wider.
+        if kept == 0 || !joins || ReadingWidths::new(&cut, style, window).before(cut.len()) <= width
+        {
+            return cut;
+        }
+    }
 }
