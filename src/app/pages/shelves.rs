@@ -1338,6 +1338,8 @@ fn shelf_cover_size(item: &Item, width: f32, layout: ShelfLayout, route: &Route)
 /// Explore's episode rows: a 120x68 frame beside three lines of text.
 const EPISODE_ROW: f32 = 120.;
 const EPISODE_FRAME: Size<Pixels> = size(px(120.), px(68.));
+/// How much wider a row's views, age and length can be than their text, as GPUI rounds each up.
+const ROUNDED_BOXES: f32 = 3.;
 
 impl Music {
     pub(super) fn episode_row(
@@ -1364,8 +1366,21 @@ impl Music {
                     format!(" • {duration}")
                 }
             });
+        let all_stats = format!("{subtitle}{}", duration.as_deref().unwrap_or_default());
+        // The web squeezes the age to a letter or nothing between its two bullets.
+        let subtitle = match subtitle.rsplit_once(" • ") {
+            Some((views, _))
+                if duration.is_some()
+                    && text_width(&all_stats, window.text_style().font(), px(14.), window)
+                        > px(width - EPISODE_FRAME.width.as_f32() - 32. - ROUNDED_BOXES) =>
+            {
+                views
+            }
+            _ => subtitle,
+        };
         let (views, age) = subtitle.rsplit_once(" • ").unwrap_or(("", subtitle));
         let stats = div()
+            .id(("episode-row-stats", id))
             .flex()
             .min_w_0()
             .text_size(px(14.))
@@ -1481,7 +1496,7 @@ impl Music {
                     .when(show.is_none(), |text| text.pb(px(2.)))
                     .text_size(px(page.text_size()))
                     .line_height(relative(1.2))
-                    .child(stats)
+                    .child(full_text(stats, all_stats, self.theme))
                     .child(title)
                     .children(show.map(|show| {
                         div()
