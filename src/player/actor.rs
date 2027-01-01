@@ -585,6 +585,11 @@ impl Actor<'_> {
         title: String,
         options: PlayOptions,
     ) -> Result<()> {
+        // The next paint detaches the renderer. Stop requesting frames before
+        // loadfile so mpv doesn't wait for a final frame during teardown.
+        if options.video.is_none() && self.video.as_ref().is_some_and(|video| video.ready) {
+            self.disable_video_track()?;
+        }
         self.quality = options.quality;
         self.video_quality = options.video;
         let key = StreamKey {
@@ -1127,6 +1132,16 @@ impl Actor<'_> {
         Ok(())
     }
 
+    fn disable_video_track(&mut self) -> Result<()> {
+        self.connection
+            .command(json!(["set_property", "vid", "no"]), None)?;
+        if let Some(attached) = &mut self.video {
+            // A quick switch back to Video can reuse this same renderer.
+            attached.ready = false;
+        }
+        Ok(())
+    }
+
     /// Enable mpv's video track once the attached renderer is ready, or
     /// detach a renderer that failed.
     fn enable_video(&mut self, check_status: bool) -> Result<()> {
@@ -1134,12 +1149,11 @@ impl Actor<'_> {
             // video-add starts decoding at zero. Reselecting the track below
             // seeks only the video to the audio clock, even when paused. The
             // surface may also have closed during the download.
-            self.connection
-                .command(json!(["set_property", "vid", "no"]), None)?;
-            if let Some(attached) = &mut self.video {
-                attached.ready = false;
-            }
+            self.disable_video_track()?;
             self.state.video_recovery = VideoRecovery::External;
+        }
+        if self.video_quality.is_none() {
+            return Ok(());
         }
         let Some(attached) = &mut self.video else {
             return Ok(());
