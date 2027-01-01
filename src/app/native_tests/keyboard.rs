@@ -3179,7 +3179,7 @@ fn back_and_forward_close_the_guide_drawer() -> anyhow::Result<()> {
 #[ignore = "requires a private native desktop and D-Bus"]
 fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
     use crate::app::sync::tests::response;
-    use crate::catalog::EpisodeContext;
+    use crate::catalog::{EpisodeContext, EpisodeNoteLink};
     use gpui::px;
 
     check_cache_window(async |mut ui| {
@@ -3214,10 +3214,13 @@ fn tab_reveals_links_in_long_episode_notes() -> anyhow::Result<()> {
             track.details.episode = Some(Box::new(EpisodeContext {
                 description,
                 description_links: vec![
-                    (0..first.len(), "https://example.com/first".parse().unwrap()),
+                    (
+                        0..first.len(),
+                        EpisodeNoteLink::External("https://example.com/first".parse().unwrap()),
+                    ),
                     (
                         last_start..last_start + last.len(),
-                        "https://example.com/last".parse().unwrap(),
+                        EpisodeNoteLink::External("https://example.com/last".parse().unwrap()),
                     ),
                 ],
                 ..Default::default()
@@ -3388,7 +3391,7 @@ pub(in crate::app) fn observe_episode_notes(layout: &gpui::TextLayout, cx: &mut 
 #[ignore = "requires a native window and isolated guest data"]
 fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::Result<()> {
     use crate::app::sync::tests::response;
-    use crate::catalog::EpisodeContext;
+    use crate::catalog::{EpisodeContext, EpisodeNoteLink};
     use gpui::{MouseButton, px};
 
     check_cache_window(async |mut ui| {
@@ -3415,7 +3418,7 @@ fn episode_timestamp_only_plays_after_a_primary_press_and_release() -> anyhow::R
                 .expect("Expected an episode");
             track.details.episode = Some(Box::new(EpisodeContext {
                 description: "Jump to 07:16".into(),
-                description_timestamps: vec![(8..13, 436)],
+                description_links: vec![(8..13, EpisodeNoteLink::Timestamp(436))],
                 ..Default::default()
             }));
             super::navigation::reply(view, episode_page, cx);

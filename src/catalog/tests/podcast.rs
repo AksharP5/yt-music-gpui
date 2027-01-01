@@ -39,17 +39,40 @@ fn explore_episode_keeps_show_identity_when_browse_params_are_invalid() {
 }
 
 #[test]
-fn episode_notes_bind_the_same_episode_timestamp_to_its_text_range() -> Result<()> {
+fn episode_notes_link_timestamps_and_hashtags_in_their_text() -> Result<()> {
     let response =
         serde_json::from_str(include_str!("../../fixtures/podcasts/timestamp-notes.json"))?;
     let track = episode_header(&response, "9c1NuAj_vxg")?;
     let notes = track.details.episode.context("missing episode notes")?;
-    let timestamps: Vec<_> = notes
-        .description_timestamps
+    let links: Vec<_> = notes
+        .description_links
         .iter()
-        .map(|(range, seconds)| (notes.description.get(range.clone()), *seconds))
+        .map(|(range, link)| (notes.description.get(range.clone()).unwrap(), link))
         .collect();
-    assert_eq!(timestamps, [(Some("00:00"), 0), (Some("07:16"), 436)]);
+    assert_eq!(
+        links,
+        [
+            ("00:00", &EpisodeNoteLink::Timestamp(0)),
+            ("07:16", &EpisodeNoteLink::Timestamp(436)),
+            (
+                "#ShannonSharpe",
+                &EpisodeNoteLink::Search("#shannonsharpe".into())
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_episode_page_says_when_it_is_live() -> Result<()> {
+    let mut response: Value =
+        serde_json::from_str(include_str!("../../fixtures/podcasts/timestamp-notes.json"))?;
+    assert!(!episode_header(&response, "9c1NuAj_vxg")?.details.live);
+    let header = response
+        .pointer_mut("/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer")
+        .context("missing header")?;
+    header["subtitleBadge"] = json!([{"liveBadgeRenderer":{"label":{"runs":[{"text":"Live"}]}}}]);
+    assert!(episode_header(&response, "9c1NuAj_vxg")?.details.live);
     Ok(())
 }
 
@@ -66,7 +89,7 @@ fn episode_notes_keep_timestamps_on_their_text_after_repeated_spaces() -> Result
         .details
         .episode
         .context("missing episode notes")?;
-    let (range, _) = &notes.description_timestamps[0];
+    let (range, _) = &notes.description_links[0];
     assert_eq!(notes.description.get(range.clone()), Some("00:00"));
     Ok(())
 }
