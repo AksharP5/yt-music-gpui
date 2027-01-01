@@ -723,19 +723,20 @@ impl Music {
     }
 
     /// Scrolls the page to show all of `group` when Tab lands on one of its controls, for
-    /// groups in a header that can be taller than the window.
+    /// parts of a header or card that can be taller than the window.
     pub(in crate::app) fn reveal_on_tab(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         group: Div,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
+        let id = id.into();
         let focus = window
-            .use_keyed_state((id, self.list_id), cx, |_, cx| cx.focus_handle())
+            .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let reveal = keyboard_focus_moved((id, self.list_id), window, cx)
+        let reveal = keyboard_focus_moved(id, window, cx)
             .is_some_and(|target| focus.contains(&target, window));
         // A header beside the songs scrolls on its own. One above them scrolls with the list.
         let column =

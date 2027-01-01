@@ -716,7 +716,7 @@ impl Music {
             .px(px(inset))
             .pt(px(if phone { 26. } else { top }))
             .pb(px(if phone { 36. } else { 32. }))
-            .child(self.reveal_on_tab("artist-heading-focus", details, window, cx))
+            .child(self.reveal_on_tab(("artist-heading-focus", self.list_id), details, window, cx))
             .into_any_element()
     }
 

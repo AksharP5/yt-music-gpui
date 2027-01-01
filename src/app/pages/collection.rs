@@ -1191,7 +1191,12 @@ impl Music {
                 ),
             );
         }
-        let heading = self.reveal_on_tab("heading-focus", heading.child(actions), window, cx);
+        let heading = self.reveal_on_tab(
+            ("heading-focus", self.list_id),
+            heading.child(actions),
+            window,
+            cx,
+        );
         match cover {
             Some(cover) => div()
                 .flex()
@@ -1200,7 +1205,7 @@ impl Music {
                 .gap(px(16.))
                 .child(
                     self.reveal_on_tab(
-                        "cover-focus",
+                        ("cover-focus", self.list_id),
                         div()
                             .flex()
                             .flex_col()
