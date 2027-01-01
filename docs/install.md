@@ -4,7 +4,7 @@
 
 ## Linux
 
-Use x86_64 Linux with glibc 2.39 or newer and a Vulkan driver. This includes Arch, Ubuntu 24.04+, Debian 13+, Fedora and openSUSE Tumbleweed. Launch the app from a desktop session with `XDG_RUNTIME_DIR` set. Sign-in requires that directory to be backed by RAM, as it normally is under `/run/user`.
+Use x86_64 Linux with glibc 2.39 or newer and a Vulkan or OpenGL driver. This includes Arch, Ubuntu 24.04+, Debian 13+, Fedora and openSUSE Tumbleweed. Launch the app from a desktop session with `XDG_RUNTIME_DIR` set. Sign-in requires that directory to be backed by RAM, as it normally is under `/run/user`.
 
 Choose either a system package or a home-folder installation. Uninstalling keeps your library, settings and saved account.
 
