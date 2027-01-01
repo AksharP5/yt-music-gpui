@@ -329,7 +329,7 @@ impl CreditSpan {
     fn place(spans: Vec<Self>, window: &Window) -> impl Iterator<Item = PlacedSpan> {
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
-        let mut line = TextLine::default();
+        let mut line = TextLine::new(window);
         spans.into_iter().map(move |span| {
             let width = text_width(&span.text, style.font(), size, window);
             PlacedSpan {
@@ -368,7 +368,7 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
         .w(ends.last().copied().unwrap_or_default())
         .max_w_full()
         .min_w_0()
-        .h(window.line_height())
+        .h(style.line_height.to_pixels(size.into(), window.rem_size()))
         .child(
             canvas(
                 move |bounds, window, cx| {
@@ -1329,11 +1329,12 @@ impl Music {
         };
         let separator = "•";
         let separator_width = measure(separator);
-        let mut placed = TextLine::default();
+        let mut placed = TextLine::new(window);
         let mut full = String::new();
         let mut widths = ColumnWidths::default();
         if explicit {
-            widths.fixed += px(EXPLICIT_MARK + EXPLICIT_GAP);
+            widths.fixed +=
+                window.pixel_snap(px(EXPLICIT_MARK)) + window.pixel_snap(px(EXPLICIT_GAP));
         }
         let mut line = div()
             .min_w_0()
@@ -1360,7 +1361,7 @@ impl Music {
                 before
             });
             // Linked runs are separate text elements.
-            let mut column = TextLine::default();
+            let mut column = TextLine::new(window);
             let mut width = px(0.);
             if runs.iter().any(|run| run.link().is_some()) {
                 for run in runs {
@@ -1377,7 +1378,7 @@ impl Music {
             let drawn = match separator_margin {
                 Some(before) => {
                     widths.fixed += before;
-                    separator_width.ceil() + after + column.drawn_width()
+                    placed.text_box(separator_width) + after + column.drawn_width()
                 }
                 None => column.drawn_width(),
             };

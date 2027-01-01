@@ -1726,8 +1726,10 @@ fn home_song_bylines_show_plays_whole_or_not_at_all() -> Result<()> {
             let image = capture_frame(ui.window, ui.cx, name);
             // The byline's ink, which moves by subpixels between runs but keeps its amount
             // unless a run is cut short.
-            (200..225)
-                .flat_map(|y| (400..900).map(move |x| (x, y)))
+            let scale = ui.update(|_, window, _| window.scale_factor());
+            let device = |from: f32, to: f32| (from * scale) as u32..(to * scale) as u32;
+            device(200., 225.)
+                .flat_map(|y| device(400., 900.).map(move |x| (x, y)))
                 .map(|(x, y)| u64::from(image.get_pixel(x, y).0[1]))
                 .sum::<u64>()
         };
@@ -1739,19 +1741,23 @@ fn home_song_bylines_show_plays_whole_or_not_at_all() -> Result<()> {
                 CreditRun::Plain("76M plays".into()),
             ]
         };
-        let linked = render(&mut ui, counted(), "Amnesia", "home-song-byline-linked").await;
-        let plain = render(
-            &mut ui,
-            vec![CreditRun::Plain("Dalvin La Melodia • 76M plays".into())],
-            "Amnesia",
-            "home-song-byline-plain",
-        )
-        .await;
-        println!("HOME_SONG_BYLINE_INK linked={linked} plain={plain}");
-        assert!(
-            linked.abs_diff(plain) * 50 < plain,
-            "A Song mixes row with room to spare must show its plays whole, not \"76M pla…\": ink linked={linked} plain={plain}"
-        );
+        for zoom in ["100", "90", "80", "75"] {
+            let linked = render(&mut ui, counted(), "Amnesia", "home-song-byline-linked").await;
+            let plain = render(
+                &mut ui,
+                vec![CreditRun::Plain("Dalvin La Melodia • 76M plays".into())],
+                "Amnesia",
+                "home-song-byline-plain",
+            )
+            .await;
+            println!("HOME_SONG_BYLINE_INK zoom={zoom} linked={linked} plain={plain}");
+            assert!(
+                linked.abs_diff(plain) * 50 < plain,
+                "A Song mixes row with room to spare must show its plays whole at {zoom}%, not \"76M pla…\": ink linked={linked} plain={plain}"
+            );
+            ui.key("ctrl--").await;
+        }
+        ui.key("ctrl-0").await;
         let album = "Amnesia ".repeat(12);
         let crowded = render(&mut ui, counted(), &album, "home-song-byline-crowded").await;
         let uncounted = render(
