@@ -2204,6 +2204,16 @@ fn native_sync_preserves_loaded_pages_and_rolls_back_ratings() -> Result<()> {
                 assert_eq!(view.library.queue.index,Some(2),"Disliking the current song skips it and other disliked songs");
                 while commands.try_recv().is_ok() {}
                 view.error = None;
+                let saved = view.page.tracks()[455].clone();
+                view.autoplay_tracks.push_back(saved.clone());
+                let mut related = page(0,false);
+                related.shelves[0].items.push(crate::catalog::Item::from(saved.clone()));
+                view.show_related("MPTRt_related",related,cx);
+                let session = view.account.as_ref().unwrap().session.clone();
+                view.account_event(account::Event::Applied { session,mutation:Box::new(Mutation::SongLibrary { track:saved,save:true }),result:Ok(Effect::Changed),session_rejected:false },Some(window),cx);
+                assert_eq!(view.autoplay_tracks[0].details.in_library,Some(true),"An autoplay song's menu offers to remove what it just saved");
+                assert_eq!(view.player_page.related_shelves_mut()[0].items[0].track().unwrap().details.in_library,Some(true),"So does one in Related");
+                view.autoplay_tracks.clear();
                 let add = Mutation::AddToPlaylist { id:"VLsynthetic".into(),tracks:crate::library::shared_tracks([track.clone()]),duplicates:false };
                 assert!(view.mutate(add.clone(),cx));
                 let session = view.account.as_ref().unwrap().session.clone();
