@@ -5,11 +5,13 @@ use super::items::{song_art_edge, thumbnail_size};
 use super::{PageLayout, SCROLLBAR_WIDTH, Tier};
 use crate::catalog::ShelfThumbnail;
 
+/// The most lines a card gives its title, and its credits.
+pub(in crate::app) const CARD_TEXT_LINES: usize = 2;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::app) struct ShelfSize {
     width: f32,
     text_size: f32,
-    pub(super) subtitle_lines: usize,
     pub(super) art_height: f32,
 }
 
@@ -19,21 +21,14 @@ impl ShelfSize {
         Self {
             width,
             text_size,
-            subtitle_lines: 2,
             art_height: width,
         }
     }
 
-    pub(super) fn new(width: f32, text_size: f32, layout: ShelfLayout, route: &Route) -> Self {
-        let album = route.is_album();
+    pub(super) fn new(width: f32, text_size: f32, layout: ShelfLayout) -> Self {
         Self {
             width,
             text_size,
-            subtitle_lines: if album && layout == ShelfLayout::Cards {
-                1
-            } else {
-                2
-            },
             art_height: if layout == ShelfLayout::Videos {
                 width * 9. / 16.
             } else {
@@ -152,34 +147,30 @@ fn measure_shelf_height_with(
     size: ShelfSize,
     widths: &mut UnwrappedWidths,
     mut measure_unwrapped: impl FnMut(&str, FontWeight) -> f32,
-    mut measure_wrapped: impl FnMut(&str, f32, FontWeight, usize) -> f32,
+    mut measure_wrapped: impl FnMut(&str, f32, FontWeight) -> f32,
 ) -> f32 {
     let line_height = size.text_size * 1.2;
     widths.prepare(size.text_size, shelf.items.len());
-    let mut text_height =
-        |cached: &mut Option<f32>, text: &str, width: f32, weight: FontWeight, clamp: usize| {
-            if clamp <= 1 {
-                return line_height * clamp as f32;
+    let mut text_height = |cached: &mut Option<f32>, text: &str, width: f32, weight: FontWeight| {
+        // Printable ASCII in Roboto fits within one em per character. Keep
+        // this bound out of the width cache so narrower cards get measured.
+        if text.len() as f32 * size.text_size <= width
+            && text.bytes().all(|b| (b' '..=b'~').contains(&b))
+        {
+            return line_height;
+        }
+        let unwrapped = *cached.get_or_insert_with(|| {
+            if text.contains('\n') {
+                f32::INFINITY
+            } else {
+                measure_unwrapped(text, weight)
             }
-            // Printable ASCII in Roboto fits within one em per character. Keep
-            // this bound out of the width cache so narrower cards get measured.
-            if text.len() as f32 * size.text_size <= width
-                && text.bytes().all(|b| (b' '..=b'~').contains(&b))
-            {
-                return line_height;
-            }
-            let unwrapped = *cached.get_or_insert_with(|| {
-                if text.contains('\n') {
-                    f32::INFINITY
-                } else {
-                    measure_unwrapped(text, weight)
-                }
-            });
-            if unwrapped <= width {
-                return line_height;
-            }
-            measure_wrapped(text, width, weight, clamp)
-        };
+        });
+        if unwrapped <= width {
+            return line_height;
+        }
+        measure_wrapped(text, width, weight)
+    };
     // A two-line title with one line of credits is already as tall as any
     // one-line title with two. Only check the latter if no title wraps.
     for title_lines in [2, 1] {
@@ -191,7 +182,6 @@ fn measure_shelf_height_with(
                     item.title(),
                     size.width,
                     FontWeight::MEDIUM,
-                    2,
                 ) <= line_height
             {
                 continue;
@@ -201,10 +191,9 @@ fn measure_shelf_height_with(
                 item.card_subtitle(),
                 (size.width - item.badge_width()).max(1.),
                 FontWeight::NORMAL,
-                size.subtitle_lines,
             );
             best = best.max(size.art_height + 19. + title_lines as f32 * line_height + subtitle);
-            if subtitle >= size.subtitle_lines as f32 * line_height {
+            if subtitle >= CARD_TEXT_LINES as f32 * line_height {
                 return best;
             }
         }
@@ -262,7 +251,7 @@ fn measure_shelf_height(
                     .width,
             )
         },
-        |text, width, weight, clamp| {
+        |text, width, weight| {
             let run = TextRun {
                 len: text.len(),
                 font: Font { weight, ..roboto() },
@@ -281,10 +270,10 @@ fn measure_shelf_height(
                     .iter()
                     .map(|line| f32::from(line.size(px(line_height)).height))
                     .sum::<f32>()
-                    .min(line_height * clamp as f32),
+                    .min(line_height * CARD_TEXT_LINES as f32),
                 Err(error) => {
                     eprintln!("Could not measure shelf text: {error:#}");
-                    line_height * clamp as f32
+                    line_height * CARD_TEXT_LINES as f32
                 }
             }
         },
@@ -487,7 +476,7 @@ impl Music {
         let count = shelf.items.len().div_ceil(rows);
         let card_height =
             if !navigation && !matches!(layout, ShelfLayout::Songs | ShelfLayout::Episodes) {
-                let size = ShelfSize::new(width, page.text_size(), layout, &self.route);
+                let size = ShelfSize::new(width, page.text_size(), layout);
                 self.shelf_card_height(index, size, window)
             } else {
                 0.
@@ -999,7 +988,7 @@ impl Music {
         };
         let (width, gap) = if album && layout == ShelfLayout::SmallCards {
             (160., if page.tier >= Tier::Large { 24. } else { 16. })
-        } else if (album || (related && page.tier >= Tier::Wide)) && layout == ShelfLayout::Cards {
+        } else if (album || related) && page.tier >= Tier::Wide && layout == ShelfLayout::Cards {
             let cards = if page.tier >= Tier::Large { 5. } else { 4. };
             ((available - (cards - 1.) * 24.) / cards, 24.)
         } else {
@@ -1069,7 +1058,7 @@ impl Music {
                 .skip(columns.start * rows)
                 .take(columns.len() * rows)
                 .filter_map(|item| {
-                    let size = shelf_cover_size(item, width, shelf.layout, &self.route);
+                    let size = shelf_cover_size(item, width, shelf.layout);
                     Some((item.thumbnail()?.to_owned(), size))
                 })
                 .collect::<Vec<_>>();
@@ -1192,7 +1181,7 @@ impl Music {
         } else {
             let (width, gap) = (page.card_width(), page.card_gap());
             let columns = ((page.column + gap) / (width + gap)).floor().max(1.) as usize;
-            let size = ShelfSize::new(width, page.text_size(), ShelfLayout::Cards, &self.route);
+            let size = ShelfSize::new(width, page.text_size(), ShelfLayout::Cards);
             let height = self.shelf_card_height(index, size, window);
             (columns, width, gap, height.max(1.))
         };
@@ -1324,14 +1313,11 @@ impl Music {
 }
 
 /// How large a shelf draws `item`'s cover in a column of `width`.
-fn shelf_cover_size(item: &Item, width: f32, layout: ShelfLayout, route: &Route) -> Size<Pixels> {
+fn shelf_cover_size(item: &Item, width: f32, layout: ShelfLayout) -> Size<Pixels> {
     match layout {
         ShelfLayout::Songs => thumbnail_size(song_art_edge(item), item.wide_thumbnail()),
         ShelfLayout::Episodes if matches!(item, Item::Track(_)) => EPISODE_FRAME,
-        _ => size(
-            px(width),
-            px(ShelfSize::new(width, 0., layout, route).art_height),
-        ),
+        _ => size(px(width), px(ShelfSize::new(width, 0., layout).art_height)),
     }
 }
 
@@ -1563,10 +1549,7 @@ mod tests {
         ShelfSize, UnwrappedWidths, carousel_arrow_target, carousel_page,
         measure_shelf_height_with, visible_grid_rows,
     };
-    use crate::{
-        app::Route,
-        catalog::{BrowseLink, Collection, CollectionDetails, Item, Shelf, ShelfLayout},
-    };
+    use crate::catalog::{Collection, CollectionDetails, Item, Shelf, ShelfLayout};
 
     #[test]
     fn previous_after_next_returns_a_narrow_carousel_to_its_start() {
@@ -1616,7 +1599,7 @@ mod tests {
                 ShelfSize::square(width, 16.),
                 &mut widths,
                 |text, _| text.len() as f32 * 8.,
-                |_, _, _, _| 2. * 19.2,
+                |_, _, _| 2. * 19.2,
             );
             assert!((height - (width + 19. + lines * 19.2)).abs() < 1e-3);
         }
@@ -1658,10 +1641,9 @@ mod tests {
         let mut widths = UnwrappedWidths::default();
         let mut layout_calls = 0usize;
         let mut shape_calls = 0usize;
-        let route = Route::Home;
 
         // Wide width: only item 2 (explicit newline) shapes; items 0 and 1 fit on 1 line.
-        let size_wide = ShelfSize::new(320., 16., ShelfLayout::Cards, &route);
+        let size_wide = ShelfSize::new(320., 16., ShelfLayout::Cards);
         let h_wide = measure_shelf_height_with(
             &shelf,
             size_wide,
@@ -1670,13 +1652,13 @@ mod tests {
                 layout_calls += 1;
                 text.len() as f32 * char_px
             },
-            |text, width, _, clamp| {
+            |text, width, _| {
                 shape_calls += 1;
                 let lines = text
                     .split('\n')
                     .map(|part| ((part.len() as f32 * char_px) / width).ceil().max(1.))
                     .sum::<f32>()
-                    .min(clamp as f32);
+                    .min(2.);
                 lines * (16. * 1.2)
             },
         );
@@ -1688,7 +1670,7 @@ mod tests {
         // The narrower card wraps a second title. Only its subtitle needs a new width.
         layout_calls = 0;
         shape_calls = 0;
-        let size_mid = ShelfSize::new(220., 16., ShelfLayout::Cards, &route);
+        let size_mid = ShelfSize::new(220., 16., ShelfLayout::Cards);
         let h_mid = measure_shelf_height_with(
             &shelf,
             size_mid,
@@ -1697,13 +1679,13 @@ mod tests {
                 layout_calls += 1;
                 text.len() as f32 * char_px
             },
-            |text, width, _, clamp| {
+            |text, width, _| {
                 shape_calls += 1;
                 let lines = text
                     .split('\n')
                     .map(|part| ((part.len() as f32 * char_px) / width).ceil().max(1.))
                     .sum::<f32>()
-                    .min(clamp as f32);
+                    .min(2.);
                 lines * (16. * 1.2)
             },
         );
@@ -1711,33 +1693,5 @@ mod tests {
         // Item 1's title (35 * 8 = 280 > 220) and Item 2's newline title wrap; item 0 stays skipped.
         assert_eq!(shape_calls, 2);
         assert!((h_mid - (220. + 19. + (16. * 1.2) * 3.)).abs() < 1e-3);
-
-        // Changing text_size invalidates cached widths; album route clamps subtitles to 1 line without shaping.
-        layout_calls = 0;
-        shape_calls = 0;
-        let album_route = Route::Browse(BrowseLink::new("MPREalbum", "Album"));
-        let size_narrow = ShelfSize::new(320., 14., ShelfLayout::Cards, &album_route);
-        let h_narrow = measure_shelf_height_with(
-            &shelf,
-            size_narrow,
-            &mut widths,
-            |text, _| {
-                layout_calls += 1;
-                text.len() as f32 * char_px
-            },
-            |text, width, _, clamp| {
-                shape_calls += 1;
-                let lines = text
-                    .split('\n')
-                    .map(|part| ((part.len() as f32 * char_px) / width).ceil().max(1.))
-                    .sum::<f32>()
-                    .min(clamp as f32);
-                lines * (14. * 1.2)
-            },
-        );
-        // Only non-newline titles are measured (items 0 & 1); subtitles have clamp=1 and skip layout_line.
-        assert_eq!(layout_calls, 2);
-        assert_eq!(shape_calls, 1);
-        assert!((h_narrow - (320. + 19. + (14. * 1.2) * 3.)).abs() < 1e-3);
     }
 }

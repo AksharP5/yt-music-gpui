@@ -1,7 +1,10 @@
 //! Catalog cards and track/collection rows shared across pages.
 
 use super::super::*;
-use super::{PageLayout, Tier, shelves::ShelfSize};
+use super::{
+    PageLayout, Tier,
+    shelves::{CARD_TEXT_LINES, ShelfSize},
+};
 use crate::catalog::{ChartMovement, ChartRank, CreditRun};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -80,7 +83,6 @@ struct CardSubtitle {
     runs: Vec<CreditRun>,
     indent: String,
     width: Pixels,
-    lines: usize,
     hanging: bool,
     view: WeakEntity<Music>,
 }
@@ -166,7 +168,7 @@ impl RenderOnce for CardSubtitle {
             &style,
             self.width + space,
             space,
-            self.lines,
+            CARD_TEXT_LINES,
             window,
         );
         for range in &mut ranges {
@@ -1679,8 +1681,8 @@ impl Music {
         let title = item.title().to_owned();
         let spoken_name = item.spoken_name();
         let role = item.role();
-        let card_size = ShelfSize::new(width, text_size, layout, &self.route);
-        let subtitle = self.card_subtitle(&item, width, text_size, card_size.subtitle_lines, cx);
+        let card_size = ShelfSize::new(width, text_size, layout);
+        let subtitle = self.card_subtitle(&item, width, text_size, cx);
         let track = matches!(item, Item::Track(_));
         let height = card_size.art_height;
         let image = item
@@ -1985,7 +1987,6 @@ impl Music {
         item: &Item,
         width: f32,
         text_size: f32,
-        lines: usize,
         cx: &Context<Self>,
     ) -> Div {
         let centered = matches!(item.artwork_shape(), ArtworkShape::Circle);
@@ -1996,7 +1997,6 @@ impl Music {
                     runs: collection.details.subtitle_runs.clone(),
                     indent,
                     width: px(width),
-                    lines,
                     hanging: !centered,
                     view: cx.weak_entity(),
                 }
@@ -2005,9 +2005,9 @@ impl Music {
             _ => {
                 let text = format!("{indent}{}", item.card_subtitle());
                 if centered {
-                    ClampedText::new(left_to_right(text), lines)
+                    ClampedText::new(left_to_right(text), CARD_TEXT_LINES)
                 } else {
-                    ClampedText::hanging(&text, lines)
+                    ClampedText::hanging(&text, CARD_TEXT_LINES)
                 }
                 .into_any_element()
             }
