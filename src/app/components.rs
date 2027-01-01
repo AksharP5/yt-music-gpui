@@ -496,6 +496,18 @@ impl<K: Clone + Eq + std::hash::Hash> VirtualListFocus<K> {
             .retain(|key, handle| is_visible(key) || handle.is_focused(window));
     }
 
+    /// Follows controls that moved. One without a new key is gone.
+    pub(in crate::app) fn rekey(&mut self, key: impl Fn(K) -> Option<K>) {
+        self.handles = std::mem::take(&mut self.handles)
+            .into_iter()
+            .filter_map(|(old, handle)| Some((key(old)?, handle)))
+            .collect();
+        self.revealing = self
+            .revealing
+            .take()
+            .and_then(|(old, pending)| Some((key(old)?, pending)));
+    }
+
     pub(in crate::app) fn focused(&self, window: &Window) -> Option<K> {
         self.handles
             .iter()
