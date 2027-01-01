@@ -1944,7 +1944,9 @@ impl Music {
                                 view.playlist_find_bar(cx)
                                     .map(|find| find.mx(px(inset)))
                                     .or_else(|| {
-                                        view.playlist_sort(cx).map(|sort| sort.ml(px(inset)))
+                                        let sort = view.playlist_sort(cx)?.ml(px(inset));
+                                        let id = ("sort-focus", view.list_id);
+                                        Some(view.reveal_on_tab(id, sort, window, cx))
                                     }),
                             )
                             .into_any_element();

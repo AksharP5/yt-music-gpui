@@ -4576,6 +4576,53 @@ fn tab_walks_a_header_taller_than_the_window() -> anyhow::Result<()> {
     })
 }
 
+/// The whole grid is one list item, so the list alone never scrolls to its later rows.
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn tab_scrolls_through_a_grid_taller_than_the_window() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        let genres = 40;
+        ui.update(|view, window, cx| {
+            window.resize(gpui::size(gpui::px(1100.), gpui::px(300.)));
+            let mut page = crate::app::sync::tests::page(0, false);
+            page.shelves[0].items = (0..genres)
+                .map(|genre| BrowseLink::new(format!("FEgenre{genre}"), "Genre").into())
+                .collect();
+            page.shelves[0].layout = crate::catalog::ShelfLayout::Grid;
+            let mut moods = page.shelves[0].clone();
+            moods.items.truncate(4);
+            page.shelves.insert(0, moods);
+            let link = BrowseLink::new("FEmusic_moods_and_genres", "Moods & genres");
+            view.navigate(Route::Browse(link), cx);
+            reply(view, page, cx);
+        });
+        ui.frame().await;
+        for _ in 0..30 {
+            ui.key("tab").await;
+            ui.frame().await;
+            if ui.update(|view, window, cx| {
+                let list = &view.detail_list;
+                list.focused_item(window, cx) == Some(list.state.item_count() - 1)
+            }) {
+                break;
+            }
+        }
+        for _ in 1..genres {
+            ui.key("tab").await;
+            ui.frame().await;
+        }
+        ui.update(|view, _, _| {
+            let list = &view.detail_list.state;
+            let grid = list.bounds_for_item(list.item_count() - 1).unwrap();
+            let viewport = list.viewport_bounds();
+            assert!(
+                grid.bottom() < viewport.bottom() + gpui::px(60.),
+                "Tab must scroll to the last genres: {grid:?} in {viewport:?}"
+            );
+        });
+    })
+}
+
 /// Presses the key until focus reaches the page list's item, checking that every step
 /// stays on the list and moves the right way.
 async fn walk_rows(

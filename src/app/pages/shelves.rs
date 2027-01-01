@@ -1247,17 +1247,23 @@ impl Music {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let mut cards = visible_items.into_iter().enumerate().map(|(offset, item)| {
-            self.card(
-                item,
-                start + first_item + offset,
-                width,
-                ShelfLayout::Cards,
-                page,
-                window,
-                cx,
-            )
-        });
+        let mut cards = visible_items
+            .into_iter()
+            .enumerate()
+            .map(|(offset, item)| {
+                let item_index = start + first_item + offset;
+                self.card(
+                    item,
+                    item_index,
+                    width,
+                    ShelfLayout::Cards,
+                    page,
+                    window,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
         let top_spacer =
             (visible_rows.start > 0).then(|| (visible_rows.start as f32 * stride - gap).max(0.));
         let bottom_spacer = (visible_rows.end < rows)
@@ -1271,8 +1277,8 @@ impl Music {
                 .when_some(top_spacer, |body, height| {
                     body.child(div().h(px(height)).flex_shrink_0())
                 })
-                .children(visible_rows.map(|_| {
-                    div()
+                .children(visible_rows.map(|row| {
+                    let cards = div()
                         .h(px(row_height))
                         .flex()
                         .items_start()
@@ -1282,7 +1288,9 @@ impl Music {
                                 .w(relative(width / page.column))
                                 .flex_shrink_0()
                                 .child(card)
-                        }))
+                        }));
+                    let id = ("grid-row-focus", start + row * columns);
+                    self.reveal_on_tab(id, cards, window, cx)
                 }))
                 .when_some(bottom_spacer, |body, height| {
                     body.child(div().h(px(height)).flex_shrink_0())
