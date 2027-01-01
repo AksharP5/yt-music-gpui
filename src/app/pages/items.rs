@@ -355,42 +355,6 @@ impl RenderOnce for CreditLine {
 const EXPLICIT_MARK: f32 = 16.;
 const EXPLICIT_GAP: f32 = 4.;
 
-/// The drawn widths of a byline's columns, and of the marks and gaps around them.
-#[derive(Default)]
-struct ColumnWidths {
-    columns: Vec<Pixels>,
-    fixed: Pixels,
-}
-
-impl ColumnWidths {
-    /// Whether the first column is whole in a line `available` wide, where each column may take
-    /// an equal share and what the others leave.
-    fn first_fits(&self, available: Pixels) -> bool {
-        let Some((first, rest)) = self.columns.split_first() else {
-            return true;
-        };
-        let room = available - self.fixed;
-        let left = rest.iter().fold(room, |left, width| left - *width);
-        *first <= left.max(room / self.columns.len() as f32)
-    }
-}
-
-/// An artist column without the play count that ends it.
-fn without_count(runs: &[CreditRun]) -> Option<&[CreditRun]> {
-    let [
-        artist @ ..,
-        CreditRun::Plain(separator),
-        CreditRun::Plain(count),
-    ] = runs
-    else {
-        return None;
-    };
-    (!artist.is_empty()
-        && separator.trim() == "•"
-        && (count.ends_with(" plays") || count.ends_with(" views")))
-    .then_some(artist)
-}
-
 /// A list row's text column, which the web lays out as one flex item per run: only the
 /// last run can shrink and end in an ellipsis, and the column clips the runs before it.
 /// While a link has keyboard focus it takes priority, so a clipped name comes into view:
@@ -1325,39 +1289,11 @@ impl Music {
     ) -> Stateful<Div> {
         let (line, full, widths) = self.song_columns(columns, explicit, size, window, cx);
         let byline = full_text(div().id("byline").min_w_0(), full, self.theme);
-        let Some((first, rest)) = columns
-            .split_first()
-            .filter(|(_, rest)| !rest.is_empty())
-            .and_then(|(first, rest)| Some((without_count(first)?, rest)))
-        else {
+        let Some(uncounted) = without_play_count(columns) else {
             return byline.child(line);
         };
-        let uncounted: Vec<_> = std::iter::once(first.to_vec())
-            .chain(rest.iter().cloned())
-            .collect();
         let (uncounted, ..) = self.song_columns(&uncounted, explicit, size, window, cx);
-        byline.child(
-            canvas(
-                move |bounds, window, cx| {
-                    let mut line = if widths.first_fits(bounds.size.width) {
-                        line
-                    } else {
-                        uncounted
-                    }
-                    .into_any_element();
-                    line.prepaint_as_root(
-                        bounds.origin,
-                        bounds.size.map(AvailableSpace::Definite),
-                        window,
-                        cx,
-                    );
-                    line
-                },
-                |_, mut line, window, cx| line.paint(window, cx),
-            )
-            .w_full()
-            .h(px(size * 1.2)),
-        )
+        byline.child(whole_play_count(line, uncounted, widths, px(size * 1.2)))
     }
 
     fn song_columns(
@@ -1381,7 +1317,6 @@ impl Music {
             widths.fixed += px(EXPLICIT_MARK + EXPLICIT_GAP);
         }
         let mut line = div()
-            .w_full()
             .min_w_0()
             .flex()
             .items_center()
