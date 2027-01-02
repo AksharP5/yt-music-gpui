@@ -7,10 +7,12 @@ use std::{cell::Cell, io, ptr::null, rc::Rc};
 use windows_sys::{
     Win32::{
         Foundation::{
-            ERROR_CLASS_ALREADY_EXISTS, FALSE, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+            ERROR_CLASS_ALREADY_EXISTS, FALSE, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
         },
+        Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI},
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
                 NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
@@ -24,8 +26,8 @@ use windows_sys::{
                 PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
                 SM_MENUDROPALIGNMENT, SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW,
                 TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-                WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW,
-                WS_OVERLAPPED,
+                USER_DEFAULT_SCREEN_DPI, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE,
+                WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
     },
@@ -50,13 +52,18 @@ pub enum Request {
     Previous,
     Show,
     Quit,
-    /// The notification area is gone, and the icon with it.
-    Lost,
+    /// The icon is gone, or the wrong size after the display's scaling changed.
+    Replace,
 }
 
-/// The icon's pixel size: the shell draws it at the small icon size.
+/// The icon's pixel size: the shell draws it at the small icon size of the main display.
 pub fn size() -> u32 {
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    let (mut dpi, mut vertical) = (USER_DEFAULT_SCREEN_DPI, USER_DEFAULT_SCREEN_DPI);
+    let size = unsafe {
+        let display = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dpi, &mut vertical);
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    };
     u32::try_from(size)
         .ok()
         .filter(|size| *size > 0)
@@ -71,6 +78,7 @@ pub struct NotificationIcon {
 
 struct State {
     data: NOTIFYICONDATAW,
+    size: u32,
     taskbar_created: u32,
     controls: Cell<TrayControls>,
     menu_open: Cell<bool>,
@@ -156,6 +164,7 @@ impl NotificationIcon {
             window,
             state: Rc::new(State {
                 data,
+                size,
                 taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
                 controls: Cell::new(controls),
                 menu_open: Cell::new(false),
@@ -318,12 +327,14 @@ unsafe extern "system" fn procedure(
         SHOW => state.request(Request::Show),
         // Closing the hidden window, as taskkill does, must not orphan the player.
         WM_CLOSE => state.request(Request::Quit),
+        // A window without a size isn't told of a new DPI, but hears that the display changed.
+        WM_DISPLAYCHANGE if state.size != size() => state.request(Request::Replace),
         message if message == state.taskbar_created && message != 0 => {
             // A restarted shell has forgotten the icon. After a DPI change it may not have.
             let shown =
                 state.register() || unsafe { Shell_NotifyIconW(NIM_MODIFY, &state.data) } != FALSE;
             if !shown {
-                state.request(Request::Lost);
+                state.request(Request::Replace);
             }
         }
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
@@ -417,6 +428,18 @@ mod tests {
 
         drop(icon);
         assert!(!show_running());
+
+        let size = size * 2;
+        let pixels = vec![255; size as usize * size as usize * 4];
+        let (requests, received) = async_channel::unbounded();
+        let blurred =
+            NotificationIcon::add(size, &pixels, TrayControls::default(), requests).unwrap();
+        unsafe { SendMessageW(blurred.window, WM_DISPLAYCHANGE, 0, 0) };
+        assert_eq!(
+            received.try_recv(),
+            Ok(Request::Replace),
+            "The icon keeps the size it had before the display's scaling changed"
+        );
     }
 
     #[test]
@@ -428,6 +451,7 @@ mod tests {
         let (requests, _) = async_channel::unbounded();
         let state = State {
             data: NOTIFYICONDATAW::default(),
+            size: 16,
             taskbar_created: 0,
             controls: Cell::new(TrayControls {
                 playing: true,

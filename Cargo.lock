@@ -2211,8 +2211,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1831c6841cd0928c5a7e6ac8c7610cb3eed6e0a2257f62bffab9a12184b8f4f3"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2231,6 +2229,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "smallvec",
+ "unicode-bidi",
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",

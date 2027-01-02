@@ -208,6 +208,58 @@ fn confirmed_playlist_deletion_survives_stale_library_and_guide_replies() -> Res
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn a_late_playlist_reply_keeps_the_search_and_the_page_being_opened() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        let create = |view: &mut Music, window: &mut gpui::Window, cx: &mut Context<Music>| {
+            let session = view.account.as_ref().unwrap().session.clone();
+            let mutation = Mutation::CreatePlaylist {
+                title: "New playlist".into(),
+                description: String::new(),
+                privacy: account::Privacy::Private,
+                initial_video_ids: Vec::new(),
+            };
+            view.account_event(
+                account::Event::Applied {
+                    session,
+                    mutation: Box::new(mutation),
+                    result: Ok(Effect::CreatedPlaylist {
+                        id: "created".into(),
+                        page: Some(Box::default()),
+                    }),
+                    session_rejected: false,
+                },
+                Some(window),
+                cx,
+            );
+            assert_eq!(view.toast.take().unwrap().text, "Playlist created");
+        };
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        reply(view, page(3, false), cx);
+
+        let beta = Route::Browse(BrowseLink::new("VLbeta", "Beta"));
+        view.navigate(beta.clone(), cx);
+        create(view, window, cx);
+        confirm(
+            view,
+            window,
+            Mutation::DeletePlaylist { id: "alpha".into() },
+            cx,
+        );
+        assert!(matches!(
+            &view.pending_navigation,
+            Some(PendingNavigation::Opening(route)) if *route == beta
+        ));
+        reply(view, page(3, false), cx);
+
+        view.open_search(window, cx);
+        create(view, window, cx);
+        assert!(view.search.read(cx).is_open());
+        assert!(view.route == beta);
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn saving_a_playlist_survives_an_older_guide_reply() -> Result<()> {
     check_playlist(|view, window, cx| {
         for save in [true, false] {

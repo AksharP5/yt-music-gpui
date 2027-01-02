@@ -852,7 +852,7 @@ impl Music {
                                 div()
                                     .w_full()
                                     .when(small, |stats| stats.mt(px(-1.)))
-                                    .truncate()
+                                    .one_line()
                                     .child(text!(left_to_right(header.stats))),
                             )
                         }),

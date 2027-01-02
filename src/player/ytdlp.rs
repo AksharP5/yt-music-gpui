@@ -671,7 +671,11 @@ fn bundled_python_command(ytdlp: &Path) -> Option<Command> {
     if std::env::var_os("SSL_CERT_FILE").is_none()
         && let Some(roots) = bundled_roots()
     {
-        command.env("SSL_CERT_FILE", roots);
+        command
+            .env("SSL_CERT_FILE", roots)
+            // Otherwise OpenSSL can't find the file when the path has letters outside the
+            // system's code page, such as a Japanese user name on an English Windows.
+            .env("OPENSSL_WIN32_UTF8", "1");
     }
     Some(command)
 }

@@ -608,7 +608,7 @@ impl Music {
                             .text_size(px(title_size))
                             .line_height(px(title_line))
                             .font_weight(FontWeight::BOLD)
-                            .truncate()
+                            .one_line()
                             .child(ClampedText::single_line(title)),
                     )
                     .child(
@@ -621,7 +621,7 @@ impl Music {
                             .text_size(px(16.))
                             .line_height(px(22.))
                             .text_color(gpui::white().opacity(0.7))
-                            .truncate()
+                            .one_line()
                             .child(ClampedText::single_line(artists)),
                     )
             })

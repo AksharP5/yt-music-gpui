@@ -379,7 +379,7 @@ impl Music {
                     .child(full_text(
                         div()
                             .id("title")
-                            .truncate()
+                            .one_line()
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(ClampedText::single_line(left_to_right(track.title.clone()))),
