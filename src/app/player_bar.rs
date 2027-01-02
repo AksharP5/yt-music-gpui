@@ -473,6 +473,9 @@ impl Music {
             self.start_queue_with_pause(PlaybackQuery::Playlist(target.clone()), false, cx);
             return;
         }
+        if self.replacing_queue() {
+            return;
+        }
         let queue = &mut self.library.queue;
         let upcoming = queue.incomplete
             || queue

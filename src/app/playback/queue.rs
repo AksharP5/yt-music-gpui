@@ -87,6 +87,7 @@ impl Music {
         cx: &mut Context<Self>,
     ) {
         self.drop_song_link();
+        self.dismiss_order_toast(cx);
         self.library.queue.additions = None;
         let loading = Playback::loading(paused);
         if let Some(resume) = self
@@ -429,6 +430,7 @@ impl Music {
                             };
                         if replaced {
                             self.cancel_queue_drag();
+                            self.dismiss_order_toast(cx);
                             if !fresh && let Some(collection) = &mut collection {
                                 collection.clear_actions();
                             }
@@ -688,6 +690,7 @@ impl Music {
 
     pub(in crate::app) fn replace_page_queue(&mut self, selected: usize, cx: &mut Context<Self>) {
         self.cancel_queue_drag();
+        self.dismiss_order_toast(cx);
         self.pending_advance = None;
         self.reset_radio();
         self.now_playing = None;
@@ -992,6 +995,7 @@ impl Music {
         match section {
             ChipSection::Queue => {
                 self.cancel_queue_drag();
+                self.dismiss_order_toast(cx);
                 self.library.queue.replace_upcoming(upcoming.to_vec());
                 self.queue_source
                     .attach_watch(&mut self.library.queue, &watch, session);
@@ -1020,6 +1024,7 @@ impl Music {
     }
 
     pub(in crate::app) fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_order_toast(cx);
         self.close_player_page();
         self.stop_playback(cx);
         self.queue_source.cancel();
@@ -1126,7 +1131,7 @@ impl Music {
             })
     }
 
-    fn replacing_queue(&self) -> bool {
+    pub(in crate::app) fn replacing_queue(&self) -> bool {
         self.pending_playback_query()
             .is_some_and(PlaybackQuery::replaces_queue)
     }
