@@ -279,15 +279,34 @@ pub(in crate::app) struct Screen {
     pub visible_bounds: Bounds<Pixels>,
 }
 
+/// The display a saved window was on. Windows can number a monitor anew when it is plugged in
+/// again, so there the window's place tells when no display has its name.
+pub(in crate::app) fn saved_screen<'a>(
+    saved: &SavedWindow,
+    screens: &'a [Screen],
+) -> Option<&'a Screen> {
+    let named = screens
+        .iter()
+        .find(|screen| saved.display.as_ref() == Some(&screen.uuid));
+    if cfg!(windows) {
+        let center = saved.bounds.center();
+        named.or_else(|| {
+            screens
+                .iter()
+                .find(|screen| screen.bounds.contains(&center))
+        })
+    } else {
+        named
+    }
+}
+
 /// The saved window on its display, or `None` when that display is gone or the window's center
 /// is off it. Where the window is larger than the display now is, it fills the display.
 pub(in crate::app) fn reopened_window(
     saved: &SavedWindow,
     screens: &[Screen],
 ) -> Option<(DisplayId, WindowBounds)> {
-    let screen = screens
-        .iter()
-        .find(|screen| saved.display.as_ref() == Some(&screen.uuid))?;
+    let screen = saved_screen(saved, screens)?;
     let visible = screen.visible_bounds;
     let Bounds { mut origin, size } = saved.bounds;
     if size.width > visible.size.width {

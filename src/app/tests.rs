@@ -826,8 +826,19 @@ fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
             WindowBounds::Windowed(at(140., minimum, 700.))
         ))
     );
+    // Windows can give the same monitor another name when it is plugged in again.
+    let by_place = cfg!(windows).then(|| {
+        (
+            DisplayId::new(1),
+            WindowBounds::Windowed(at(140., 1100., 720.)),
+        )
+    });
     assert_eq!(
         reopened_window(&saved("unplugged", 140., 1100., 720., false), &screens),
+        by_place
+    );
+    assert_eq!(
+        reopened_window(&saved("unplugged", 9000., 1100., 720., false), &screens),
         None
     );
     assert_eq!(
@@ -838,7 +849,7 @@ fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
         display: None,
         ..saved("laptop", 140., 1100., 720., false)
     };
-    assert_eq!(reopened_window(&unknown_display, &screens), None);
+    assert_eq!(reopened_window(&unknown_display, &screens), by_place);
 }
 
 #[test]
