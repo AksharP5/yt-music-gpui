@@ -93,18 +93,19 @@ enum KeyringLookup {
 }
 
 #[cfg(unix)]
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+#[cfg(unix)]
 impl KeyringLookup {
     #[cfg(target_os = "linux")]
     fn run(command: &mut Command, operation: &Operation) -> Result<Self> {
         match AccountProcess::output(command, Some(operation), Duration::from_secs(30)) {
             Ok(output) => Ok(Self::from_secret_tool(&output)),
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                Ok(Self::Failed)
-            }
+            Err(error) if is_not_found(&error) => Ok(Self::Failed),
             Err(error) => Err(error),
         }
     }
@@ -132,7 +133,7 @@ impl std::fmt::Display for RejectedSession {
 
 impl std::error::Error for RejectedSession {}
 
-/// No Secret Service answers on the session bus, so nothing can be saved in a keyring.
+/// No Secret Service or secret-tool is available, so nothing can be saved in a keyring.
 #[derive(Debug)]
 pub(crate) struct KeyringUnavailable;
 
@@ -644,6 +645,11 @@ fn write_fallback_session(directory: &Path, value: &[u8]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn store_in_keyring(value: &[u8]) -> Result<()> {
+    store_in_keyring_with(Path::new("/usr/bin/secret-tool"), value)
+}
+
+#[cfg(target_os = "linux")]
+fn store_in_keyring_with(program: &Path, value: &[u8]) -> Result<()> {
     ensure!(
         value.len() <= KEYRING_BYTES,
         "The account session exceeds the desktop keyring helper's storage limit"
@@ -651,12 +657,16 @@ fn store_in_keyring(value: &[u8]) -> Result<()> {
     // A RAM stdin file cannot block on a full pipe while the keyring is locked.
     let mut input = sealed_file(value)?;
     input.rewind()?;
-    let mut command = Command::new("/usr/bin/secret-tool");
+    let mut command = Command::new(program);
     command
         .args(["store", "--label=YouTube Music GPUI"])
         .args(KEYRING_ATTRIBUTES)
         .stdin(Stdio::from(input));
-    let output = AccountProcess::output(&mut command, None, Duration::from_secs(30))?;
+    let output = match AccountProcess::output(&mut command, None, Duration::from_secs(30)) {
+        Ok(output) => output,
+        Err(error) if is_not_found(&error) => return Err(KeyringUnavailable.into()),
+        Err(error) => return Err(error),
+    };
     if secret_service_missing(&output) {
         return Err(KeyringUnavailable.into());
     }
@@ -802,9 +812,7 @@ fn finish_disconnect(directory: Option<&Path>, cleared: Result<()>) -> Result<()
     let Err(error) = cleared else {
         return forget_saved(directory);
     };
-    let tool_missing = error
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let tool_missing = is_not_found(&error);
     let service_missing = error.is::<KeyringUnavailable>();
     // Then only the marker tells whether the keyring may hold an account.
     if (tool_missing || service_missing) && matches!(directory.join(MARKER).try_exists(), Ok(false))
@@ -1237,11 +1245,6 @@ impl BrowserProfile {
             Readable(BrowserProfile),
         }
         ensure!(ACCOUNT_LOGIN_ENABLED, "Account connection is unavailable");
-        #[cfg(target_os = "linux")]
-        ensure!(
-            Path::new("/usr/bin/secret-tool").is_file(),
-            "Account connection requires the desktop OS keyring"
-        );
         let browser = match chosen {
             Some(offer) => offer.handler.clone(),
             None => default_browser(operation)?,
@@ -2254,6 +2257,32 @@ mod tests {
             error
                 .to_string()
                 .contains("exceeds the desktop keyring helper's storage limit")
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn missing_secret_tool_reports_unavailable_keyring_and_renews_session_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SESSION_FILE);
+        let save = |cookie| {
+            session(cookie).save_to(Some(directory.path()), |value| {
+                store_in_keyring_with(Path::new("/nonexistent/secret-tool"), value)
+            })
+        };
+
+        assert!(
+            save("SAPISID=first")
+                .unwrap_err()
+                .is::<KeyringUnavailable>()
+        );
+        assert!(!path.exists());
+
+        write_session_file(&path, &session("SAPISID=previous").saved_value().unwrap()).unwrap();
+        save("SAPISID=renewed").unwrap();
+        assert_eq!(
+            read_session_file(&path).unwrap().unwrap().cookie,
+            "SAPISID=renewed"
         );
     }
     #[cfg(unix)]
