@@ -1226,7 +1226,11 @@ pub struct BrowserOffer {
 }
 
 #[cfg(target_os = "linux")]
-const FIREFOX_DESKTOPS: [&str; 2] = ["firefox.desktop", "org.mozilla.firefox.desktop"];
+const FIREFOX_DESKTOPS: [&str; 3] = [
+    "firefox.desktop",
+    "firefox-esr.desktop",
+    "org.mozilla.firefox.desktop",
+];
 
 impl BrowserProfile {
     /// Opens the configured profile for an explicit sign-in request.

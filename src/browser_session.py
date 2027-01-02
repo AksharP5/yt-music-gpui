@@ -91,7 +91,9 @@ NATIVE_FIREFOX = (
     "/usr/bin/firefox",
     "/usr/lib/firefox/firefox",
     "/usr/lib64/firefox/firefox",
+    "/usr/lib64/firefox/firefox.sh",
     "/opt/firefox/firefox",
+    "/usr/lib/firefox-esr/firefox-esr",
 )
 FIREFOX_TARBALL_LINK = "/usr/local/bin/firefox"
 FLATPAK = "/usr/bin/flatpak"
@@ -173,7 +175,7 @@ def ardia_root(home: Path, earlier: Path) -> Path:
 
 def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict:
     """Validate the default profile, then open the URI with the resolved Firefox entry."""
-    if desktop not in ("firefox.desktop", f"{FIREFOX_APP}.desktop"):
+    if desktop not in ("firefox.desktop", "firefox-esr.desktop", f"{FIREFOX_APP}.desktop"):
         raise ValueError(UNSUPPORTED_FIREFOX)
     try:
         import gi
@@ -249,7 +251,7 @@ def firefox_launcher(app, desktop: str) -> str | None:
     command = app.get_string("Exec") or ""
     marker = app.get_string("X-Flatpak")
     if marker is None and not app.has_key("X-Flatpak"):
-        for executable in ("firefox", *NATIVE_FIREFOX, FIREFOX_TARBALL_LINK):
+        for executable in ("firefox", "firefox-esr", *NATIVE_FIREFOX, FIREFOX_TARBALL_LINK):
             if command in (f"{executable} %u", f"{executable} %U"):
                 installed = shutil.which(executable)
                 if installed and str(Path(installed).resolve()) in NATIVE_FIREFOX:

@@ -240,6 +240,12 @@ class LinuxLauncherTests(unittest.TestCase):
             self.open("firefox.desktop")
         app.launch_uris_as_manager.assert_not_called()
 
+    def test_debian_firefox_esr_opens_its_own_launcher(self):
+        profile = self.profile(self.native_xdg, "default-esr")
+        app = self.launcher(f"{self.executable('usr/lib/firefox-esr/firefox-esr')} %u")
+        self.assertEqual(self.open("firefox-esr.desktop"), profile)
+        app.launch_uris_as_manager.assert_called_once()
+
     def test_failed_launcher_resolution_never_reads_profile_or_launches(self):
         with unittest.mock.patch.dict(helper, {"firefox_profile": unittest.mock.Mock()}):
             other = self.launcher(self.native_exec)
