@@ -795,11 +795,15 @@ fn the_window_reopens_on_its_display_sized_to_fit_or_centered_without_it() {
         ))
     );
     assert_eq!(
-        reopened_window(&saved("laptop", 0., 2400., 1300., false), &screens),
+        reopened_window(&saved("laptop", -100., 2400., 1300., false), &screens),
         Some((
             DisplayId::new(1),
-            WindowBounds::Windowed(at(0., 1512., 949.))
-        ))
+            WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(33.)),
+                size(px(1512.), px(949.))
+            ))
+        )),
+        "All of a window larger than the display must show"
     );
     // A window opens at the size it is given, below its resize minimum too, so a saved
     // size below it comes back at the minimum: wider on macOS for the window buttons.
