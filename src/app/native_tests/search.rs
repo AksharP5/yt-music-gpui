@@ -1922,6 +1922,32 @@ fn typing_continues_in_search_when_the_window_narrows() -> anyhow::Result<()> {
 }
 
 #[test]
+#[ignore = "requires an isolated native window"]
+fn shift_tab_keeps_the_narrow_search_back_button_mounted() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|_, window, _| window.resize(size(px(850.), px(600.))));
+        ui.frame().await;
+        open_search(ui.window, ui.cx).await;
+        ui.key("shift-tab").await;
+        ui.update(|music, window, cx| {
+            assert!(music.search_open);
+            assert!(music.search.read(cx).has_focus(window, cx));
+            assert!(!music.search.focus_handle(cx).is_focused(window));
+        });
+        ui.key("enter").await;
+        ui.update(|music, _, _| assert!(!music.search_open, "Back must still respond"));
+
+        open_search(ui.window, ui.cx).await;
+        ui.key("shift-tab").await;
+        ui.key("shift-tab").await;
+        ui.update(|music, window, cx| {
+            assert!(!music.search.read(cx).has_focus(window, cx));
+            assert!(!music.search_open, "Leaving Back must fold search");
+        });
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn escape_or_tabbing_out_folds_the_narrow_search_field() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {

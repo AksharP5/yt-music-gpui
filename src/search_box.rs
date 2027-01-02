@@ -110,6 +110,7 @@ pub struct SearchBox {
     back: bool,
     /// The wide box's search icon, a Tab stop of its own before the field as on the web.
     search_focus: FocusHandle,
+    back_focus: FocusHandle,
     clear_focus: FocusHandle,
     artwork: Option<ArtworkLookup>,
     rating: Option<RatingLookup>,
@@ -122,7 +123,7 @@ pub struct SearchBox {
     requested: Option<Instant>,
     /// The request waiting out the rest of THROTTLE; replacing or dropping it cancels it.
     trailing: Option<Task<()>>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<SearchBoxEvent> for SearchBox {}
@@ -167,20 +168,11 @@ impl SearchBox {
                     cx.emit(SearchBoxEvent::Blur);
                 }
             });
+        let back_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         let clear_focus = cx.focus_handle().tab_index(0).tab_stop(true);
-        let blur = cx.on_blur(&focus, window, |view, window, cx| {
-            view.close(cx);
-            // Tiling can deactivate the window without moving focus out of Search.
-            if view.back && !view.has_focus(window, cx) {
-                cx.emit(SearchBoxEvent::Collapse);
-            }
-        });
-        let clear_blur = cx.on_blur(&clear_focus, window, |view, window, cx| {
-            view.close(cx);
-            if view.back && !view.has_focus(window, cx) {
-                cx.emit(SearchBoxEvent::Collapse);
-            }
-        });
+        let blur = cx.on_blur(&focus, window, Self::blur);
+        let back_blur = cx.on_blur(&back_focus, window, Self::blur);
+        let clear_blur = cx.on_blur(&clear_focus, window, Self::blur);
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
                 view.close(cx);
@@ -199,6 +191,7 @@ impl SearchBox {
             open: false,
             back: false,
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            back_focus,
             clear_focus,
             artwork: None,
             rating: None,
@@ -209,7 +202,7 @@ impl SearchBox {
             jobs,
             requested: None,
             trailing: None,
-            _subscriptions: [subscription, blur, clear_blur, activation],
+            _subscriptions: [subscription, blur, back_blur, clear_blur, activation],
         }
     }
 
@@ -242,9 +235,19 @@ impl SearchBox {
             })
     }
 
-    /// Whether the field or its clear button has focus.
+    fn blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(cx);
+        // Tiling can deactivate the window without moving focus out of Search.
+        if self.back && !self.has_focus(window, cx) {
+            cx.emit(SearchBoxEvent::Collapse);
+        }
+    }
+
+    /// Whether the field or its Back or Clear button has focus.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle(cx).is_focused(window) || self.clear_focus.is_focused(window)
+        self.focus_handle(cx).is_focused(window)
+            || self.back_focus.is_focused(window)
+            || self.clear_focus.is_focused(window)
     }
 
     pub fn set_back(&mut self, back: bool, cx: &mut Context<Self>) {
@@ -1282,6 +1285,7 @@ impl Render for SearchBox {
                 view.pl(px(10.)).child(
                     div()
                         .id("search-back")
+                        .track_focus(&self.back_focus)
                         .role(Role::Button)
                         .icon_keyboard_control()
                         .size(px(32.))
