@@ -2086,6 +2086,31 @@ fn playlist_removal_deselects_only_the_removed_copy() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn an_open_song_menu_stays_beside_its_song_when_rows_move() -> Result<()> {
+    use crate::app::{OverlayPlacement, pages::items::track_menu};
+
+    check_two_page_playlist(|view, window, cx| {
+        view.open_item_menu(7, window, cx);
+        view.overlay.as_mut().unwrap().placement = Some(OverlayPlacement::MoreButton(
+            track_menu(7),
+            Default::default(),
+        ));
+        for (edit, row) in [
+            (remove_row("alpha", 2), 6),
+            (move_before("alpha", 20, 0), 7),
+            (remove_row("alpha", 30), 7),
+        ] {
+            confirm(view, window, edit, cx);
+            assert!(
+                view.open_menu_anchor(&track_menu(row)).is_some(),
+                "The menu must be beside row {row}"
+            );
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()> {
     check_cache_window(async |mut ui| {
         let window = ui.window;
