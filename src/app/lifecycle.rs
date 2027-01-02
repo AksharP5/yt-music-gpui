@@ -589,7 +589,7 @@ impl Music {
         self.player_page.drag_pointer = Point::default();
         self.player_page.grab = Point::default();
         self.player_page.autoscrolling = false;
-        self.player_page.media_hovered = false;
+        self.player_page.media_buttons_shown = false;
         self.media_clicked = None;
         self.video_fullscreen = VideoFullscreen::Off;
         self.fullscreen_controls = None;

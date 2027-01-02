@@ -165,6 +165,9 @@ impl Music {
         let (mut cutouts, dimmed) = page.video_covered.clone();
         // Cached parts of the window stay where their last frame drew them.
         cutouts.extend(page.video_clip.borrow().iter().copied());
+        if page.media_buttons_shown {
+            cutouts.extend(page.video_bounds.get().map(media_buttons));
+        }
         if self.player_bar_shown {
             cutouts.extend(page.seek_preview.get());
         }
@@ -190,14 +193,8 @@ impl Music {
     ) -> Stateful<Div> {
         // Above the raised mobile sheet the media is the bar's thumbnail, without controls.
         let thumb = self.media_in_sheet_bar(window);
-        let media = media
-            .group("player-media")
-            .relative()
-            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                view.player_page.media_hovered = *hovered;
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+        let media = media.group("player-media").relative().on_click(cx.listener(
+            move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.focus, cx);
                 let clicked = view
                     .media_clicked
@@ -225,7 +222,8 @@ impl Music {
                     "play"
                 };
                 view.player_page.pulse = Some((Instant::now(), glyph));
-            }));
+            },
+        ));
         if thumb {
             return media;
         }
@@ -394,8 +392,7 @@ impl Music {
         let view = cx.entity().downgrade();
         let paint_view = view.clone();
         let hole = self.player_page.video_bounds.clone();
-        let hovered =
-            self.player_page.media_hovered && !thumb && !self.is_player_fullscreen(window);
+        let has_buttons = !thumb && !self.is_player_fullscreen(window);
         let mut viewport = div()
             .id("video-viewport")
             .relative()
@@ -408,7 +405,7 @@ impl Music {
                         hole.set(Some(bounds));
                         // X11 and Windows draw the video above the window, so they cut these
                         // out of it: what the stacked page has scrolled under the header or
-                        // the player bar, and the buttons on it while they show.
+                        // the player bar.
                         let shown = window.content_mask().bounds;
                         let clip = [
                             Bounds::from_corners(
@@ -421,7 +418,6 @@ impl Music {
                             ),
                         ]
                         .into_iter()
-                        .chain(hovered.then(|| media_buttons(bounds)))
                         .filter(|part| part.size.height > px(0.))
                         .collect();
                         let (ready, deferred) = view
@@ -457,9 +453,17 @@ impl Music {
                         if deferred {
                             window.request_animation_frame();
                         }
-                        ready
+                        (ready, window.insert_hitbox(bounds, HitboxBehavior::Normal))
                     },
-                    move |bounds, ready, window, cx| {
+                    move |bounds, (ready, hitbox), window, cx| {
+                        // Cut the buttons out too, by the same test that shows them.
+                        let shown = has_buttons && hitbox.is_hovered(window);
+                        let _ = paint_view.update(cx, |view, _| {
+                            if view.player_page.media_buttons_shown != shown {
+                                view.player_page.media_buttons_shown = shown;
+                                view.set_video_cutouts(window);
+                            }
+                        });
                         if let Some(view) = paint_view.upgrade()
                             && view
                                 .read(cx)
