@@ -135,6 +135,19 @@ impl UpNextLayout {
     fn autoplay_stop(self, index: usize) -> usize {
         self.queued * 2 + self.chips + index
     }
+
+    /// Where a stop is once the first `taken` autoplay songs have left, the last of
+    /// them for the end of the queue.
+    fn stop_after_autoplay(self, stop: usize, taken: usize) -> Option<usize> {
+        let first_song = self.autoplay_stop(0);
+        match stop.checked_sub(first_song) {
+            None if stop < self.queued * 2 => Some(stop),
+            None => Some(stop + 2),
+            Some(song) if song + 1 < taken => None,
+            Some(song) if song + 1 == taken => Some(self.queued * 2),
+            Some(_) => Some(stop + 2 - taken),
+        }
+    }
 }
 
 /// Wrapped queue headers and errors can change height as the window resizes.
@@ -173,6 +186,15 @@ impl Music {
                     .queue
                     .current()
                     .is_some_and(|track| track.details.episode.is_none()),
+        }
+    }
+
+    /// Keeps the keyboard on its control when an autoplay song has joined the queue.
+    pub(in crate::app) fn follow_autoplay_focus(&mut self, before: UpNextLayout) {
+        let taken = before.autoplay - self.autoplay_tracks.len();
+        if taken > 0 {
+            self.queue_focus
+                .rekey(|stop| before.stop_after_autoplay(stop, taken));
         }
     }
 

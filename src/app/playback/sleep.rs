@@ -1,6 +1,6 @@
 //! The sleep timer, which pauses after a while or stops when the current track ends.
 
-use super::*;
+use super::{outage::waited, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum SleepChoice {
@@ -57,6 +57,15 @@ impl Music {
     }
 
     pub(in crate::app) fn set_sleep_timer(&mut self, choice: SleepChoice, cx: &mut Context<Self>) {
+        self.sleep_timer_from(choice, SystemTime::now(), cx);
+    }
+
+    pub(in crate::app) fn sleep_timer_from(
+        &mut self,
+        choice: SleepChoice,
+        since: SystemTime,
+        cx: &mut Context<Self>,
+    ) {
         self.sleep_timer = match choice {
             SleepChoice::Off => None,
             SleepChoice::EndOfTrack => Some(SleepTimer {
@@ -68,11 +77,17 @@ impl Music {
                 choice,
                 minutes_left: minutes,
                 _countdown: Some(cx.spawn(async move |view, cx| {
-                    for minutes_left in (0..minutes).rev() {
-                        cx.background_executor()
-                            .timer(Duration::from_secs(60))
-                            .await;
-                        let _ = view.update(cx, |view, cx| view.sleep_minute(minutes_left, cx));
+                    let total = Duration::from_secs(minutes * 60);
+                    let mut shown = minutes;
+                    while shown > 0 {
+                        let left = total.saturating_sub(waited(since));
+                        let minutes_left = (left.as_secs_f64() / 60.).ceil() as u64;
+                        if minutes_left != shown {
+                            shown = minutes_left;
+                            let _ = view.update(cx, |view, cx| view.sleep_minute(shown, cx));
+                        }
+                        let check = left.min(Duration::from_secs(5));
+                        cx.background_executor().timer(check).await;
                     }
                 })),
             }),

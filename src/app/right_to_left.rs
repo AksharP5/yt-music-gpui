@@ -282,11 +282,45 @@ pub(super) fn end_with_ellipsis(
     const ELLIPSIS: &str = "…";
     let room = width - ReadingWidths::new(ELLIPSIS, style, window).before(ELLIPSIS.len());
     let widths = ReadingWidths::new(line, style, window);
-    let fitting = line
+    let mut ends: Vec<_> = line
         .grapheme_indices(true)
         .map(|(index, letter)| index + letter.len())
         .take_while(|end| widths.before(*end) <= room)
-        .last()
-        .unwrap_or(0);
-    format!("{}{ELLIPSIS}", line.get(..fitting).unwrap_or(line))
+        .collect();
+    loop {
+        let kept = ends.pop().unwrap_or(0);
+        let cut = format!("{}{ELLIPSIS}", line.get(..kept).unwrap_or(line));
+        // A letter can be wider once it is the last, mostly in Arabic, where it then no
+        // longer joins the next one.
+        if kept == 0 || ReadingWidths::new(&cut, style, window).before(cut.len()) <= width {
+            return cut;
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use gpui::{FontRun, font, px};
+
+    #[test]
+    fn hebrew_is_drawn_from_right_to_left() {
+        let text_system = gpui_platform::current_platform(false).text_system();
+        let font_id = text_system.font_id(&font("Segoe UI")).unwrap();
+        for (text, seen) in [
+            ("2024 שלום", vec![11, 9, 7, 5, 4, 0, 1, 2, 3]),
+            ("ab שלום", vec![0, 1, 2, 9, 7, 5, 3]),
+        ] {
+            let run = FontRun {
+                len: text.len(),
+                font_id,
+            };
+            let line = text_system.layout_line(text, px(16.), &[run]);
+            let glyphs = line.runs.iter().flat_map(|run| &run.glyphs);
+            let (order, edges): (Vec<_>, Vec<_>) =
+                glyphs.map(|glyph| (glyph.index, glyph.position.x)).unzip();
+            assert_eq!(order, seen, "{text}");
+            assert!(edges.is_sorted(), "{text}: {edges:?}");
+            assert!(edges.iter().all(|edge| (px(0.)..line.width).contains(edge)));
+        }
+    }
 }
