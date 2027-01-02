@@ -1622,8 +1622,17 @@ impl Music {
                     *chosen = listed.clone();
                     self.save_preferences();
                 }
+                let had_error = self.error.clone();
                 self.sync_audio_device();
-                if !matches!(self.overlay_kind(), Some(Overlay::Settings)) {
+                if self.error == had_error
+                    && !matches!(
+                        self.overlay_kind(),
+                        Some(
+                            Overlay::Settings
+                                | Overlay::SettingChoices(SettingMenu::AudioDevice, ..)
+                        )
+                    )
+                {
                     return;
                 }
             }
