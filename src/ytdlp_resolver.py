@@ -4,10 +4,7 @@ import contextlib
 import io
 import json
 import sys
-
-# A standalone yt-dlp zipapp carries its own package. For script installs this
-# entry is ignored and the shebang's interpreter supplies the installed package.
-sys.path.insert(0, sys.argv.pop(1))
+import time
 
 
 def remember_player_scripts(ydl):
@@ -145,17 +142,26 @@ def report_player_response(ydl):
 
 
 SESSION_RETRIES = 2
+SESSION_VERIFY_TTL = 15 * 60
 
 
-def refuses(ydl, urls):
+def refuses(ydl, urls, *, now=time.monotonic):
     """Whether YouTube serves this guest session only the start of the stream.
 
     It does so for some sessions and most songs, so ask for the last byte.
+    Once a guest session passes a real Range probe, skip re-probing until
+    SESSION_VERIFY_TTL elapses or replace_guest_session resets it.
     """
     from urllib.parse import parse_qs, urlsplit
 
     from yt_dlp.networking import Request
     from yt_dlp.networking.exceptions import HTTPError
+
+    verified_at = getattr(ydl, '_guest_verified_at', None)
+    if verified_at is not None:
+        if now() - verified_at < SESSION_VERIFY_TTL:
+            return False
+        ydl._guest_verified_at = None
 
     for url in urls:
         length = parse_qs(urlsplit(url).query).get('clen')
@@ -163,93 +169,112 @@ def refuses(ydl, urls):
             continue
         try:
             last = int(length[0]) - 1
+        except ValueError:
+            continue
+        if last < 0:
+            continue
+        try:
             ydl.urlopen(Request(url, headers={'Range': f'bytes={last}-{last}'}, extensions={'timeout': 1})).close()
         except HTTPError as error:
-            return error.status == 403
+            if error.status == 403:
+                ydl._guest_verified_at = None
+                return True
+            return False
         except Exception:
-            pass  # Any other failure is the player's to report.
+            return False  # Any other failure is the player's to report.
+        ydl._guest_verified_at = now()
         return False
     return False
 
 
 def replace_guest_session(ydl):
+    ydl._guest_verified_at = None
     ydl.cookiejar.clear()
     for extractor in ydl._ies_instances.values():
         extractor._ready = False  # Sets its consent and language cookies again.
 
 
-protocol = sys.stdout
-output = io.StringIO()
-with contextlib.redirect_stdout(output):
-    import yt_dlp
-    from yt_dlp.globals import plugin_dirs
-    from yt_dlp.networking.exceptions import TransportError
-    from yt_dlp.plugins import load_all_plugins
-    from yt_dlp.utils import DownloadError, ExtractorError
+def main():
+    # A standalone yt-dlp zipapp carries its own package. For script installs this
+    # entry is ignored and the shebang's interpreter supplies the installed package.
+    sys.path.insert(0, sys.argv.pop(1))
 
-    def extract(ydl, player_response, request, signed_in):
-        output.seek(0)
-        output.truncate()
-        ydl.params['format'] = request['format']
-        ydl.format_selector = ydl.build_format_selector(request['format'])
-        # A failed download must not poison later requests on this instance.
-        ydl._download_retcode = 0
-        failure = None
-        try:
-            status = ydl.download([request['url']])
-            urls = output.getvalue().splitlines()
-            if status != 0 or not urls:
-                urls = None
-        except DownloadError as error:
-            # Extractor diagnostics can contain cookies and signed URLs.
-            urls = None
-            cause = error.exc_info[1] if error.exc_info else None
-            if isinstance(cause, ExtractorError):
-                cause = cause.cause
-            message = str(error).lower()
-            if isinstance(cause, TransportError):
-                failure = 'connection'
-            # yt-dlp can't pass a guest through these checks. Only the verdict leaves.
-            elif not signed_in and 'confirm your age' in message:
-                failure = 'age'
-            elif not signed_in and 'not a bot' in message:
-                failure = 'bot'
-        except Exception:
-            urls = None
-        # Always called, so one request's responses never reach the next.
-        details = player_response()
-        if urls:
-            return {'urls': urls, **details}
-        return {'urls': None, 'failure': failure}
+    protocol = sys.stdout
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        import yt_dlp
+        from yt_dlp.globals import plugin_dirs
+        from yt_dlp.networking.exceptions import TransportError
+        from yt_dlp.plugins import load_all_plugins
+        from yt_dlp.utils import DownloadError, ExtractorError
 
-    parsed = yt_dlp.parse_options(sys.argv[1:])
-    # Each request has one URL. Keep the exception so we can classify its cause.
-    parsed.ydl_opts['ignoreerrors'] = False
-    # Match the CLI initialization order.
-    plugin_dirs.value = parsed.options.plugin_dirs
-    load_all_plugins()
-    with yt_dlp.YoutubeDL(parsed.ydl_opts) as ydl:
-        remember_player_scripts(ydl)
-        player_response = report_player_response(ydl)
-        signed_in = parsed.ydl_opts['allowed_extractors'] == ['^ytmusicaccount$']
-        if signed_in:
-            if (set(ydl._ies) != {'YtMusicAccount'}
-                    or ydl.get_info_extractor('YtMusicAccount').IE_NAME != 'ytmusicaccount'):
-                raise RuntimeError('Account extractor is unavailable')
-            # Its credentials arrive on stdin ahead of every request.
-            ydl.get_info_extractor('YtMusicAccount')._account
-        protocol.write('{"ready":true}\n')
-        protocol.flush()
-        for line in sys.stdin:
+        def extract(ydl, player_response, request, signed_in):
+            output.seek(0)
+            output.truncate()
+            ydl.params['format'] = request['format']
+            ydl.format_selector = ydl.build_format_selector(request['format'])
+            # A failed download must not poison later requests on this instance.
+            ydl._download_retcode = 0
+            failure = None
             try:
-                request = json.loads(line)
-                response = extract(ydl, player_response, request, signed_in)
-                for _ in range(SESSION_RETRIES):
-                    if signed_in or not response['urls'] or not refuses(ydl, response['urls']):
-                        break
-                    replace_guest_session(ydl)
-                    response = extract(ydl, player_response, request, signed_in)
+                status = ydl.download([request['url']])
+                urls = output.getvalue().splitlines()
+                if status != 0 or not urls:
+                    urls = None
+            except DownloadError as error:
+                # Extractor diagnostics can contain cookies and signed URLs.
+                urls = None
+                cause = error.exc_info[1] if error.exc_info else None
+                if isinstance(cause, ExtractorError):
+                    cause = cause.cause
+                message = str(error).lower()
+                if isinstance(cause, TransportError):
+                    failure = 'connection'
+                # yt-dlp can't pass a guest through these checks. Only the verdict leaves.
+                elif not signed_in and 'confirm your age' in message:
+                    failure = 'age'
+                elif not signed_in and 'not a bot' in message:
+                    failure = 'bot'
             except Exception:
-                response = {'urls': None}
-            protocol.write(json.dumps(response) + '\n')
+                urls = None
+            # Always called, so one request's responses never reach the next.
+            details = player_response()
+            if urls:
+                return {'urls': urls, **details}
+            return {'urls': None, 'failure': failure}
+
+        parsed = yt_dlp.parse_options(sys.argv[1:])
+        # Each request has one URL. Keep the exception so we can classify its cause.
+        parsed.ydl_opts['ignoreerrors'] = False
+        # Match the CLI initialization order.
+        plugin_dirs.value = parsed.options.plugin_dirs
+        load_all_plugins()
+        with yt_dlp.YoutubeDL(parsed.ydl_opts) as ydl:
+            remember_player_scripts(ydl)
+            player_response = report_player_response(ydl)
+            signed_in = parsed.ydl_opts['allowed_extractors'] == ['^ytmusicaccount$']
+            if signed_in:
+                if (set(ydl._ies) != {'YtMusicAccount'}
+                        or ydl.get_info_extractor('YtMusicAccount').IE_NAME != 'ytmusicaccount'):
+                    raise RuntimeError('Account extractor is unavailable')
+                # Its credentials arrive on stdin ahead of every request.
+                ydl.get_info_extractor('YtMusicAccount')._account
+            protocol.write('{"ready":true}\n')
             protocol.flush()
+            for line in sys.stdin:
+                try:
+                    request = json.loads(line)
+                    response = extract(ydl, player_response, request, signed_in)
+                    for _ in range(SESSION_RETRIES):
+                        if signed_in or not response['urls'] or not refuses(ydl, response['urls']):
+                            break
+                        replace_guest_session(ydl)
+                        response = extract(ydl, player_response, request, signed_in)
+                except Exception:
+                    response = {'urls': None}
+                protocol.write(json.dumps(response) + '\n')
+                protocol.flush()
+
+
+if __name__ == '__main__':
+    main()
