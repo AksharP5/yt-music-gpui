@@ -48,10 +48,11 @@ Guest mode plays music, videos and podcasts. To sync your library and edit playl
 
 | Platform | Supported browsers |
 | --- | --- |
-| Linux and macOS | Firefox, Zen, Chromium, Google Chrome, Brave, Helium, Ardia |
+| Linux | Firefox, Zen, LibreWolf, Chromium, Google Chrome, Brave, Vivaldi, Microsoft Edge, Helium, Ardia |
+| macOS | Firefox, Zen, Chromium, Google Chrome, Brave, Helium, Ardia |
 | Windows | Firefox, Zen, Chromium, Helium |
 
-On Linux, the Snap and Flatpak builds of Firefox, Chromium and Brave and the Flatpak build of Google Chrome work too.
+On Linux, Snap builds of Firefox, Chromium and Brave work too, as do Flatpak builds of all of these except Helium and Ardia.
 
 On Windows, close Chromium or Helium before returning. If the app is still waiting, choose **Check sign-in**.
 

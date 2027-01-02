@@ -26,6 +26,8 @@ CHROMIUM = {
                  "chromium", "chromium"),
     "Google Chrome": (("google-chrome.desktop", "com.google.Chrome.desktop"), "google-chrome", "chrome"),
     "Brave": (("brave-browser.desktop", "com.brave.Browser.desktop"), "BraveSoftware/Brave-Browser", "brave"),
+    "Vivaldi": (("vivaldi-stable.desktop", "com.vivaldi.Vivaldi.desktop"), "vivaldi", "chrome"),
+    "Microsoft Edge": (("microsoft-edge.desktop", "com.microsoft.Edge.desktop"), "microsoft-edge", "chromium"),
     # Helium and Ardia keep Chromium's unbranded Safe Storage item.
     "Ardia": (("ardia.desktop",), "ardia", "chromium"),
     "Helium": (("helium.desktop", "net.imput.helium.desktop"), "net.imput.helium", "chromium"),
@@ -56,6 +58,7 @@ WINDOWS_CHROMIUM = {
 }
 # Zen registers Firefox's ProgIDs, so the program tells them apart: (browser, profile root under %APPDATA%).
 WINDOWS_FIREFOX = {"firefox.exe": ("Firefox", "Mozilla/Firefox"), "zen.exe": ("Zen", "zen")}
+FIREFOX = ("Firefox", "Zen", "LibreWolf")
 UNAMBIGUOUS = "The browser has no unambiguous default profile. Set its default profile and retry."
 # Fixed paths, so a program earlier on PATH never receives the browser's key.
 SECRET_TOOL = "/usr/bin/secret-tool"
@@ -79,7 +82,10 @@ IN_USE = ("{browser} keeps its sign-in locked while it's open. "
           "Close every {browser} window, then try again.")
 UNSUPPORTED = ("Your default browser is not supported for sign-in. Close this dialog to keep listening, "
                "or change your default browser before trying again.\n\n"
-               "Supported browsers: Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia.")
+               "Supported browsers: " + (
+                   "Zen, Firefox, Chromium, Google Chrome, Brave" if sys.platform == "darwin" else
+                   "Zen, Firefox, LibreWolf, Chromium, Google Chrome, Brave, Vivaldi, Microsoft Edge"
+               ) + ", Helium and Ardia.")
 FIREFOX_APP = "org.mozilla.firefox"
 NATIVE_FIREFOX = (
     "/usr/bin/firefox",
@@ -112,6 +118,9 @@ def default_profile(desktop, home, config):
         or is_generated_aur_zen_launcher(desktop, home)
     ):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
+    if desktop in ("librewolf.desktop", "io.gitlab.librewolf-community.desktop"):
+        config = app_config(desktop, home, config)
+        return firefox_profile("LibreWolf", (config / "librewolf/librewolf", home / ".librewolf"))
     if desktop in SNAPS:
         browser, directory = SNAPS[desktop]
         root = home / "snap" / directory
@@ -355,7 +364,7 @@ def macos_profile(bundle, support):
     if bundle not in MACOS:
         raise ValueError(UNSUPPORTED)
     browser, directory = MACOS[bundle]
-    if browser in ("Zen", "Firefox"):
+    if browser in FIREFOX:
         return firefox_profile(browser, (support / directory,))
     return chromium_profile(browser, support / directory)
 
@@ -837,9 +846,9 @@ def snapshot_database(database, destination):
 
 def youtube_cookies(browser, profile, snapshot):
     profile = Path(profile)
-    if browser in ("Zen", "Firefox"):
+    if browser in FIREFOX:
         database, read = profile / "cookies.sqlite", read_firefox_cookies
-    elif browser in CHROMIUM or (sys.platform == "win32" and browser == "Microsoft Edge"):
+    elif browser in CHROMIUM:
         # Chromium 96 moved the database into Network/; some builds still use the profile root.
         database = profile / "Network/Cookies"
         if not database.exists():

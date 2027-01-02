@@ -68,6 +68,8 @@ fn help(account_login: bool) -> String {
     }
     let browsers = if cfg!(windows) {
         "Firefox, Zen, Chromium and Helium"
+    } else if cfg!(target_os = "linux") {
+        "Zen, Firefox, LibreWolf, Chromium, Google Chrome, Brave, Vivaldi, Microsoft Edge, Helium and Ardia"
     } else {
         "Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia"
     };
