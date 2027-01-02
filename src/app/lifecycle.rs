@@ -168,9 +168,11 @@ pub(in crate::app) fn open(
             }
             cx.remove_global::<Running>();
         }
-        // This waits while a new version is being copied, so it comes after saving.
+        // Wait while a new version is being copied or swapped, before the quit timer starts.
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         updates::finish_staged_update();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        std::mem::forget(updates::finish_staged_update());
         shutdown::limit_quitting(QUIT_LIMIT);
         async {}
     })

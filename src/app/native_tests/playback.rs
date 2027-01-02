@@ -893,6 +893,54 @@ fn quitting_between_position_samples_saves_the_running_clock() -> Result<()> {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[ignore = "requires an isolated desktop; synthetic update swap lock only"]
+fn quitting_waits_for_linux_file_swap_before_quit_timeout() -> Result<()> {
+    use crate::{
+        app::{CatalogRequests, lifecycle},
+        player::record_play_requests,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let mark = finished.clone();
+    let (started_tx, started_rx) = mpsc::channel();
+    let swap = std::thread::spawn(move || {
+        let _replacing = crate::updates::finish_staged_update();
+        let _ = started_tx.send(());
+        std::thread::sleep(Duration::from_millis(250));
+        mark.store(true, Ordering::SeqCst);
+    });
+    started_rx.recv().context("swap lock did not start")?;
+
+    super::run_window_test("Quit during Linux update swap", None, |cx| {
+        let (player, _requests) = record_play_requests();
+        lifecycle::open(cx, |window, cx| {
+            Music::new_with_workers(
+                Startup::Guest,
+                window,
+                cx,
+                |_| Ok(player),
+                crate::account::start,
+                |_| CatalogRequests::new(),
+            )
+        })
+        .unwrap();
+        cx.spawn(async move |_| {})
+    })?;
+    ensure!(
+        finished.load(Ordering::SeqCst),
+        "quitting returned before the in-flight Linux update finished replacing files"
+    );
+    swap.join().ok();
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an isolated desktop; synthetic player startup failure"]
 fn play_after_navigation_shows_why_the_player_could_not_start() -> Result<()> {
     use crate::app::{CatalogRequests, lifecycle};
