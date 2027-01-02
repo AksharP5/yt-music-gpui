@@ -381,7 +381,7 @@ pub(super) fn run(
         actor.state.write_seek(&mut actor.connection)?;
         actor.stop_after_failure()?;
         actor.state.sync_loaded_file(&mut actor.connection)?;
-        let stats_due = actor.read_stats();
+        let stats_due = actor.read_stats()?;
         let trim_due = actor.release_video_memory();
         let video_due = actor.check_video()?;
         let sound_due = actor.reconnect_sound()?;
@@ -1318,29 +1318,43 @@ impl Actor<'_> {
 
     /// Reads Stats for nerds once a second, and at once when another track loads, so
     /// the panel never shows the last song's values for long.
-    fn read_stats(&mut self) -> Option<Instant> {
-        let poll = self.stats.as_mut()?;
+    fn read_stats(&mut self) -> Result<Option<Instant>> {
+        let Some(poll) = self.stats.as_mut() else {
+            return Ok(None);
+        };
         let track = self.state.loaded_track();
         let changed = track != poll.track;
         poll.track = track;
         // A new load wakes the actor. There's nothing to poll while stopped.
-        let track_id = track?;
+        let Some(track_id) = track else {
+            return Ok(None);
+        };
         let now = Instant::now();
         if !changed && now < poll.due {
-            return Some(poll.due);
+            return Ok(Some(poll.due));
         }
         poll.due = now + STATS_INTERVAL;
+        let due = poll.due;
         let stats = PlaybackStats::read(track_id, |name| {
+            if self.state.stop_on_failure || self.state.loaded_track() != Some(track_id) {
+                return None;
+            }
             self.connection
                 .request(json!(["get_property", name]), |value| {
                     self.state.message(value, self.events)
                 })
                 .ok()
         });
-        let _ = self
-            .events
-            .send_blocking(PlayerEvent::Stats(Box::new(stats)));
-        Some(poll.due)
+        if self.state.stop_on_failure {
+            self.stop_after_failure()?;
+            return Ok(None);
+        }
+        if self.state.loaded_track() == Some(track_id) {
+            let _ = self
+                .events
+                .send_blocking(PlayerEvent::Stats(Box::new(stats)));
+        }
+        Ok(Some(due))
     }
 
     #[cfg(target_os = "linux")]
@@ -2048,7 +2062,7 @@ pub(super) mod tests {
             actor.state.loaded = true;
         };
         load(&mut actor, 1);
-        assert!(actor.read_stats().is_none());
+        assert!(actor.read_stats().unwrap().is_none());
         assert!(drain_socket_commands(&mut mpv).is_empty());
 
         actor.stats = Some(StatsPoll {
@@ -2069,13 +2083,16 @@ pub(super) mod tests {
                     }
                 }
             });
-            let due = actor.read_stats().expect("keep sampling the loaded track");
-            assert_eq!(actor.read_stats(), Some(due));
+            let due = actor
+                .read_stats()
+                .unwrap()
+                .expect("keep sampling the loaded track");
+            assert_eq!(actor.read_stats().unwrap(), Some(due));
             load(&mut actor, 2);
-            assert!(actor.read_stats().is_some());
+            assert!(actor.read_stats().unwrap().is_some());
             responder.join().unwrap();
             actor.state.loaded = false;
-            assert!(actor.read_stats().is_none(), "no timer after Stop");
+            assert!(actor.read_stats().unwrap().is_none(), "no timer after Stop");
         });
         assert!(drain_socket_commands(&mut mpv).is_empty());
         let readings: Vec<_> = std::iter::from_fn(|| received.try_recv().ok())
@@ -3003,5 +3020,107 @@ pub(super) mod tests {
             assert_eq!(actor.state.desired, Some(2));
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn stats_poll_stops_mpv_and_clears_failed_playback_when_track_errors_mid_read() {
+        let (client, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (commands, _) = command_channel().unwrap();
+        let (events, received) = async_channel::unbounded();
+        let resolver = StreamResolver::new(Path::new("unused"), None, None);
+        let mut actor = test_actor(
+            MpvConnection::new(client),
+            resolver,
+            &commands.wake,
+            &events,
+            Path::new("unused"),
+        );
+        actor.state.desired = Some(1);
+        actor.state.current = Some(1);
+        actor.state.loaded = true;
+        actor.state.file_active = true;
+        actor.state.entries.insert(10, 1);
+        actor.state.entries.insert(11, 2);
+        actor.state.upcoming = Some(2);
+        let key = StreamKey {
+            url: "https://music.youtube.com/watch?v=upcoming000".into(),
+            quality: AudioQuality::Normal,
+            video: None,
+        };
+        actor.next = NextTrack::Appended {
+            target: PreparedTarget {
+                lane: ResolverLane::Fast,
+                key: key.clone(),
+                track_id: 2,
+                start: 0.,
+                preparing: true,
+            },
+            stream: ResolvedStream {
+                key,
+                url: "https://rr1.googlevideo.com/upcoming".into(),
+                gain_db: 0.,
+                expires: SystemTime::now() + Duration::from_secs(600),
+                available: None,
+                live_audio: None,
+                captions: None,
+            },
+        };
+        actor.stats = Some(StatsPoll {
+            due: Instant::now(),
+            track: None,
+        });
+
+        let server = thread::spawn(move || {
+            // Answer property 1 normally, then deliver an end-file error before replying to property 2.
+            let first = socket_message(&mut mpv);
+            writeln!(
+                mpv,
+                "{}",
+                json!({"request_id": first["request_id"], "error": "success", "data": "opus"})
+            )
+            .unwrap();
+            let second = socket_message(&mut mpv);
+            writeln!(
+                mpv,
+                "{}",
+                json!({"event": "end-file", "playlist_entry_id": 10, "reason": "error"})
+            )
+            .unwrap();
+            writeln!(
+                mpv,
+                "{}",
+                json!({"request_id": second["request_id"], "error": "property unavailable"})
+            )
+            .unwrap();
+            // Actor must clear the playlist and stop mpv immediately instead of polling remaining properties.
+            let clear = socket_message(&mut mpv);
+            let stop = socket_message(&mut mpv);
+            (clear["command"].clone(), stop["command"].clone(), mpv)
+        });
+
+        let due = actor.read_stats().unwrap();
+        let (clear, stop, mut mpv) = server.join().unwrap();
+        assert_eq!(due, None);
+        assert_eq!(clear, json!(["playlist-clear"]));
+        assert_eq!(stop, json!(["stop"]));
+        assert!(matches!(actor.next, NextTrack::None));
+        assert!(drain_socket_commands(&mut mpv).is_empty());
+        let mut saw_failure = false;
+        while let Ok(event) = received.try_recv() {
+            assert!(
+                !matches!(event, PlayerEvent::Stats(_)),
+                "aborted stats poll must not emit partial stats"
+            );
+            saw_failure |= matches!(
+                event,
+                PlayerEvent::StreamInterrupted { track_id: 1, .. }
+                    | PlayerEvent::Error {
+                        track_id: Some(1),
+                        ..
+                    }
+            );
+        }
+        assert!(saw_failure);
     }
 }
