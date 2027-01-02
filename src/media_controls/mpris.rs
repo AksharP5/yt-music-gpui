@@ -119,6 +119,7 @@ pub(super) fn serve(
     let mut tray = Tray::show(tray_events, TrayControls::default())
         .inspect_err(|error| eprintln!("Could not show the tray icon: {error}"))
         .ok();
+    let mut awake = None;
     let mut previous = properties(&State::default());
     while updates.recv().is_ok() {
         let (state, seeked) = {
@@ -147,8 +148,42 @@ pub(super) fn serve(
         if let Some(position) = seeked {
             connection.emit_signal(None::<&str>, PATH, PLAYER, "Seeked", &(position,))?;
         }
+        if state.playback != PlaybackStatus::Playing {
+            awake = None;
+        } else if awake.is_none() {
+            // A desktop without either service never suspends by itself.
+            awake = Some(prevent_suspend().ok());
+        }
     }
     Ok(())
+}
+
+/// Asks the desktop not to suspend, which it grants until the connection closes. The desktop
+/// portal would be the one address for this, but on some desktops it keeps the screen on too.
+fn prevent_suspend() -> zbus::Result<Connection> {
+    const SUSPEND: u32 = 4;
+    const REASON: &str = "Playing music";
+    let connection = Connection::session()?;
+    let gnome = "org.gnome.SessionManager";
+    let request = ("yt-music-gpui", 0u32, REASON, SUSPEND);
+    connection
+        .call_method(
+            Some(gnome),
+            "/org/gnome/SessionManager",
+            Some(gnome),
+            "Inhibit",
+            &request,
+        )
+        .or_else(|_| {
+            connection.call_method(
+                Some("org.freedesktop.PowerManagement"),
+                "/org/freedesktop/PowerManagement/Inhibit",
+                Some("org.freedesktop.PowerManagement.Inhibit"),
+                "Inhibit",
+                &("YouTube Music", REASON),
+            )
+        })?;
+    Ok(connection)
 }
 
 /// Hands the running instance a link, if any, and brings its window forward.
