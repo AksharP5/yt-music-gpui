@@ -602,7 +602,7 @@ impl Music {
         self.volume_bounds.set(Bounds::default());
         let fullscreen = self.is_player_fullscreen(window);
         if width < MOBILE_BELOW {
-            self.player_page.seek_preview.take();
+            self.clear_video_cover_slot(VideoCoverSlot::SeekPreview, window);
             let bar = if fullscreen {
                 MobileBar::Fullscreen
             } else {
@@ -635,10 +635,10 @@ impl Music {
             .map(|at| SeekPreview {
                 at,
                 label: seek_label(at, transport.duration),
-                bounds: self.player_page.seek_preview.clone(),
+                music: cx.weak_entity(),
             });
         if preview.is_none() {
-            self.player_page.seek_preview.take();
+            self.clear_video_cover_slot(VideoCoverSlot::SeekPreview, window);
         }
         let playing = transport.status == media_controls::PlaybackStatus::Playing;
         let previous = transport_control(

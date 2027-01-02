@@ -1384,9 +1384,15 @@ impl Render for ToastView {
             self.had_toast = false;
             return div().into_any_element();
         };
+        if music.read(cx).toast.is_none() {
+            self.had_toast = false;
+            let _ = self.music.update(cx, |music, _| {
+                music.set_video_cover_slot(VideoCoverSlot::Toast, None, window);
+            });
+            return div().into_any_element();
+        }
         let music = music.read(cx);
         let Some(toast) = music.toast.as_ref() else {
-            self.had_toast = false;
             return div().into_any_element();
         };
         self.had_toast = true;

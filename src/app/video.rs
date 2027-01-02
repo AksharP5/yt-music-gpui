@@ -159,8 +159,57 @@ impl Music {
         });
     }
 
-    fn set_video_cutouts(&self, window: &Window) {
-        let Some(video) = &self.video else { return };
+    /// Updates one cached view's video cutout slot and refreshes native cutouts if it changed.
+    pub(in crate::app) fn set_video_cover_slot(
+        &self,
+        slot: VideoCoverSlot,
+        bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+    ) {
+        let cell = &self.player_page.video_cover_slots[slot as usize];
+        if cell.get() != bounds {
+            cell.set(bounds);
+            self.set_video_cutouts(window);
+            if self
+                .video
+                .as_ref()
+                .is_some_and(VideoAttachment::take_deferred_update)
+            {
+                window.request_animation_frame();
+            }
+        }
+    }
+
+    pub(in crate::app) fn clear_video_cover_slot(&self, slot: VideoCoverSlot, window: &Window) {
+        let cell = &self.player_page.video_cover_slots[slot as usize];
+        if cell.take().is_some() {
+            self.set_video_cutouts(window);
+        }
+    }
+
+    /// Measures its parent's bounds on prepaint and updates one cached-view cutout slot.
+    pub(in crate::app) fn video_cover_slot_canvas(
+        slot: VideoCoverSlot,
+        music: WeakEntity<Self>,
+    ) -> AnyElement {
+        canvas(
+            move |bounds, window, cx| {
+                let _ = music.update(cx, |view, _| {
+                    view.set_video_cover_slot(slot, Some(bounds), window);
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
+    /// Every region currently painted over the video, and whether a backdrop dims it.
+    pub(in crate::app) fn active_video_cutouts(
+        &self,
+        window: &Window,
+    ) -> (Vec<Bounds<Pixels>>, bool) {
         let page = &self.player_page;
         let (mut cutouts, dimmed) = page.video_covered.clone();
         // Cached parts of the window stay where their last frame drew them.
@@ -168,9 +217,33 @@ impl Music {
         if page.media_buttons_shown {
             cutouts.extend(page.video_bounds.get().map(media_buttons));
         }
+        let slots = &page.video_cover_slots;
         if self.player_bar_shown {
-            cutouts.extend(page.seek_preview.get());
+            cutouts.extend(slots[VideoCoverSlot::SeekPreview as usize].get());
         }
+        if !self.is_player_fullscreen(window) && !(self.player_open && self.mobile_layout) {
+            cutouts.extend(slots[VideoCoverSlot::SearchSuggestions as usize].get());
+        }
+        if self.toast.is_some()
+            && !matches!(self.overlay_kind(), Some(Overlay::PlaylistPicker { .. }))
+        {
+            cutouts.extend(slots[VideoCoverSlot::Toast as usize].get());
+        }
+        if self.drag == Some(Drag::Queue) && self.player_page.press.is_none() {
+            cutouts.extend(slots[VideoCoverSlot::DraggedRow as usize].get());
+        }
+        if matches!(self.overlay_kind(), Some(Overlay::CommentSort)) {
+            cutouts.extend(slots[VideoCoverSlot::CommentSort as usize].get());
+        }
+        if self.player_open && self.mobile_layout {
+            cutouts.extend(slots[VideoCoverSlot::MobileError as usize].get());
+        }
+        (cutouts, dimmed)
+    }
+
+    fn set_video_cutouts(&self, window: &Window) {
+        let Some(video) = &self.video else { return };
+        let (cutouts, dimmed) = self.active_video_cutouts(window);
         video.set_cutouts(&cutouts, dimmed, window);
     }
 

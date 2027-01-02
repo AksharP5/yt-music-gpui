@@ -223,8 +223,8 @@ impl Music {
                 );
         }
         let mut error = self.player_error(cx);
-        if controls_shown {
-            page = page.children(error.take().map(|error| {
+        if controls_shown && let Some(error) = error.take() {
+            page = page.child(
                 div()
                     .absolute()
                     .left(px(16.))
@@ -235,8 +235,14 @@ impl Music {
                     .rounded(px(10.))
                     .bg(theme.panel)
                     .occlude()
-                    .child(error)
-            }));
+                    .child(Self::video_cover_slot_canvas(
+                        VideoCoverSlot::MobileError,
+                        cx.weak_entity(),
+                    ))
+                    .child(error),
+            );
+        } else {
+            self.clear_video_cover_slot(VideoCoverSlot::MobileError, window);
         }
         let header = if window.viewport_size().height < px(400.) {
             QueueHeader::Compact

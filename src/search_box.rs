@@ -37,6 +37,8 @@ pub enum SearchBoxEvent {
 pub type ArtworkLookup = Box<dyn Fn(&str, Size<Pixels>, &mut App) -> Option<Arc<RenderImage>>>;
 /// Reads the user's current rating of a song.
 pub type RatingLookup = Box<dyn Fn(&Track, &App) -> Rating>;
+/// Reports where the suggestions dropdown is painted, or `None` when closed.
+pub type DropdownBounds = std::rc::Rc<dyn Fn(Option<Bounds<Pixels>>, &mut Window, &mut App)>;
 
 /// The web's search box: 480px wide, with the dropdown joined beneath it.
 pub(crate) const WIDTH: f32 = 480.;
@@ -111,6 +113,7 @@ pub struct SearchBox {
     clear_focus: FocusHandle,
     artwork: Option<ArtworkLookup>,
     rating: Option<RatingLookup>,
+    dropdown_bounds: Option<DropdownBounds>,
     error: Option<String>,
     removed: Vec<HistoryRemoval>,
     theme: Theme,
@@ -192,6 +195,7 @@ impl SearchBox {
             clear_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             artwork: None,
             rating: None,
+            dropdown_bounds: None,
             error: None,
             removed: Vec::new(),
             theme: Theme::load(),
@@ -337,6 +341,10 @@ impl SearchBox {
 
     pub fn set_rating(&mut self, lookup: RatingLookup) {
         self.rating = Some(lookup);
+    }
+
+    pub fn set_dropdown_bounds(&mut self, observer: DropdownBounds) {
+        self.dropdown_bounds = Some(observer);
     }
 
     pub fn set_session(&mut self, session: Option<Arc<Session>>, cx: &mut Context<Self>) {
@@ -1327,10 +1335,6 @@ impl Render for SearchBox {
                 .id("search-suggestions")
                 .role(Role::ListBox)
                 .aria_label("Suggestions")
-                .absolute()
-                .top(px(HEIGHT - 3.))
-                .left(px(-1.))
-                .right(px(-1.))
                 .max_h(height)
                 .overflow_y_scroll()
                 .track_scroll(&self.suggestion_scroll)
@@ -1351,7 +1355,20 @@ impl Render for SearchBox {
                             .child(error),
                     )
                 });
-            view = view.child(deferred(dropdown).with_priority(1));
+            let container = div()
+                .absolute()
+                .top(px(HEIGHT - 3.))
+                .left(px(-1.))
+                .right(px(-1.))
+                .when_some(self.dropdown_bounds.clone(), |wrapper, observer| {
+                    wrapper.on_children_prepainted(move |bounds, window, cx| {
+                        observer(bounds.first().copied(), window, cx);
+                    })
+                })
+                .child(dropdown);
+            view = view.child(deferred(container).with_priority(1));
+        } else if let Some(observer) = &self.dropdown_bounds {
+            observer(None, window, cx);
         }
         view
     }

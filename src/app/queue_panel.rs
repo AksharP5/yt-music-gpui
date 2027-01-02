@@ -43,11 +43,20 @@ pub(super) struct DraggedRow(pub(super) WeakEntity<Music>);
 
 impl Render for DraggedRow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.0
+        match self
+            .0
             .update(cx, |view, cx| view.floating_queue_row(window, cx))
             .ok()
             .flatten()
-            .unwrap_or_else(|| div().into_any_element())
+        {
+            Some(row) => row,
+            None => {
+                let _ = self.0.update(cx, |view, _| {
+                    view.set_video_cover_slot(VideoCoverSlot::DraggedRow, None, window);
+                });
+                div().into_any_element()
+            }
+        }
     }
 }
 
@@ -895,8 +904,13 @@ impl Music {
                 cx,
             )
             .w(width)
+            .relative()
             .bg(rgb(FLOAT_BG))
-            .cursor_move();
+            .cursor_move()
+            .child(Self::video_cover_slot_canvas(
+                VideoCoverSlot::DraggedRow,
+                cx.weak_entity(),
+            ));
         Some(deferred(anchored().position(origin).snap_to_window().child(row)).into_any_element())
     }
 

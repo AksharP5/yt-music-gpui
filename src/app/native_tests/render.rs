@@ -7717,3 +7717,172 @@ fn hidden_network_banner_and_page_progress_settle_cleanly() -> anyhow::Result<()
         });
     })
 }
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn overlays_report_video_cutouts_and_clear_when_closed() -> anyhow::Result<()> {
+    use crate::app::{Overlay, player_page::VideoCoverSlot, queue_panel::Reorder};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            let page = super::sync::playlist(5, false, "5 songs");
+            music.library.queue.replace(page.tracks(), 0);
+            music.player_open = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+
+        // 1. SearchBox suggestions dropdown reports and clears its cutout slot.
+        ui.update(|music, window, cx| {
+            music.search.update(cx, |search, cx| {
+                window.focus(&search.focus_handle(cx), cx);
+                search.show_history(&[("Daft Punk", "t1"), ("Discovery", "t2")], cx);
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let slot = music.player_page.video_cover_slots
+                [VideoCoverSlot::SearchSuggestions as usize]
+                .get();
+            assert!(
+                slot.is_some_and(|b| b.size.width > px(100.) && b.size.height > px(40.)),
+                "search dropdown cutout missing: {slot:?}"
+            );
+            let (cutouts, _) = music.active_video_cutouts(window);
+            assert!(cutouts.contains(&slot.unwrap()));
+        });
+        ui.update(|music, window, cx| {
+            window.focus(&music.focus, cx);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.video_cover_slots[VideoCoverSlot::SearchSuggestions as usize]
+                    .get()
+                    .is_none(),
+                "closing search dropdown must clear its cutout"
+            );
+        });
+
+        // 2. Toast reports its cutout slot and clears when dismissed.
+        ui.update(|music, _, cx| {
+            music.show_toast("Added to queue", cx);
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let slot = music.player_page.video_cover_slots[VideoCoverSlot::Toast as usize].get();
+            assert!(
+                slot.is_some_and(|b| b.size.width > px(100.) && b.size.height >= px(40.)),
+                "toast cutout missing: {slot:?}"
+            );
+            let (cutouts, _) = music.active_video_cutouts(window);
+            assert!(cutouts.contains(&slot.unwrap()));
+        });
+        ui.update(|music, _, cx| {
+            music.toast = None;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.video_cover_slots[VideoCoverSlot::Toast as usize]
+                    .get()
+                    .is_none(),
+                "clearing toast must clear its cutout"
+            );
+        });
+
+        // 3. Guide drawer (below 936px) dims the video and cuts out its 240px panel.
+        ui.update(|music, window, cx| {
+            window.resize(size(px(850.), px(700.)));
+            music.guide_drawer = true;
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let (cutouts, dimmed) = music.active_video_cutouts(window);
+            assert!(dimmed, "guide drawer must dim the video");
+            assert!(
+                cutouts
+                    .iter()
+                    .any(|b| b.size.width >= px(200.) && b.size.height > px(200.)),
+                "guide drawer panel cutout missing: {cutouts:?}"
+            );
+        });
+        ui.update(|music, window, cx| {
+            music.close_guide_drawer(window, cx);
+            window.resize(size(px(1280.), px(700.)));
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let (_, dimmed) = music.active_video_cutouts(window);
+            assert!(!dimmed, "closing guide drawer must clear dim");
+        });
+
+        // 4. ClearHistory dialog cuts out both Settings and the confirmation dialog.
+        ui.update(|music, window, cx| {
+            music.open_overlay(Overlay::ClearHistory(Some(music.focus.clone())), window, cx);
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let (cutouts, dimmed) = music.active_video_cutouts(window);
+            assert!(dimmed);
+            assert!(
+                cutouts.len() >= 2,
+                "ClearHistory must cut out both Settings and the confirmation dialog: {cutouts:?}"
+            );
+        });
+        ui.update(|music, window, cx| {
+            music.close_overlay(window, cx);
+        });
+        ui.frame().await;
+
+        // 5. Dragged queue row reports its cutout slot and clears when drag ends.
+        ui.update(|music, _, cx| {
+            music.drag = Some(crate::app::interaction::Drag::Queue);
+            music.player_page.reorder = Some(Reorder { from: 0, to: 1 });
+            music.player_page.press = None;
+            music.player_page.drag_pointer = point(px(800.), px(300.));
+            music.player_page.queue_bounds.set(gpui::Bounds {
+                origin: point(px(700.), px(200.)),
+                size: size(px(400.), px(400.)),
+            });
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let slot =
+                music.player_page.video_cover_slots[VideoCoverSlot::DraggedRow as usize].get();
+            assert!(
+                slot.is_some_and(|b| b.size.width > px(200.) && b.size.height > px(30.)),
+                "dragged queue row cutout missing: {slot:?}"
+            );
+            let (cutouts, _) = music.active_video_cutouts(window);
+            assert!(cutouts.contains(&slot.unwrap()));
+        });
+        ui.update(|music, _, cx| {
+            music.cancel_queue_drag();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.frame().await;
+        ui.update(|music, window, _| {
+            let (cutouts, _) = music.active_video_cutouts(window);
+            assert!(
+                cutouts.is_empty(),
+                "ending queue drag must leave no cutout: {cutouts:?}"
+            );
+        });
+    })
+}

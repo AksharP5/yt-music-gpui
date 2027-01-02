@@ -2567,6 +2567,10 @@ impl Toast {
             .text_color(rgb(0x0f0f0f))
             .text_size(px(14.))
             .line_height(px(20.))
+            .child(Music::video_cover_slot_canvas(
+                VideoCoverSlot::Toast,
+                music.clone(),
+            ))
             .child(
                 if self.edit_error_for.is_some() {
                     super::pages::error_message(&self.text, theme).flex_1()

@@ -624,6 +624,9 @@ impl Music {
         self.player_page.grab = Point::default();
         self.player_page.autoscrolling = false;
         self.player_page.media_buttons_shown = false;
+        for slot in &self.player_page.video_cover_slots {
+            slot.set(None);
+        }
         self.media_clicked = None;
         self.video_fullscreen = VideoFullscreen::Off;
         self.fullscreen_controls = None;
