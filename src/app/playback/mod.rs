@@ -1441,6 +1441,7 @@ impl Music {
     }
 
     fn playback_failed(&mut self, message: Option<String>) {
+        let live = self.plays_live();
         self.pending_seek = None;
         self.finish_listening(false);
         // mpv may already have started the appended entry.
@@ -1448,7 +1449,12 @@ impl Music {
         self.error = message;
         self.pending_advance = None;
         self.playback = Playback::Stopped;
-        self.keep_stopped_position();
+        if live {
+            self.listening.restored = None;
+            self.position = 0.;
+        } else {
+            self.keep_stopped_position();
+        }
     }
 
     /// Play and the seek bar pick up where the stream stopped, as after a restart.
