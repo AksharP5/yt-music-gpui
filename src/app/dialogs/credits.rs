@@ -91,7 +91,7 @@ impl Music {
                                     div()
                                         .id("credits-title")
                                         .spoken(song.title.clone())
-                                        .truncate()
+                                        .one_line()
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(ClampedText::single_line(song.title.clone())),
                                 )
@@ -99,7 +99,7 @@ impl Music {
                                     div()
                                         .id("credits-artist")
                                         .spoken(song.artist.clone())
-                                        .truncate()
+                                        .one_line()
                                         .text_color(muted)
                                         .child(ClampedText::single_line(song.artist.clone())),
                                 )
@@ -107,7 +107,7 @@ impl Music {
                                     div()
                                         .id("credits-detail")
                                         .spoken(song.detail.clone())
-                                        .truncate()
+                                        .one_line()
                                         .text_color(muted)
                                         .child(ClampedText::single_line(song.detail.clone())),
                                 ),

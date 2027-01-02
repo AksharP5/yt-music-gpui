@@ -71,10 +71,10 @@ impl Music {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .truncate()
+                                        .one_line()
                                         .child(account.name),
                                 )
-                                .child(div().truncate().child(account.handle))
+                                .child(div().one_line().child(account.handle))
                                 .child(
                                     div()
                                         .id("manage-google-account")
