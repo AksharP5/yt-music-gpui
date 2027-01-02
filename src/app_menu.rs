@@ -22,13 +22,19 @@ actions!(
         Previous,
         VolumeUp,
         VolumeDown,
+        Mute,
+        Faster,
+        Slower,
+        NormalSpeed,
         Shuffle,
         Repeat,
+        DismissQueue,
         Minimize,
         Zoom,
         MiniPlayer,
         ToggleFullScreen,
         CloseWindow,
+        KeyboardShortcuts,
         OpenReadme,
         ReportIssue,
     ]
@@ -47,8 +53,13 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Previous, cx| menu_command(MenuCommand::Previous, cx));
     cx.on_action(|_: &VolumeUp, cx| menu_command(MenuCommand::VolumeUp, cx));
     cx.on_action(|_: &VolumeDown, cx| menu_command(MenuCommand::VolumeDown, cx));
+    cx.on_action(|_: &Mute, cx| menu_command(MenuCommand::Mute, cx));
+    cx.on_action(|_: &Faster, cx| menu_command(MenuCommand::Faster, cx));
+    cx.on_action(|_: &Slower, cx| menu_command(MenuCommand::Slower, cx));
+    cx.on_action(|_: &NormalSpeed, cx| menu_command(MenuCommand::NormalSpeed, cx));
     cx.on_action(|_: &Shuffle, cx| menu_command(MenuCommand::Shuffle, cx));
     cx.on_action(|_: &Repeat, cx| menu_command(MenuCommand::Repeat, cx));
+    cx.on_action(|_: &DismissQueue, cx| menu_command(MenuCommand::DismissQueue, cx));
     cx.on_action(|_: &Minimize, cx| with_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_main_window(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &MiniPlayer, cx| menu_command(MenuCommand::MiniPlayer, cx));
@@ -57,10 +68,16 @@ pub fn init(cx: &mut App) {
     });
     // As its close button does: the app keeps playing, and the Dock opens it again.
     cx.on_action(|_: &CloseWindow, cx| with_window(cx, crate::app::close_window));
+    cx.on_action(|_: &KeyboardShortcuts, cx| menu_command(MenuCommand::KeyboardShortcuts, cx));
     cx.on_action(|_: &OpenReadme, cx| cx.open_url(README_URL));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(NEW_ISSUE_URL));
     cx.bind_keys(bindings());
-    cx.set_menus([
+    cx.set_menus(menus());
+    cx.set_dock_menu(playback_items().into());
+}
+
+fn menus() -> [Menu; 5] {
+    [
         // macOS titles the first menu with the app's name.
         Menu::new("YouTube Music").items([
             MenuItem::action("About YouTube Music", About),
@@ -89,9 +106,16 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Volume Up", VolumeUp),
             MenuItem::action("Volume Down", VolumeDown),
+            MenuItem::action("Mute", Mute),
+            MenuItem::separator(),
+            MenuItem::action("Faster", Faster),
+            MenuItem::action("Slower", Slower),
+            MenuItem::action("Normal Speed", NormalSpeed),
             MenuItem::separator(),
             MenuItem::action("Shuffle", Shuffle),
             MenuItem::action("Repeat", Repeat),
+            MenuItem::separator(),
+            MenuItem::action("Dismiss Queue", DismissQueue),
         ])),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -102,11 +126,12 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Close", CloseWindow),
         ]),
         Menu::new("Help").items([
+            MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
+            MenuItem::separator(),
             MenuItem::action("README", OpenReadme),
             MenuItem::action("Report an Issue on GitHub", ReportIssue),
         ]),
-    ]);
-    cx.set_dock_menu(playback_items().into());
+    ]
 }
 
 fn playback_items() -> [MenuItem; 3] {
@@ -158,6 +183,37 @@ fn with_window(cx: &mut App, action: impl FnOnce(&mut gpui::Window, &mut App) + 
 #[cfg(test)]
 mod tests {
     use gpui::{KeyContext, Keymap, Keystroke};
+
+    #[test]
+    fn controls_and_help_offer_commands_without_claiming_typing_keys() {
+        let menus = super::menus();
+        let keys = Keymap::new(super::bindings());
+        for (menu, label, expected) in [
+            ("Controls", "Mute", "app_menu::Mute"),
+            ("Controls", "Faster", "app_menu::Faster"),
+            ("Controls", "Slower", "app_menu::Slower"),
+            ("Controls", "Normal Speed", "app_menu::NormalSpeed"),
+            ("Controls", "Dismiss Queue", "app_menu::DismissQueue"),
+            ("Help", "Keyboard Shortcuts", "app_menu::KeyboardShortcuts"),
+        ] {
+            let menu = menus.iter().find(|item| item.name == menu).unwrap();
+            let action = menu
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    gpui::MenuItem::Action {
+                        name,
+                        action,
+                        disabled: false,
+                        ..
+                    } if name == label => Some(action.as_ref()),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(action.name(), expected, "{label}");
+            assert!(keys.bindings_for_action(action).next().is_none(), "{label}");
+        }
+    }
 
     fn first_action(keys: &'static str, context: &[KeyContext]) -> Option<String> {
         let mut bindings = crate::input::bindings();

@@ -1124,10 +1124,17 @@ impl Music {
     }
 
     pub(in crate::app) fn step_playback_speed(&mut self, faster: bool, cx: &mut Context<Self>) {
+        self.set_current_speed(self.playback_speed().step(faster), cx);
+    }
+
+    pub(in crate::app) fn set_current_speed(
+        &mut self,
+        next: PlaybackSpeed,
+        cx: &mut Context<Self>,
+    ) {
         if self.plays_live() {
             return;
         }
-        let next = self.playback_speed().step(faster);
         if self.playing_episode() {
             self.set_podcast_speed(Some(next), cx);
             self.show_toast(format!("Podcast speed {}×", f64::from(next)), cx);
