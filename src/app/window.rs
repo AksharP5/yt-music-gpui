@@ -778,6 +778,7 @@ impl Render for Music {
             });
         }
         let native_video = self.sync_video(cx);
+        self.sync_screen_awake(window, cx);
         let transparent =
             native_video && self.player_slide.is_none() && crate::video::SHOWS_THROUGH_WINDOW;
         // The slide paints an opaque background. Changing the Wayland surface

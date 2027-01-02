@@ -2821,6 +2821,72 @@ fn choosing_song_or_video_over_the_cover_leaves_it_playing() -> Result<()> {
 }
 
 #[test]
+#[cfg(unix)]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn the_screen_stays_on_only_while_a_playing_video_shows() -> Result<()> {
+    use crate::{player::record_play_requests, watch::WatchMode};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, _requests) = record_play_requests();
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.player = Some(player);
+            view.library
+                .queue
+                .replace(continuation_page(0..1, None).tracks(), 0);
+            view.library.autoplay = false;
+            view.library.video = true;
+            view.toggle_player_page(cx);
+            view.play_current_at(None, false, WatchMode::Details, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| assert!(view.screen_awake.is_some()));
+
+        type Change = fn(&mut Music, &mut gpui::Context<Music>);
+        let stops: [(&str, Change, Change); 4] = [
+            ("paused", Music::toggle_play, Music::toggle_play),
+            (
+                "behind another page",
+                Music::toggle_player_page,
+                Music::toggle_player_page,
+            ),
+            (
+                "playing only its sound",
+                |view, cx| {
+                    view.library.video = false;
+                    cx.notify();
+                },
+                |view, cx| {
+                    view.library.video = true;
+                    cx.notify();
+                },
+            ),
+            (
+                "in a hidden window",
+                |view, cx| view.set_window_visible(false, cx),
+                |view, cx| {
+                    view.set_window_visible(true, cx);
+                    cx.notify();
+                },
+            ),
+        ];
+        for (state, leave, back) in stops {
+            ui.update(|view, _, cx| leave(view, cx));
+            ui.frame().await;
+            ui.update(|view, _, cx| {
+                assert!(view.screen_awake.is_none(), "The video is {state}");
+                back(view, cx);
+            });
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert!(view.screen_awake.is_some(), "No longer {state}");
+            });
+        }
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn seek_drag_does_not_seek_a_replacement_song() -> Result<()> {

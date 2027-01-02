@@ -31,6 +31,7 @@ mod player;
 mod playlist_choices;
 mod playlist_form;
 mod queue_source;
+mod screen_awake;
 mod search;
 mod search_box;
 mod shutdown;
