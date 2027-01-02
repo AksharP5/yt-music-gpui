@@ -54,6 +54,9 @@ fn print_cli(output: std::fmt::Arguments<'_>) {
     }
 }
 
+// Only Linux can pass a link to a running player, over D-Bus.
+const FORWARD_LINKS: bool = cfg!(target_os = "linux");
+
 /// Where sign-in is not yet supported, --guest changes nothing and --connect only says so,
 /// so the help offers neither.
 fn help(account_login: bool) -> String {
@@ -61,9 +64,14 @@ fn help(account_login: bool) -> String {
         "{} + K searches. Press ? in the app for all shortcuts.\n",
         input::SHORTCUT_MODIFIER
     );
+    let link_help = if FORWARD_LINKS {
+        "LINK             Open a YouTube Music page or play a song, in the running player if there is one\n"
+    } else {
+        "LINK             Open a YouTube Music page or play a song on launch. Quit the player first.\n"
+    };
     if !account_login {
         return format!(
-            "YouTube Music GPUI\n\nUsage: yt-music-gpui\n\nSign-in on this system is coming soon.\n{shortcuts}"
+            "YouTube Music GPUI\n\nUsage: yt-music-gpui [LINK]\n\n{link_help}\nSign-in on this system is coming soon.\n{shortcuts}"
         );
     }
     let browsers = if cfg!(windows) {
@@ -73,17 +81,17 @@ fn help(account_login: bool) -> String {
     } else {
         "Zen, Firefox, Chromium, Google Chrome, Brave, Helium and Ardia"
     };
-    let (link, link_help) = if cfg!(target_os = "linux") {
-        (
-            " [LINK]",
-            "LINK             Open a YouTube Music page or play a song, in the running player if there is one\n",
-        )
-    } else {
-        ("", "")
-    };
     format!(
-        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect]{link}\n\n{link_help}--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nQuit the player before using --guest or --connect.\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
+        "YouTube Music GPUI\n\nUsage: yt-music-gpui [--guest | --connect] [LINK]\n\n{link_help}--guest          Start without reading the saved account\n--connect        Open your default browser and verify a YouTube account\n\nQuit the player before using --guest or --connect.\nBrowser connection supports {browsers}. Cookie files are unsupported.\n{shortcuts}"
     )
+}
+
+fn parse_link(arg: &str, link: &mut Option<String>) -> Result<(), String> {
+    if link.is_some() || catalog::PastedLink::parse(arg).is_none() {
+        return Err(format!("Unknown argument: {arg}. Use --help for usage."));
+    }
+    *link = Some(arg.to_owned());
+    Ok(())
 }
 
 fn cookies_unsupported(account_login: bool) -> &'static str {
@@ -127,17 +135,20 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 /// Return the lock if we take over, or None if the other window handled the launch.
 fn wait_for_instance(
     startup: app::Startup,
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(unused_variables, reason = "links open only on Linux")
-    )]
     link: Option<&str>,
 ) -> anyhow::Result<Option<auth::InstanceLock>> {
     use std::time::{Duration, Instant};
 
     const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
-    // An existing window can't honor --connect and might expose a saved account for --guest.
-    let activate = startup == app::Startup::Restore;
+    let quit_reason = match startup {
+        app::Startup::Guest => Some("Quit the player before using --guest"),
+        app::Startup::Connect => Some("Quit the player before using --connect"),
+        app::Startup::Restore if link.is_some() && !FORWARD_LINKS => {
+            Some("Quit the player before launching with a link, or paste the link into Search")
+        }
+        app::Startup::Restore => None,
+    };
+    let activate = quit_reason.is_none();
     #[cfg(target_os = "linux")]
     let (bus, bus_error) = if activate {
         match zbus::blocking::connection::Builder::session()
@@ -186,11 +197,9 @@ fn wait_for_instance(
                     if let Some(error) = bus_error {
                         return Err(error.into());
                     }
-                    anyhow::bail!(match startup {
-                        app::Startup::Restore => "Timed out waiting for the player to respond",
-                        app::Startup::Guest => "Quit the player before using --guest",
-                        app::Startup::Connect => "Quit the player before using --connect",
-                    });
+                    anyhow::bail!(
+                        quit_reason.unwrap_or("Timed out waiting for the player to respond")
+                    );
                 }
             }
             Err(error) => return Err(error),
@@ -281,15 +290,11 @@ fn main() {
                 ));
                 return;
             }
-            _ if cfg!(target_os = "linux")
-                && link.is_none()
-                && catalog::PastedLink::parse(arg).is_some() =>
-            {
-                link = Some(arg.to_owned());
-            }
             _ => {
-                eprintln!("Unknown argument: {arg}. Use --help for usage.");
-                std::process::exit(2);
+                if let Err(error) = parse_link(arg, &mut link) {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
             }
         }
     }
@@ -318,7 +323,7 @@ fn main() {
         // An interrupted update may have moved libmpv, so this comes first.
         if let Some(exe) = updates::resume_staged_update() {
             drop(_instance);
-            relaunch(&exe, startup);
+            relaunch(&exe, startup, link.as_deref());
         }
         if let Err(error) = player::check_libmpv() {
             exit_on_startup_error(&error);
@@ -375,12 +380,12 @@ fn main() {
             app::Startup::Connect => app::Startup::Restore,
             startup => startup,
         };
-        relaunch(&exe, startup);
+        relaunch(&exe, startup, None);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn relaunch(exe: &std::path::Path, startup: app::Startup) -> ! {
+fn relaunch(exe: &std::path::Path, startup: app::Startup, link: Option<&str>) -> ! {
     let mut command = std::process::Command::new(exe);
     match startup {
         app::Startup::Guest => {
@@ -391,6 +396,7 @@ fn relaunch(exe: &std::path::Path, startup: app::Startup) -> ! {
         }
         app::Startup::Restore => {}
     }
+    command.args(link);
     #[cfg(unix)]
     let error = std::os::unix::process::CommandExt::exec(&mut command);
     #[cfg(windows)]
@@ -420,6 +426,35 @@ mod tests {
         assert!(!coming_soon.contains("Firefox"));
         assert!(coming_soon.contains("Sign-in on this system is coming soon."));
         assert!(coming_soon.contains("Press ? in the app for all shortcuts."));
+    }
+
+    #[test]
+    fn help_describes_when_a_link_can_open_in_the_running_player() {
+        for login in [true, false] {
+            let help = super::help(login);
+            assert!(help.contains(" [LINK]"));
+            assert_eq!(
+                help.contains("in the running player"),
+                cfg!(target_os = "linux")
+            );
+            assert_eq!(
+                help.contains("on launch. Quit the player first."),
+                !cfg!(target_os = "linux")
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_one_page_or_song_link_and_keeps_the_start_time() {
+        let page = "https://music.youtube.com/explore";
+        let song = "https://music.youtube.com/watch?v=abcdefghijk&t=1m30s";
+        for url in [page, song] {
+            let mut link = None;
+            assert!(super::parse_link("https://example.org/explore", &mut link).is_err());
+            super::parse_link(url, &mut link).unwrap();
+            assert!(super::parse_link(page, &mut link).is_err());
+            assert_eq!(link.as_deref(), Some(url));
+        }
     }
 
     #[test]
