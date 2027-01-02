@@ -6,7 +6,7 @@ use super::render::{capture, wait_for_presented_frame};
 use crate::app::{CatalogTarget, Music, Route};
 use crate::auth::RejectedSession;
 use crate::library::Repeat;
-use crate::search::{FilterChip, Search, SearchFilter, SearchScope};
+use crate::search::{FilterChip, Search, SearchFilter, SearchScope, Suggestion};
 use gpui::{
     AppContext, AsyncApp, Focusable, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size,
@@ -1458,6 +1458,37 @@ fn enter_searches_the_typed_text_unless_a_suggestion_was_chosen_with_the_keyboar
         ui.key("down").await;
         ui.key("enter").await;
         assert_eq!(searched(window, ui.cx), "second suggestion");
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; synthetic suggestions only"]
+fn a_reply_keeps_the_controls_of_the_suggestion_under_the_pointer() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        type_with_suggestions(ui.window, ui.cx).await;
+        let pointed = |ui: &mut super::NativeWindow<'_>| {
+            ui.update(|music, _, cx| match music.search.read(cx).pointed() {
+                Some(Suggestion::Query { query, .. }) => Some(query.clone()),
+                _ => None,
+            })
+        };
+        ui.hover(point(px(450.), px(80.))).await;
+        let first = pointed(&mut ui);
+        assert_eq!(first.as_deref(), Some("first suggestion"));
+
+        for (reply, under_pointer) in [
+            (["first suggestion", "another"], "first suggestion"),
+            (["a better match", "first suggestion"], "a better match"),
+        ] {
+            ui.update(|music, _, cx| {
+                music
+                    .search
+                    .update(cx, |search, cx| search.show_suggestions(&reply, cx));
+            });
+            ui.frame().await;
+            ui.frame().await;
+            assert_eq!(pointed(&mut ui).as_deref(), Some(under_pointer));
+        }
     })
 }
 
