@@ -654,14 +654,24 @@ impl Music {
                 .filter(|(id, _)| Some(*id) == self.active_id)
                 .map_or(0., |(_, seconds)| seconds),
         );
+        let chapters = self
+            .library
+            .queue
+            .current()
+            .and_then(|track| track.details.episode.as_deref())
+            .map(|episode| episode.chapters.as_slice())
+            .unwrap_or(&[]);
+        let chapter_marks = chapter_marks(chapters, transport.duration);
         // As on the web, the time shows only while the pointer is on the bar, even mid-drag.
-        let preview = seek_hover
-            .filter(|_| transport.duration > 0.)
-            .map(|at| SeekPreview {
+        let preview = seek_hover.filter(|_| transport.duration > 0.).map(|at| {
+            let seconds = elapsed_seconds(f64::from(at) * transport.duration);
+            SeekPreview {
                 at,
                 label: seek_label(at, transport.duration),
+                chapter: chapter_at(chapters, seconds).map(str::to_owned),
                 music: cx.weak_entity(),
-            });
+            }
+        });
         if preview.is_none() {
             self.clear_video_cover_slot(VideoCoverSlot::SeekPreview, window);
         }
@@ -881,8 +891,11 @@ impl Music {
                     }
                 }))
                 .child(seek_bar(
-                    progress,
-                    buffered,
+                    SeekTrack {
+                        ratio: progress,
+                        buffered,
+                        chapter_marks: &chapter_marks,
+                    },
                     preview,
                     seek_bounds,
                     seek_position.is_some(),
@@ -1496,6 +1509,34 @@ impl Music {
     }
 }
 
+fn chapter_marks(chapters: &[crate::catalog::Chapter], duration: f64) -> Vec<f32> {
+    if !duration.is_finite() || duration <= 0. || chapters.is_empty() {
+        return Vec::new();
+    }
+    let mut starts: Vec<u32> = chapters
+        .iter()
+        .map(|chapter| chapter.start_seconds)
+        .filter(|&start| start > 0 && f64::from(start) < duration)
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+        .into_iter()
+        .map(|start| (f64::from(start) / duration) as f32)
+        .collect()
+}
+
+fn chapter_at(chapters: &[crate::catalog::Chapter], seconds: f64) -> Option<&str> {
+    if !seconds.is_finite() || seconds < 0. {
+        return None;
+    }
+    chapters
+        .iter()
+        .filter(|chapter| f64::from(chapter.start_seconds) <= seconds && !chapter.title.is_empty())
+        .max_by_key(|chapter| chapter.start_seconds)
+        .map(|chapter| chapter.title.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::track_byline;
@@ -1686,5 +1727,53 @@ mod tests {
         assert_eq!(c.pixel, d.pixel);
         assert_ne!(c.second, d.second);
         assert_ne!(c.bucket(), d.bucket());
+    }
+
+    #[test]
+    fn chapter_marks_and_hover_lookup_handle_boundaries_and_unsorted_chapters() {
+        use crate::catalog::Chapter;
+
+        let chapters = vec![
+            Chapter {
+                title: "Deep dive".into(),
+                start_seconds: 600,
+            },
+            Chapter {
+                title: "Intro".into(),
+                start_seconds: 0,
+            },
+            Chapter {
+                title: "".into(),
+                start_seconds: 900,
+            },
+            Chapter {
+                title: "Outro".into(),
+                start_seconds: 1200,
+            },
+            Chapter {
+                title: "Duplicate".into(),
+                start_seconds: 600,
+            },
+            Chapter {
+                title: "Past end".into(),
+                start_seconds: 1800,
+            },
+        ];
+
+        assert!(super::chapter_marks(&chapters, 0.).is_empty());
+        assert!(super::chapter_marks(&chapters, f64::NAN).is_empty());
+        let marks = super::chapter_marks(&chapters, 1800.);
+        assert_eq!(marks.len(), 3);
+        assert!((marks[0] - (600. / 1800.) as f32).abs() < 1e-6);
+        assert!((marks[1] - (900. / 1800.) as f32).abs() < 1e-6);
+        assert!((marks[2] - (1200. / 1800.) as f32).abs() < 1e-6);
+
+        assert_eq!(super::chapter_at(&chapters, 0.), Some("Intro"));
+        assert_eq!(super::chapter_at(&chapters, 599.), Some("Intro"));
+        assert_eq!(super::chapter_at(&chapters, 600.), Some("Duplicate"));
+        assert_eq!(super::chapter_at(&chapters, 950.), Some("Duplicate"));
+        assert_eq!(super::chapter_at(&chapters, 1200.), Some("Outro"));
+        assert_eq!(super::chapter_at(&chapters, -1.), None);
+        assert_eq!(super::chapter_at(&[], 30.), None);
     }
 }

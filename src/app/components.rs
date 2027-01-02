@@ -2307,6 +2307,7 @@ pub(in crate::app) struct SeekPreview {
     /// How far along the bar the pointer is.
     pub at: f32,
     pub label: String,
+    pub chapter: Option<String>,
     pub music: WeakEntity<Music>,
 }
 
@@ -2314,15 +2315,25 @@ pub(in crate::app) struct SeekPreview {
 /// focused. The buffered range shows in a lighter grey, and `preview`, set
 /// while the pointer is on the bar, floats the time under it above the bar. Like the
 /// web's, its 32 px hit area is centered on the line's top edge.
+pub(in crate::app) struct SeekTrack<'a> {
+    pub ratio: f32,
+    pub buffered: f32,
+    pub chapter_marks: &'a [f32],
+}
+
 pub(in crate::app) fn seek_bar(
-    ratio: f32,
-    buffered: f32,
+    progress: SeekTrack<'_>,
     preview: Option<SeekPreview>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
     focus: SliderFocus,
     theme: Theme,
 ) -> impl IntoElement {
+    let SeekTrack {
+        ratio,
+        buffered,
+        chapter_marks,
+    } = progress;
     let active = preview.is_some() || dragging || focus != SliderFocus::None;
     // The web shows a 12 px knob while the pointer is anywhere on the player
     // bar, 14 px on the seek bar, and scales that by 1.5 while dragging.
@@ -2357,7 +2368,17 @@ pub(in crate::app) fn seek_bar(
                     90.,
                     linear_color_stop(theme.accent, 0.8),
                     linear_color_stop(rgb(0xff2791), 1.),
-                ))),
+                )))
+                .children(chapter_marks.iter().map(|&mark| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(mark))
+                        .ml(px(-1.))
+                        .w(px(2.))
+                        .bg(rgb(0x212121))
+                })),
         )
         .when(focus == SliderFocus::Keyboard, |bar| {
             bar.child(slider_ring(34., ratio))
@@ -2376,42 +2397,92 @@ pub(in crate::app) fn seek_bar(
                         .group_hover("player-bar", |knob| knob.visible())
                 }),
         )
-        .when_some(preview, |bar, SeekPreview { at, label, music }| {
-            // A zero-width anchor at the pointer centers the label on it. Like the web's, it
-            // stays at least 30px inside either edge while the time follows the pointer.
-            let center = (at * width).clamp(30., (width - 30.).max(30.));
-            bar.child(
-                div()
-                    .absolute()
-                    .on_children_prepainted(move |label, window, cx| {
-                        let _ = music.update(cx, |view, _| {
-                            view.set_video_cover_slot(
-                                VideoCoverSlot::SeekPreview,
-                                label.first().copied(),
-                                window,
-                            );
-                        });
-                    })
-                    .bottom(px(25.))
-                    .left(px(center))
-                    .w_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(2.))
-                            .bg(rgb(0x212121))
-                            .text_size(px(12.))
-                            .line_height(px(14.4))
-                            .text_color(gpui::white())
-                            .whitespace_nowrap()
-                            .child(label),
-                    ),
-            )
-        })
+        .when_some(
+            preview,
+            |bar,
+             SeekPreview {
+                 at,
+                 label,
+                 chapter,
+                 music,
+             }| {
+                // A zero-width anchor at the pointer centers the label on it. Like the web's, it
+                // stays inside either edge while the time follows the pointer.
+                let edge = if chapter.is_some() {
+                    (width * 0.5).min(130.)
+                } else {
+                    30.
+                };
+                let center = (at * width).clamp(edge, (width - edge).max(edge));
+                let pill = if let Some(chapter) = chapter {
+                    div()
+                        .id("seek-chapter-preview")
+                        .flex_none()
+                        .max_w(px(240.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(2.))
+                        .bg(rgb(0x212121))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .text_size(px(12.))
+                                .line_height(px(15.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(chapter),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(13.2))
+                                .text_color(gpui::white().opacity(0.75))
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(2.))
+                        .bg(rgb(0x212121))
+                        .text_size(px(12.))
+                        .line_height(px(14.4))
+                        .text_color(gpui::white())
+                        .whitespace_nowrap()
+                        .child(label)
+                        .into_any_element()
+                };
+                bar.child(
+                    div()
+                        .absolute()
+                        .on_children_prepainted(move |label, window, cx| {
+                            let _ = music.update(cx, |view, _| {
+                                view.set_video_cover_slot(
+                                    VideoCoverSlot::SeekPreview,
+                                    label.first().copied(),
+                                    window,
+                                );
+                            });
+                        })
+                        .bottom(px(25.))
+                        .left(px(center))
+                        .w_0()
+                        .flex()
+                        .justify_center()
+                        .child(pill),
+                )
+            },
+        )
 }
 
 /// libmpv can land one sample before a whole second. Count elapsed time

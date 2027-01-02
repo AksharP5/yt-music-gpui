@@ -2253,6 +2253,95 @@ fn player_bar_hover_clears_across_breakpoints_and_escape() -> anyhow::Result<()>
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn chaptered_episode_seek_hover_shows_clamped_chapter_preview() -> anyhow::Result<()> {
+    use crate::app::VideoCoverSlot;
+    use crate::catalog::{Chapter, EpisodeContext};
+
+    check_cache_window(async |mut ui| {
+        let mut tracks = page(2, false).tracks();
+        tracks[0].duration = Some(1800);
+        tracks[1].duration = Some(1800);
+        tracks[1].details.episode = Some(Box::new(EpisodeContext {
+            chapters: vec![
+                Chapter {
+                    title: "Opening remarks".into(),
+                    start_seconds: 0,
+                },
+                Chapter {
+                    title: "A very long chapter title about building native desktop players".into(),
+                    start_seconds: 600,
+                },
+                Chapter {
+                    title: "Wrap up".into(),
+                    start_seconds: 1200,
+                },
+            ],
+            ..Default::default()
+        }));
+
+        ui.update(|view, win, cx| {
+            super::isolate_playback(view);
+            win.resize(size(px(1200.), px(700.)));
+            view.library.queue.replace(tracks, 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        let seek = ui.update(|view, _, _| view.seek_bounds.get());
+
+        // Plain song renders the single-line time pill.
+        ui.hover(seek.center()).await;
+        ui.frame().await;
+        let plain = ui
+            .update(|view, _, _| {
+                view.player_page.video_cover_slots[VideoCoverSlot::SeekPreview as usize].get()
+            })
+            .expect("plain song seek preview bounds");
+
+        // Chaptered episode renders a taller two-line chapter+time pill clamped inside the window.
+        ui.update(|view, _, cx| {
+            view.library.queue.select(1);
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.hover(point(seek.left() + px(4.), seek.center().y)).await;
+        ui.frame().await;
+        let left_pill = ui
+            .update(|view, _, _| {
+                view.player_page.video_cover_slots[VideoCoverSlot::SeekPreview as usize].get()
+            })
+            .expect("chapter preview at left edge");
+        assert!(
+            left_pill.size.height > plain.size.height + px(8.),
+            "chapter preview ({:?}) must be taller than plain time pill ({:?})",
+            left_pill.size,
+            plain.size
+        );
+        assert!(
+            left_pill.left() >= px(0.),
+            "chapter preview at left edge must stay inside the viewport: {left_pill:?}"
+        );
+
+        ui.hover(point(seek.right() - px(4.), seek.center().y))
+            .await;
+        ui.frame().await;
+        let right_pill = ui
+            .update(|view, _, _| {
+                view.player_page.video_cover_slots[VideoCoverSlot::SeekPreview as usize].get()
+            })
+            .expect("chapter preview at right edge");
+        assert!(
+            right_pill.right() <= px(1200.),
+            "chapter preview at right edge must stay inside the viewport: {right_pill:?}"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, _, _| {
