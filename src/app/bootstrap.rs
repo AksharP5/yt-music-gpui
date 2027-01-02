@@ -867,6 +867,11 @@ impl Music {
                 cx.notify();
             }
             view.update_account_on_activation(active, cx);
+            // Settings is another window, so a change there is seen on the way back.
+            #[cfg(windows)]
+            if active {
+                motion::follow_system(cx);
+            }
         });
         let visibility = cx.observe_window_visibility(window, |view, visibility, window, cx| {
             view.set_window_visible(visibility.is_visible(), cx);
