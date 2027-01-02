@@ -3,7 +3,9 @@
 
 #[cfg(windows)]
 use super::lifecycle::keep_size;
-use super::lifecycle::{SavedWindow, close_window, desktop_size, read_saved_window, screens};
+use super::lifecycle::{
+    SavedWindow, close_window, desktop_size, read_saved_window, saved_screen, screens,
+};
 use super::player_bar::transport_control;
 use super::*;
 #[cfg(target_os = "linux")]
@@ -215,9 +217,7 @@ fn placement(size: Size<Pixels>, cx: &App) -> (Option<DisplayId>, Point<Pixels>)
     let saved = crate::dirs::data()
         .and_then(|directory| read_saved_window(&directory, PLACE_FILE))
         .and_then(|saved| {
-            let screen = screens
-                .iter()
-                .find(|screen| saved.display.as_ref() == Some(&screen.uuid))?;
+            let screen = saved_screen(&saved, &screens)?;
             let center = Bounds::new(saved.bounds.origin, size).center();
             screen
                 .bounds
