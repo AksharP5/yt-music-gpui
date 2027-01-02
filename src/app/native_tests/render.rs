@@ -4422,6 +4422,36 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
+fn a_song_menu_holds_the_stacked_player_page_still() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        resize_for_render(&mut ui, (800., 600.), |music, _, _| {
+            music.account = None;
+            let tracks = crate::app::sync::tests::page(30, false).tracks();
+            music.library.queue.replace(tracks, 0);
+            music.player_open = true;
+        });
+        ui.frame().await;
+        ui.update(|music, window, cx| {
+            assert!(music.player_page.stacked);
+            music.open_player_menu(window, cx);
+        });
+        ui.frame().await;
+        let down = point(px(0.), px(-60.));
+        for menu_open in [true, false] {
+            scroll_wheel(&mut ui, 2, 0.5, px(300.), down).await;
+            ui.update(|music, window, cx| {
+                assert_eq!(music.overlay.is_some(), menu_open);
+                let scrolled = music.player_page.page_scroll.offset().y < px(0.);
+                assert_eq!(scrolled, !menu_open);
+                music.close_overlay(window, cx);
+            });
+            ui.frame().await;
+        }
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window"]
 fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
     use crate::player::record_play_requests;
 
