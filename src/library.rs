@@ -3,11 +3,12 @@ use crate::player::{AudioDevice, AudioQuality, Equalizer, PlaybackSpeed, VideoQu
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    borrow::Borrow,
+    borrow::{Borrow, Cow},
     collections::{HashMap, HashSet, VecDeque},
     fs,
     hash::{Hash, Hasher},
     io::{BufWriter, Write},
+    marker::PhantomData,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -201,6 +202,16 @@ pub(crate) fn clear_track_accounts(tracks: &mut SharedTracks) {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
+    /// Asks YouTube to hide songs and videos with potentially mature content.
+    pub restricted_mode: bool,
+    /// The country chosen in Settings, or `None` for Automatic. A code YouTube no longer
+    /// offers reads as Automatic.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "location_code",
+        deserialize_with = "known_location"
+    )]
+    pub location: Option<Location>,
     pub positions: crate::listening::ResumePositions,
     /// Where the current song stopped when listening last ended, for Play after a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,16 +236,6 @@ pub struct Library {
     /// Whether captions show over videos that have them, as the web's CC button sets.
     pub captions: bool,
     pub discord_presence: bool,
-    /// Asks YouTube to hide songs and videos with potentially mature content.
-    pub restricted_mode: bool,
-    /// The country chosen in Settings, or `None` for Automatic. A code YouTube no longer
-    /// offers reads as Automatic.
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "location_code",
-        deserialize_with = "known_location"
-    )]
-    pub location: Option<Location>,
     /// Plays stay out of the guest History and out of the account's YouTube history.
     pub pause_history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -845,10 +846,279 @@ pub(crate) fn lock_directory(directory: &std::path::Path) -> Result<fs::File> {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct LibraryHeader {
-    checkpoint_id: serde_json::Value,
     restricted_mode: bool,
     #[serde(deserialize_with = "known_location")]
     location: Option<Location>,
+}
+
+struct HeaderState<F> {
+    ready: Option<F>,
+    checkpoint_id: Option<u64>,
+    restricted_mode: bool,
+    location: Option<Location>,
+    saw_restricted_mode: bool,
+    in_prefix: bool,
+}
+
+impl<F: FnOnce(ContentSettings)> HeaderState<F> {
+    fn new(ready: F) -> Self {
+        Self {
+            ready: Some(ready),
+            checkpoint_id: None,
+            restricted_mode: false,
+            location: None,
+            saw_restricted_mode: false,
+            in_prefix: true,
+        }
+    }
+
+    fn fire_ready(&mut self) {
+        if let Some(ready) = self.ready.take() {
+            ready(ContentSettings {
+                restricted: self.restricted_mode,
+                location: self.location,
+            });
+        }
+    }
+}
+
+struct MapKey<'de>(Cow<'de, str>);
+
+impl<'de> Deserialize<'de> for MapKey<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct KeyVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+            type Value = MapKey<'de>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON object key")
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                value: &'de str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(MapKey(Cow::Borrowed(value)))
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                value: &str,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(MapKey(Cow::Owned(value.to_owned())))
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                value: String,
+            ) -> std::result::Result<Self::Value, E> {
+                Ok(MapKey(Cow::Owned(value)))
+            }
+        }
+
+        deserializer.deserialize_str(KeyVisitor)
+    }
+}
+
+enum PendingHeaderValue {
+    Bool(bool),
+    Location(Option<String>),
+}
+
+struct PendingHeaderValueDeserializer<E> {
+    value: PendingHeaderValue,
+    _error: PhantomData<E>,
+}
+
+impl<'de, E: serde::de::Error> Deserializer<'de> for PendingHeaderValueDeserializer<E> {
+    type Error = E;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        match self.value {
+            PendingHeaderValue::Bool(value) => visitor.visit_bool(value),
+            PendingHeaderValue::Location(Some(value)) => visitor.visit_string(value),
+            PendingHeaderValue::Location(None) => visitor.visit_none(),
+        }
+    }
+
+    fn deserialize_bool<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_option<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        use serde::de::IntoDeserializer;
+
+        match self.value {
+            PendingHeaderValue::Location(Some(value)) => {
+                visitor.visit_some(value.into_deserializer())
+            }
+            PendingHeaderValue::Location(None) => visitor.visit_none(),
+            PendingHeaderValue::Bool(value) => visitor.visit_some(value.into_deserializer()),
+        }
+    }
+
+    serde::forward_to_deserialize_any! {
+        i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+struct HeaderMapAccess<'a, M, F> {
+    map: M,
+    state: &'a mut HeaderState<F>,
+    pending: Option<PendingHeaderValue>,
+}
+
+impl<'de, M, F> serde::de::MapAccess<'de> for HeaderMapAccess<'_, M, F>
+where
+    M: serde::de::MapAccess<'de>,
+    F: FnOnce(ContentSettings),
+{
+    type Error = M::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> std::result::Result<Option<K::Value>, Self::Error> {
+        use serde::de::IntoDeserializer;
+
+        loop {
+            let Some(MapKey(key)) = self.map.next_key::<MapKey<'de>>()? else {
+                self.state.fire_ready();
+                return Ok(None);
+            };
+            match key.as_ref() {
+                "checkpoint_id" => {
+                    let value: serde_json::Value = self.map.next_value()?;
+                    self.state.checkpoint_id = value.as_u64();
+                }
+                "restricted_mode" => {
+                    let value: bool = self.map.next_value()?;
+                    self.state.restricted_mode = value;
+                    self.state.saw_restricted_mode = true;
+                    self.pending = Some(PendingHeaderValue::Bool(value));
+                    return seed.deserialize(key.into_deserializer()).map(Some);
+                }
+                "location" => {
+                    let raw: Option<String> = self.map.next_value()?;
+                    self.state.location = raw.as_deref().and_then(Location::from_code);
+                    if self.state.in_prefix && self.state.saw_restricted_mode {
+                        self.state.fire_ready();
+                    }
+                    self.pending = Some(PendingHeaderValue::Location(raw));
+                    return seed.deserialize(key.into_deserializer()).map(Some);
+                }
+                _ => {
+                    if self.state.in_prefix && self.state.saw_restricted_mode {
+                        self.state.fire_ready();
+                    }
+                    self.state.in_prefix = false;
+                    return seed.deserialize(key.into_deserializer()).map(Some);
+                }
+            }
+        }
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        match self.pending.take() {
+            Some(value) => seed.deserialize(PendingHeaderValueDeserializer {
+                value,
+                _error: PhantomData,
+            }),
+            None => self.map.next_value_seed(seed),
+        }
+    }
+}
+
+struct HeaderVisitor<'a, V, F> {
+    inner: V,
+    state: &'a mut HeaderState<F>,
+}
+
+impl<'de, V, F> serde::de::Visitor<'de> for HeaderVisitor<'_, V, F>
+where
+    V: serde::de::Visitor<'de>,
+    F: FnOnce(ContentSettings),
+{
+    type Value = V::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.expecting(formatter)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        self.inner.visit_map(HeaderMapAccess {
+            map,
+            state: self.state,
+            pending: None,
+        })
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        seq: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        self.inner.visit_seq(seq)
+    }
+}
+
+struct HeaderDeserializer<'a, D, F> {
+    inner: D,
+    state: &'a mut HeaderState<F>,
+}
+
+impl<'de, D, F> Deserializer<'de> for HeaderDeserializer<'_, D, F>
+where
+    D: Deserializer<'de>,
+    F: FnOnce(ContentSettings),
+{
+    type Error = D::Error;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        self.inner.deserialize_any(visitor)
+    }
+
+    fn deserialize_struct<V: serde::de::Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        self.inner.deserialize_struct(
+            name,
+            fields,
+            HeaderVisitor {
+                inner: visitor,
+                state: self.state,
+            },
+        )
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map enum identifier ignored_any
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -953,22 +1223,45 @@ impl Store {
             }
             Err(e) => return Err(e).context("Could not read your saved music"),
         };
-        // Start Home before decoding thousands of songs, using the same bytes for both.
-        let settings: LibraryHeader = serde_json::from_slice(&bytes).unwrap_or_default();
-        ready(ContentSettings {
-            restricted: settings.restricted_mode,
-            location: settings.location,
-        });
         let read_error = || {
             format!(
                 "Could not read {}. The original file has been preserved.",
                 self.path.display()
             )
         };
-        // Validate UTF-8 once instead of once per string in every saved track.
-        let text = std::str::from_utf8(&bytes).with_context(read_error)?;
-        let mut library: Library = serde_json::from_str(text).with_context(read_error)?;
-        if let Some(id) = settings.checkpoint_id.as_u64() {
+        // Validate UTF-8 once instead of once per string in every saved track, and start
+        // Home as soon as the content settings at the front of the file are read.
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                ready(ContentSettings::default());
+                return Err(error).with_context(read_error);
+            }
+        };
+        let mut state = HeaderState::new(ready);
+        let mut deserializer = serde_json::Deserializer::from_str(text);
+        let parsed = Library::deserialize(HeaderDeserializer {
+            inner: &mut deserializer,
+            state: &mut state,
+        })
+        .and_then(|library| deserializer.end().map(|()| library));
+        let mut library = match parsed {
+            Ok(library) => {
+                state.fire_ready();
+                library
+            }
+            Err(error) => {
+                if let Some(ready) = state.ready.take() {
+                    let settings: LibraryHeader = serde_json::from_str(text).unwrap_or_default();
+                    ready(ContentSettings {
+                        restricted: settings.restricted_mode,
+                        location: settings.location,
+                    });
+                }
+                return Err(error).with_context(read_error);
+            }
+        };
+        if let Some(id) = state.checkpoint_id {
             self.checkpoint = Checkpoint::Ready {
                 id,
                 controls: PlaybackControls::from(&library),
@@ -1008,17 +1301,17 @@ impl Store {
     pub fn save(&mut self, library: &Library) -> Result<()> {
         #[derive(Serialize)]
         struct Saved<'a> {
-            #[serde(flatten)]
-            library: &'a Library,
             #[serde(skip_serializing_if = "Option::is_none")]
             checkpoint_id: Option<u64>,
+            #[serde(flatten)]
+            library: &'a Library,
         }
         let checkpoint_id = getrandom::u64().ok();
         Self::write(
             &self.path,
             &Saved {
-                library,
                 checkpoint_id,
+                library,
             },
         )?;
         if let Err(error) = fs::remove_file(self.progress_path())
@@ -3158,5 +3451,113 @@ mod tests {
         assert!(reloaded.auto_install_updates);
         assert_eq!(reloaded.installer_required_update, installer_required);
         assert_eq!(reloaded.failed_update, failed);
+    }
+
+    #[test]
+    fn saved_library_puts_content_settings_first_and_reads_in_one_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        let mut store = Store::new(path.clone());
+        let mut library = Library::new();
+        library.restricted_mode = true;
+        library.location = Location::from_code("JP");
+        library.liked = LikedSongs::from(vec![track("a"), track("b")]);
+        store.save(&library).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let restricted_pos = text.find(r#""restricted_mode":"#).unwrap();
+        let location_pos = text.find(r#""location":"#).unwrap();
+        let liked_pos = text.find(r#""liked":"#).unwrap();
+        assert!(restricted_pos < liked_pos);
+        assert!(location_pos < liked_pos);
+
+        let mut seen = Vec::new();
+        let (reopened_store, reopened) =
+            Store::read_library(path.clone(), |settings| seen.push(settings)).unwrap();
+        assert_eq!(
+            seen,
+            vec![ContentSettings {
+                restricted: true,
+                location: Location::from_code("JP"),
+            }]
+        );
+        assert!(reopened.restricted_mode);
+        assert_eq!(reopened.location, Location::from_code("JP"));
+        assert!(matches!(
+            reopened_store.checkpoint,
+            Checkpoint::Ready { .. }
+        ));
+
+        // Omitted location fires ready before decoding songs too.
+        library.location = None;
+        store.save(&library).unwrap();
+        let mut seen = Vec::new();
+        let (_, reopened) =
+            Store::read_library(path.clone(), |settings| seen.push(settings)).unwrap();
+        assert_eq!(
+            seen,
+            vec![ContentSettings {
+                restricted: true,
+                location: None,
+            }]
+        );
+        assert_eq!(reopened.location, None);
+
+        // Legacy ordering with songs before settings and checkpoint_id at the end still works.
+        fs::write(
+            &path,
+            r#"{"liked":[{"id":"a","title":"a","artist":""}],"restricted_mode":true,"location":"DE","checkpoint_id":77}"#,
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        let (legacy_store, legacy) =
+            Store::read_library(path.clone(), |settings| seen.push(settings)).unwrap();
+        assert_eq!(
+            seen,
+            vec![ContentSettings {
+                restricted: true,
+                location: Location::from_code("DE"),
+            }]
+        );
+        assert!(legacy.restricted_mode);
+        assert_eq!(legacy.location, Location::from_code("DE"));
+        assert!(matches!(
+            legacy_store.checkpoint,
+            Checkpoint::Ready { id: 77, .. }
+        ));
+
+        // Damaged files still report readable content settings once, whether before or after the error.
+        for damaged in [
+            r#"{"restricted_mode":true,"location":"FR","liked":"bad"}"#,
+            r#"{"liked":"bad","restricted_mode":true,"location":"FR"}"#,
+        ] {
+            fs::write(&path, damaged).unwrap();
+            let mut seen = Vec::new();
+            assert!(Store::read_library(path.clone(), |settings| seen.push(settings)).is_err());
+            assert_eq!(
+                seen,
+                vec![ContentSettings {
+                    restricted: true,
+                    location: Location::from_code("FR"),
+                }]
+            );
+        }
+
+        // Invalid UTF-8 and trailing garbage still call ready once and fail.
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+        let mut seen = Vec::new();
+        assert!(Store::read_library(path.clone(), |settings| seen.push(settings)).is_err());
+        assert_eq!(seen, vec![ContentSettings::default()]);
+
+        fs::write(&path, r#"{"restricted_mode":true} trailing"#).unwrap();
+        let mut seen = Vec::new();
+        assert!(Store::read_library(path, |settings| seen.push(settings)).is_err());
+        assert_eq!(
+            seen,
+            vec![ContentSettings {
+                restricted: true,
+                location: None,
+            }]
+        );
     }
 }
