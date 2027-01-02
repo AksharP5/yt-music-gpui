@@ -101,6 +101,9 @@ impl Music {
             if let Some(timer) = &mut self.sleep_timer {
                 timer.minutes_left = minutes_left;
             }
+            if self.player_bar_shown {
+                self.player_bar.update(cx, |_, cx| cx.notify());
+            }
             if self.overlay.is_some() {
                 cx.notify();
             }
@@ -108,6 +111,9 @@ impl Music {
         }
         // Dropping the timer cancels the task that called this, which has nothing left to do.
         self.sleep_timer = None;
+        if self.player_bar_shown {
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
         if self.transport().status == media_controls::PlaybackStatus::Playing {
             self.toggle_play(cx);
             self.show_toast("Paused by the sleep timer", cx);

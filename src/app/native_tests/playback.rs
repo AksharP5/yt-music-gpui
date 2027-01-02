@@ -5004,6 +5004,56 @@ fn speed_indicator_redraws_player_bar_and_resets_music_or_podcast_speed() -> Res
 }
 
 #[test]
+#[cfg(unix)]
+#[ignore = "requires an isolated native window; tests sleep timer player bar indicator"]
+fn sleep_timer_indicator_updates_player_bar_on_minute_tick_and_expiry() -> Result<()> {
+    use crate::app::playback::sleep::SleepChoice;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            super::isolate_playback(view);
+            win.resize(size(px(1200.), px(700.)));
+            view.library
+                .queue
+                .replace(continuation_page(0..1, None).tracks(), 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+
+        ui.update(|view, _, cx| {
+            view.set_sleep_timer(SleepChoice::Minutes(15), cx);
+        });
+        ui.frame().await;
+        let after_set = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+
+        // Minute ticks redraw the player bar even while no overlay is open.
+        ui.update(|view, _, cx| {
+            view.sleep_minute(14, cx);
+            assert_eq!(view.sleep_label(), "14 min left");
+        });
+        ui.frame().await;
+        let after_tick = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+        assert!(after_tick > after_set, "sleep tick must redraw player bar");
+
+        // Expiry clears the indicator and redraws the player bar.
+        ui.update(|view, _, cx| {
+            view.sleep_minute(0, cx);
+            assert_eq!(view.sleep_choice(), SleepChoice::Off);
+        });
+        ui.frame().await;
+        let after_expire = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+        assert!(
+            after_expire > after_tick,
+            "sleep expiry must redraw player bar"
+        );
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
