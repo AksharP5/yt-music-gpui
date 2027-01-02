@@ -4535,6 +4535,54 @@ fn settings_speed_and_radio_shuffle_sync_to_desktop_controls() -> Result<()> {
 }
 
 #[test]
+#[cfg(unix)]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn live_streams_play_at_normal_speed() -> Result<()> {
+    use crate::player::{PlaybackSpeed, PlayerEvent, record_mpv_commands};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, commands) = record_mpv_commands();
+            view.player = Some(player);
+            view.library
+                .queue
+                .replace(continuation_page(0..2, None).tracks(), 0);
+            let speeds = || {
+                let commands = commands();
+                let speeds = commands.iter().filter(|command| command[1] == "speed");
+                speeds
+                    .map(|command| command[2].as_f64().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let start = |view: &mut Music, index, live, cx: &mut gpui::Context<Music>| {
+                view.library.queue.select(index);
+                view.play_current(cx);
+                view.reload_stream().unwrap();
+                let started = PlayerEvent::Started {
+                    track_id: view.active_id.unwrap(),
+                    paused: false,
+                    captions: false,
+                    live,
+                };
+                view.player_event(started, cx);
+            };
+            let double = PlaybackSpeed::try_from(2.).unwrap();
+
+            view.set_playback_speed(PlaybackSpeed::try_from(1.5).unwrap(), cx);
+            start(view, 0, true, cx);
+            assert_eq!(speeds(), [1.5, 1.]);
+            view.set_playback_speed(double, cx);
+            assert_eq!(speeds(), [0.; 0], "The new speed waits for the next song");
+            start(view, 1, false, cx);
+            assert_eq!(speeds(), [2.]);
+        });
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
