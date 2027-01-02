@@ -1847,20 +1847,24 @@ pub(in crate::app) fn clamp_lines(
     text
 }
 
-/// The text cut to fit one line, at any letter, as CSS's `text-overflow: ellipsis` does.
-fn clamp_line(
-    text: SharedString,
+/// Lays out a single line, cutting it at any letter with an ellipsis when it exceeds `width`,
+/// as CSS's `text-overflow: ellipsis` does.
+fn layout_single_line(
+    text: &SharedString,
     style: &TextStyle,
-    width: Pixels,
+    font_size: Pixels,
+    width: Option<Pixels>,
     window: &Window,
-) -> SharedString {
-    let size = style.font_size.to_pixels(window.rem_size());
-    let run = style.to_run(text.len());
-    let line = window.text_system().layout_line(&text, size, &[run], None);
-    if line.width <= width {
-        return text;
+) -> Arc<LineLayout> {
+    let line = window
+        .text_system()
+        .layout_line(text, font_size, &[style.to_run(text.len())], None);
+    match width {
+        Some(width) if line.width > width => {
+            end_with_ellipsis_layout(text, &line, style, width, window)
+        }
+        _ => line,
     }
-    end_with_ellipsis(&text, style, width, window).into()
 }
 
 /// Text that ends in an ellipsis where a browser would put it. GPUI's own ellipsis drops
@@ -1943,13 +1947,30 @@ pub(in crate::app) fn wrapping_text(text: impl Into<SharedString>) -> AnyElement
 }
 
 #[derive(Default)]
+enum ClampedLines {
+    #[default]
+    Empty,
+    Single {
+        line: Arc<LineLayout>,
+        decoration: DecorationRun,
+    },
+    Wrapped(Vec<WrappedLine>),
+}
+
+impl ClampedLines {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+}
+
+#[derive(Default)]
 pub(in crate::app) struct ClampedLayout {
     /// Kept free at the right.
     margin: Pixels,
     wrap_width: Option<Pixels>,
     line_height: Pixels,
     size: Size<Pixels>,
-    lines: Vec<WrappedLine>,
+    lines: ClampedLines,
     /// Whether some lines are hidden.
     cut: bool,
 }
@@ -1992,18 +2013,47 @@ impl Element for ClampedText {
                     return layout.size;
                 }
                 let font_size = style.font_size.to_pixels(window.rem_size());
+                let line_height = window.pixel_snap(
+                    style
+                        .line_height
+                        .to_pixels(font_size.into(), window.rem_size()),
+                );
+                let Some(max_lines) = max_lines else {
+                    let line = layout_single_line(&text, &style, font_size, wrap_width, window);
+                    let run = style.to_run(line.len);
+                    let decoration = DecorationRun {
+                        len: run.len as u32,
+                        color: run.color,
+                        background_color: run.background_color,
+                        underline: run.underline,
+                        strikethrough: run.strikethrough,
+                    };
+                    let full_height = line_height;
+                    let size = Size {
+                        width: px(0.).max(line.width).ceil(),
+                        height: full_height.min(line_height * shown as f32),
+                    };
+                    *layout = ClampedLayout {
+                        margin: px(0.),
+                        wrap_width,
+                        line_height,
+                        size,
+                        lines: ClampedLines::Single { line, decoration },
+                        cut: size.height < full_height,
+                    };
+                    return size;
+                };
                 let space = px(if hanging {
                     hanging_space(font_size.into())
                 } else {
                     0.
                 });
-                let text = match (wrap_width, max_lines) {
-                    (Some(width), Some(max_lines)) => {
+                let text = match wrap_width {
+                    Some(width) => {
                         clamp_lines(text.clone(), &style, width, space, max_lines, window).text
                     }
-                    (Some(width), None) => clamp_line(text.clone(), &style, width, window),
-                    (None, _) if right_to_left => text.trim_end().to_owned().into(),
-                    (None, _) => text.clone(),
+                    None if right_to_left => text.trim_end().to_owned().into(),
+                    None => text.clone(),
                 };
                 let run = style.to_run(text.len());
                 let lines = window
@@ -2012,15 +2062,10 @@ impl Element for ClampedText {
                         text,
                         font_size,
                         &[run],
-                        wrap_width.filter(|_| max_lines.is_some() && !right_to_left),
+                        wrap_width.filter(|_| !right_to_left),
                         None,
                     )
                     .unwrap_or_default();
-                let line_height = window.pixel_snap(
-                    style
-                        .line_height
-                        .to_pixels(font_size.into(), window.rem_size()),
-                );
                 let mut size = Size::<Pixels>::default();
                 for line in &lines {
                     let line = line.size(line_height);
@@ -2038,12 +2083,17 @@ impl Element for ClampedText {
                 {
                     size.width = width;
                 }
+                let lines = if lines.is_empty() {
+                    ClampedLines::Empty
+                } else {
+                    ClampedLines::Wrapped(lines.into_vec())
+                };
                 *layout = ClampedLayout {
                     margin,
                     wrap_width,
                     line_height,
                     size,
-                    lines: lines.into_vec(),
+                    lines,
                     cut: size.height < full_height,
                 };
                 size
@@ -2083,15 +2133,31 @@ impl Element for ClampedText {
             ..bounds
         };
         let mask = layout.cut.then_some(ContentMask { bounds });
-        window.with_content_mask(mask, |window| {
-            let mut origin = bounds.origin;
-            for line in &layout.lines {
-                if let Err(error) =
-                    line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
-                {
+        window.with_content_mask(mask, |window| match &layout.lines {
+            ClampedLines::Empty => {}
+            ClampedLines::Single { line, decoration } => {
+                if let Err(error) = line.paint(
+                    bounds.origin,
+                    layout.line_height,
+                    align,
+                    Some(bounds.size.width),
+                    std::slice::from_ref(decoration),
+                    window,
+                    cx,
+                ) {
                     eprintln!("Could not draw text: {error:#}");
                 }
-                origin.y += line.size(layout.line_height).height;
+            }
+            ClampedLines::Wrapped(lines) => {
+                let mut origin = bounds.origin;
+                for line in lines {
+                    if let Err(error) =
+                        line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
+                    {
+                        eprintln!("Could not draw text: {error:#}");
+                    }
+                    origin.y += line.size(layout.line_height).height;
+                }
             }
         });
     }
