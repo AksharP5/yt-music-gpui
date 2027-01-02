@@ -272,6 +272,7 @@ pub struct Music {
     /// The playing track, when its video has captions.
     captions_track: Option<u64>,
     live_track: Option<u64>,
+    applied_speed: PlaybackSpeed,
     video: Option<VideoAttachment>,
     video_release: Option<Task<()>>,
     screen_awake: Option<ScreenAwake>,

@@ -4840,6 +4840,70 @@ fn live_streams_play_at_normal_speed() -> Result<()> {
 }
 
 #[test]
+#[cfg(unix)]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn podcast_episodes_remember_their_own_playback_speed() -> Result<()> {
+    use crate::player::{PlaybackSpeed, PlayerEvent, record_mpv_commands};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, commands) = record_mpv_commands();
+            view.player = Some(player);
+            let mut tracks = continuation_page(0..2, None).tracks();
+            tracks[1].details.episode = Some(Box::default());
+            view.library.queue.replace(tracks, 0);
+            let speeds = || {
+                commands()
+                    .iter()
+                    .filter(|command| command[1] == "speed")
+                    .map(|command| command[2].as_f64().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let start = |view: &mut Music, index, live, cx: &mut gpui::Context<Music>| {
+                view.library.queue.select(index);
+                view.play_current(cx);
+                view.reload_stream().unwrap();
+                let started = PlayerEvent::Started {
+                    track_id: view.active_id.unwrap(),
+                    paused: false,
+                    captions: false,
+                    live,
+                };
+                view.player_event(started, cx);
+            };
+            let fast = PlaybackSpeed::try_from(1.5).unwrap();
+
+            start(view, 0, false, cx);
+            assert_eq!(speeds(), [0.; 0]);
+            start(view, 1, false, cx);
+            assert_eq!(speeds(), [0.; 0]);
+
+            // Stepping speed while playing an episode saves a separate podcast speed.
+            view.step_playback_speed(true, cx);
+            view.step_playback_speed(true, cx);
+            assert_eq!(view.library.speed, PlaybackSpeed::default());
+            assert_eq!(view.library.podcast_speed, Some(fast));
+            assert_eq!(speeds(), [1.25, 1.5]);
+
+            // Returning to a song restores music speed; moving back to the episode restores 1.5x.
+            start(view, 0, false, cx);
+            assert_eq!(speeds(), [1.]);
+            start(view, 1, false, cx);
+            assert_eq!(speeds(), [1.5]);
+
+            // A live episode still drops to 1x until a recorded episode plays.
+            start(view, 1, true, cx);
+            assert_eq!(speeds(), [1.]);
+            start(view, 1, false, cx);
+            assert_eq!(speeds(), [1.5]);
+        });
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {
