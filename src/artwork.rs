@@ -35,7 +35,8 @@ const WORKERS: usize = 16;
 const NEARBY_DOWNLOADS: usize = 12;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a cover that failed waits before it is downloaded again.
-pub const RETRY_DELAY: Duration = Duration::from_secs(30);
+const RETRY_DELAY: Duration = Duration::from_secs(30);
+const LONGEST_RETRY_DELAY: Duration = Duration::from_secs(120);
 #[cfg(any(target_os = "macos", windows))]
 const SQUARE_TIMEOUT: Duration = Duration::from_secs(6);
 // The workers share one client, and so one HTTP/2 connection and TLS handshake
@@ -302,6 +303,7 @@ enum CachedArtwork {
         last_used: u64,
     },
     Failed {
+        delay: Duration,
         retry_at: Instant,
         last_used: u64,
     },
@@ -508,7 +510,6 @@ impl Artwork {
     }
 
     fn get_resolution(&mut self, url: &str, resolution: Resolution) -> Option<Arc<RenderImage>> {
-        let mut expired = false;
         if let Some(cached) = self
             .cache
             .get_mut(url)
@@ -525,18 +526,15 @@ impl Artwork {
                 CachedArtwork::Failed {
                     retry_at,
                     last_used,
+                    ..
                 } if *retry_at > Instant::now() => {
                     self.next_use += 1;
                     *last_used = self.next_use;
                     return None;
                 }
-                CachedArtwork::Failed { .. } => {
-                    expired = true;
-                }
+                // Stays until its retry ends, so that another failure waits longer.
+                CachedArtwork::Failed { .. } => {}
             }
-        }
-        if expired {
-            self.remove_cached(url, resolution);
         }
         let request = ArtworkRequest {
             url: url.to_owned(),
@@ -570,10 +568,22 @@ impl Artwork {
         loaded.image.is_ok() && !matches!(self.pending.get(&loaded.request), Some(Pending::Nearby))
     }
 
-    /// Whether a cover on screen is missing only because of a passing problem.
-    pub fn should_retry(&self, loaded: &LoadedArtwork) -> bool {
-        loaded.image.as_ref().is_err_and(temporary_failure)
-            && !matches!(self.pending.get(&loaded.request), Some(Pending::Nearby))
+    /// How long to wait for a cover on screen that is missing only because of a passing problem.
+    pub fn retry_in(&self, loaded: &LoadedArtwork) -> Option<Duration> {
+        let passing = loaded.image.as_ref().is_err_and(temporary_failure)
+            && !matches!(self.pending.get(&loaded.request), Some(Pending::Nearby));
+        passing.then(|| self.retry_delay(&loaded.request))
+    }
+
+    fn retry_delay(&self, request: &ArtworkRequest) -> Duration {
+        match self
+            .cache
+            .get(&request.url)
+            .and_then(|sizes| sizes.get(&request.resolution))
+        {
+            Some(CachedArtwork::Failed { delay, .. }) => (*delay * 2).min(LONGEST_RETRY_DELAY),
+            _ => RETRY_DELAY,
+        }
     }
 
     /// Lets covers that failed be tried again at once, now that the connection is back.
@@ -596,6 +606,7 @@ impl Artwork {
         });
         self.next_use += 1;
         let last_used = self.next_use;
+        let delay = self.retry_delay(&loaded.request);
         let previous = self.cache.entry(loaded.request.url).or_default().insert(
             loaded.request.resolution,
             match loaded.image {
@@ -608,12 +619,13 @@ impl Artwork {
                     }
                 }
                 Err(_) => CachedArtwork::Failed {
+                    delay,
                     // Repaints must not repeat a failed download of a nearby cover, but
                     // the cover gets another try as soon as it is in view.
                     retry_at: if pending == Some(Pending::Nearby) {
                         Instant::now()
                     } else {
-                        Instant::now() + RETRY_DELAY
+                        Instant::now() + delay
                     },
                     last_used,
                 },
@@ -2812,17 +2824,27 @@ mod tests {
     }
 
     #[test]
-    fn only_covers_that_could_load_later_are_retried() {
-        let (artwork, _loaded) = Artwork::new();
-        for (status, retry) in [("503 Service Unavailable", true), ("404 Not Found", false)] {
-            let request = request("https://lh3.googleusercontent.com/a=w48-h48", ROW);
-            let replies = vec![(status, Vec::new()); 2];
-            let (image, _) = load_from_local_server(&request, replies);
-            let loaded = LoadedArtwork {
-                request,
-                image: image.map(Arc::new),
-            };
-            assert_eq!(artwork.should_retry(&loaded), retry, "{status}");
+    fn only_covers_that_could_load_later_are_retried_ever_less_often() {
+        let mut artwork = artwork_with_idle_worker();
+        let seconds = |seconds| Some(Duration::from_secs(seconds));
+        for (status, waits) in [
+            (
+                "503 Service Unavailable",
+                [30, 60, 120, 120].map(seconds).as_slice(),
+            ),
+            ("404 Not Found", &[None]),
+        ] {
+            for wait in waits {
+                let request = request("https://lh3.googleusercontent.com/a=w48-h48", ROW);
+                let replies = vec![(status, Vec::new()); 2];
+                let (image, _) = load_from_local_server(&request, replies);
+                let loaded = LoadedArtwork {
+                    request,
+                    image: image.map(Arc::new),
+                };
+                assert_eq!(artwork.retry_in(&loaded), *wait, "{status}");
+                artwork.insert(loaded);
+            }
         }
     }
 
