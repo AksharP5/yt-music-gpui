@@ -133,6 +133,7 @@ impl RenderOnce for CardSubtitle {
         let hover = window.use_keyed_state("card-subtitle-hover", cx, |_, _| None::<usize>);
         let hovered = *hover.read(cx);
         let full: String = self.runs.iter().map(CreditRun::label).collect();
+        let right_to_left = reads_right_to_left(&full);
         // The mark goes in first, so the link ranges count it.
         let mut text = format!("{}{}", ltr_mark(&full), self.indent);
         let mut ranges = Vec::new();
@@ -140,6 +141,9 @@ impl RenderOnce for CardSubtitle {
         for run in self.runs {
             let start = text.len();
             match run {
+                CreditRun::Plain(label) if right_to_left => {
+                    text.push_str(&parts_in_order(&label));
+                }
                 CreditRun::Plain(label) => text.push_str(&label),
                 CreditRun::Link(link) => {
                     // The web wraps links like plain text on a line that starts with marks.
