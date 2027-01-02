@@ -157,12 +157,12 @@ pub(in crate::app) struct PlayerPage {
     pub(in crate::app) sheet_open: bool,
     sheet_slide: Option<Slide>,
     /// The parts of the video the stacked page has scrolled under the header or the
-    /// player bar, and the control shown on it, as of its last frame.
+    /// player bar, as of its last frame.
     pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
     /// Where the seek bar shows the time under the pointer, as of the player bar's last frame.
     pub(in crate::app) seek_preview: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Whether the pointer is over the video or cover, which then shows its controls.
-    pub(in crate::app) media_hovered: bool,
+    /// Whether the video's last frame showed the buttons in its corner.
+    pub(in crate::app) media_buttons_shown: bool,
     /// The pointer can leave the full-screen window even while playback is paused.
     pub(in crate::app) pointer_out: bool,
     /// When a click on the video or cover last played or paused, and the icon that shows it.
@@ -262,7 +262,7 @@ impl PlayerPage {
             sheet_slide: None,
             video_clip: Rc::default(),
             seek_preview: Rc::default(),
-            media_hovered: false,
+            media_buttons_shown: false,
             pointer_out: false,
             pulse: None,
             stacked: false,
