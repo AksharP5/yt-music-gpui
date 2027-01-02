@@ -1454,8 +1454,8 @@ impl Music {
     pub(in crate::app) fn queue_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(intent) = self.take_queue_advance() {
             self.advance_queue(intent, cx);
-        } else {
-            self.resume_autoplay(cx);
+        } else if !self.resume_autoplay(cx) {
+            self.extend_autoplay(cx);
         }
         if self.playback == Playback::Stopped
             && self.library.queue.current().is_none()

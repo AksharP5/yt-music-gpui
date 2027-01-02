@@ -5614,6 +5614,50 @@ fn queue_chip_updates_or_clears_radio_shuffle_from_the_loaded_mix() -> Result<()
     })
 }
 
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic autoplay"]
+fn removing_upcoming_queue_songs_near_the_end_fetches_autoplay() -> Result<()> {
+    use crate::{app::PlaybackQuery, queue_source::tests::watch};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.library.autoplay = true;
+            let (jobs, pending) = async_channel::bounded(4);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+
+            let songs = [
+                "aaaaaaaaaaa",
+                "bbbbbbbbbbb",
+                "ccccccccccc",
+                "ddddddddddd",
+                "eeeeeeeeeee",
+                "fffffffffff",
+            ];
+            let initial = watch(&songs, Some("more-autoplay"), None);
+            view.library.queue.replace(initial.queue.clone(), 0);
+            view.radio = initial.continuation.clone();
+            view.autoplay_seeded = true;
+
+            // With 5 upcoming tracks, removing 1 (leaving 4 > 3) does not fetch yet.
+            view.remove_queue_track(5, cx);
+            assert!(view.playback_jobs.captured().try_recv().is_err());
+
+            // Removing another leaves 3 upcoming tracks, which immediately asks for autoplay.
+            view.remove_queue_track(4, cx);
+            let job = view
+                .playback_jobs
+                .captured()
+                .try_recv()
+                .expect("removing upcoming tracks down to 3 must trigger autoplay fetch");
+            assert!(matches!(job.query, PlaybackQuery::More(_)));
+        });
+    })
+}
+
 /// Music goes on after a single, and Up next lists what follows an album as it starts.
 #[test]
 #[ignore = "requires an isolated desktop; no player, synthetic album and autoplay"]
