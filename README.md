@@ -107,6 +107,7 @@ For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows.
 | gl | Go to Library |
 | g, | Go to Settings |
 | / or CTRL/CMD + k | Search |
+| CTRL/CMD + f | Find in playlist |
 | ALT + left arrow or mouse back | Back |
 | ALT + right arrow or mouse forward | Forward |
 

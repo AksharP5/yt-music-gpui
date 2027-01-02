@@ -389,6 +389,52 @@ fn typing_in_playlist_find_leaves_playback_and_navigation_alone() -> anyhow::Res
 }
 
 #[test]
+#[ignore = "requires a native window and isolated guest data"]
+fn secondary_f_opens_playlist_find_only_on_collection_pages() -> anyhow::Result<()> {
+    use crate::app::sync::tests::page;
+
+    check_cache_window(async |mut ui| {
+        let find_key = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+
+        // Home has no collection header: Ctrl/Cmd+F leaves playlist_find closed.
+        ui.key(find_key).await;
+        ui.update(|view, _, _| assert!(view.playlist_find.is_none()));
+
+        // A playlist page opens and focuses Find in playlist on Ctrl/Cmd+F.
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.route = Route::Browse(BrowseLink::new("VLtest", "Playlist"));
+            view.page = page(5, false);
+            view.page.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                        "title":{"simpleText":"Playlist"}
+                    }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            view.rebuild_rows();
+            cx.notify();
+        });
+        ui.frame().await;
+        ui.key(find_key).await;
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.playlist_find.is_some(),
+                "Ctrl/Cmd+F must open Find in playlist on a playlist page"
+            );
+        });
+        ui.key("escape").await;
+        ui.update(|view, _, _| assert!(view.playlist_find.is_none()));
+    })
+}
+
+#[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()> {
     use crate::app::{Music, SettingsSection, playback::sleep::SleepChoice};

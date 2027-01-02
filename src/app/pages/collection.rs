@@ -215,6 +215,15 @@ fn episode_description_preview(description: &str) -> String {
 }
 
 impl Music {
+    /// Whether the current page supports Find in playlist (a non-artist, non-episode collection).
+    pub(in crate::app) fn can_find_in_playlist(&self) -> bool {
+        !self.route.is_home()
+            && !matches!(self.route, Route::Explore)
+            && self.page.header.is_some()
+            && !self.route.is_artist()
+            && self.page_episode().is_none()
+    }
+
     pub(in crate::app) fn open_playlist_find(
         &mut self,
         window: &mut Window,
