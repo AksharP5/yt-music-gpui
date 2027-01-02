@@ -1425,7 +1425,7 @@ impl Music {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .one_line()
                     .text_size(px(23.))
                     .font_weight(FontWeight::BOLD)
                     .child(title.to_owned()),
@@ -1649,7 +1649,7 @@ impl Music {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .one_line()
                             .pt(px(18.))
                             .pl(px(16.))
                             .text_size(px(20.))
@@ -2203,7 +2203,7 @@ impl Music {
                             full_text(div().id("title"), choice.title.clone(), theme)
                                 .mt(px(if compact { 4. } else { 8. }))
                                 .w_full()
-                                .truncate()
+                                .one_line()
                                 .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::NORMAL)
@@ -2214,7 +2214,7 @@ impl Music {
                                 full_text(div().id("byline"), choice.byline.clone(), theme)
                                     .mt(px(2.))
                                     .w_full()
-                                    .truncate()
+                                    .one_line()
                                     .text_size(px(12.))
                                     .line_height(px(16.))
                                     .text_color(gpui::white().opacity(0.7))
@@ -2341,7 +2341,7 @@ impl Music {
                                                         choice.title.clone(),
                                                         theme,
                                                     )
-                                                    .truncate()
+                                                    .one_line()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .child(ClampedText::single_line(
                                                         choice.title.clone(),
@@ -2354,7 +2354,7 @@ impl Music {
                                                             byline.clone(),
                                                             theme,
                                                         )
-                                                        .truncate()
+                                                        .one_line()
                                                         .text_color(gpui::white().opacity(0.7))
                                                         .child(ClampedText::single_line(byline)),
                                                     )

@@ -2048,7 +2048,7 @@ impl Music {
                                         heading.child(
                                             div()
                                                 .mb(px(2.))
-                                                .truncate()
+                                                .one_line()
                                                 .text_size(px(text_size))
                                                 .line_height(px(if large { 19. } else { 16. }))
                                                 .text_color(rgb(0xaaaaaa))
@@ -2203,7 +2203,7 @@ impl Music {
                             .id("title")
                             .flex()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(title.min_w_0().truncate()),
+                            .child(title.min_w_0().one_line()),
                         item.title().to_owned(),
                         self.theme,
                     ))

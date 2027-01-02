@@ -827,7 +827,7 @@ impl Music {
         .aria_level(1)
         .aria_label(self.page.title.clone())
         .min_w_0()
-        .truncate()
+        .one_line()
         .text_size(px(title_size))
         .line_height(relative(1.2))
         .font_weight(FontWeight::BOLD)

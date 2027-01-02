@@ -699,7 +699,7 @@ impl Music {
                         .child(full_text(
                             div()
                                 .id("title")
-                                .truncate()
+                                .one_line()
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(ClampedText::single_line(left_to_right(
                                     track.title.clone(),
@@ -719,7 +719,7 @@ impl Music {
                                         icon("explicit", 16., rgb(INACTIVE).into()).flex_shrink_0(),
                                     )
                                 })
-                                .child(div().min_w_0().truncate().child(subtitle)),
+                                .child(div().min_w_0().one_line().child(subtitle)),
                             byline,
                             self.theme,
                         )),
@@ -1179,7 +1179,7 @@ impl Music {
                                 div()
                                     .id("title")
                                     .spoken(title.clone())
-                                    .truncate()
+                                    .one_line()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(ClampedText::single_line(title)),
                             )
@@ -1187,7 +1187,7 @@ impl Music {
                                 div()
                                     .id("byline")
                                     .spoken(byline.clone())
-                                    .truncate()
+                                    .one_line()
                                     .text_color(gpui::white().opacity(0.7))
                                     .child(ClampedText::single_line(byline)),
                             ),

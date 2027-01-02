@@ -336,7 +336,7 @@ impl Music {
                 div()
                     .id("title")
                     .spoken(title.clone())
-                    .truncate()
+                    .one_line()
                     .font_weight(FontWeight::MEDIUM)
                     .child(ClampedText::single_line(title)),
             )
@@ -344,7 +344,7 @@ impl Music {
                 div()
                     .id("byline")
                     .spoken(self.status_or_artists())
-                    .truncate()
+                    .one_line()
                     .text_size(px(12.))
                     .text_color(gpui::white().opacity(0.7))
                     .child(ClampedText::single_line(self.status_or_artists())),
