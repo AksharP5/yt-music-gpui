@@ -79,12 +79,17 @@ impl FileList {
         Ok(list)
     }
 
-    fn read(path: &Path) -> Result<Self> {
+    fn read_hashed(path: &Path) -> Result<(Self, String)> {
         let mut bytes = Vec::new();
         File::open(path)?
             .take(MAX_LIST_BYTES)
             .read_to_end(&mut bytes)?;
-        Self::parse(&bytes)
+        let sha256 = release::sha256_hex(&bytes);
+        Ok((Self::parse(&bytes)?, sha256))
+    }
+
+    fn read(path: &Path) -> Result<Self> {
+        Self::read_hashed(path).map(|(list, _)| list)
     }
 }
 
@@ -429,16 +434,19 @@ struct Swap<'a> {
     new: PathBuf,
     old: PathBuf,
     release: FileList,
+    list_sha256: String,
 }
 
 impl<'a> Swap<'a> {
     fn open(staged: &Path, folder: &'a Path) -> Result<Self> {
+        let (release, list_sha256) =
+            FileList::read_hashed(&staged.join(PENDING)).context("The staged update is damaged")?;
         Ok(Self {
             folder,
             new: staged.join(NEW),
             old: staged.join(OLD),
-            release: FileList::read(&staged.join(PENDING))
-                .context("The staged update is damaged")?,
+            release,
+            list_sha256,
         })
     }
 
@@ -456,7 +464,13 @@ impl<'a> Swap<'a> {
     }
 
     fn apply(&self) -> Result<()> {
-        for (name, sha256) in &self.release.files {
+        for (name, sha256) in self
+            .release
+            .files
+            .iter()
+            .map(|(name, sha256)| (name.as_str(), sha256.as_str()))
+            .chain([(FILE_LIST, self.list_sha256.as_str())])
+        {
             self.check_installed_path(name)?;
             let waiting = self.new.join(name);
             let path = if waiting.try_exists()? {
@@ -999,6 +1013,33 @@ mod tests {
         let before = contents(&target);
         assert!(swap_in(&staged, folder).is_err());
         assert_eq!(contents(&target), before);
+        assert_eq!(fs::read(folder.join(EXE)).unwrap(), b"old app");
+    }
+
+    #[test]
+    fn a_damaged_or_linked_file_list_is_refused() {
+        let (folder, staged) = installed();
+        let folder = folder.path();
+        let before = contents(folder);
+        fs::write(staged.join(NEW).join(FILE_LIST), b"damaged").unwrap();
+        let resumed = resume(folder, OLD_VERSION);
+        assert!(!resumed.swapped);
+        assert_eq!(resumed.unfinished, Some(NEW_VERSION));
+        remove_leftovers(&resumed.leftovers);
+        assert!(!staged.exists());
+        assert_eq!(contents(folder), before);
+
+        let (folder, staged) = installed();
+        let folder = folder.path();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::remove_file(folder.join(FILE_LIST)).unwrap();
+        let link = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&folder.join(FILE_LIST), elsewhere.path()])
+            .output()
+            .unwrap();
+        assert!(link.status.success());
+        assert!(swap_in(&staged, folder).is_err());
         assert_eq!(fs::read(folder.join(EXE)).unwrap(), b"old app");
     }
 
