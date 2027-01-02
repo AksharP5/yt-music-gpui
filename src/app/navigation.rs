@@ -2566,17 +2566,27 @@ impl Music {
                     }
                     self.rebuild_rows();
                 }
-                if self.page.continuation.is_none() && !self.selected_songs.is_empty() {
-                    self.selected_songs.retain(|selected| {
-                        self.page
+                if matches!(result.job.query, Query::Reload(_)) {
+                    self.selected_songs.clear();
+                } else if !self.selected_songs.is_empty() {
+                    let mut refreshed = Vec::with_capacity(self.selected_songs.len());
+                    for selected in self.selected_songs.drain(..) {
+                        if let Some(live) = self
+                            .page
                             .playable_tracks()
-                            .any(|track| track.same_playlist_entry(selected))
-                    });
-                    if self.selected_songs.is_empty()
-                        && matches!(self.overlay_kind(), Some(Overlay::Selection))
-                    {
-                        self.drop_overlay(cx);
+                            .find(|track| track.same_playlist_entry(&selected))
+                        {
+                            refreshed.push((**live).clone());
+                        } else if self.page.continuation.is_some() {
+                            refreshed.push(selected);
+                        }
                     }
+                    self.selected_songs = refreshed;
+                }
+                if self.selected_songs.is_empty()
+                    && matches!(self.overlay_kind(), Some(Overlay::Selection))
+                {
+                    self.drop_overlay(cx);
                 }
                 self.sync.page_fetched_at =
                     (!replayed_changes && reload_verified).then(Instant::now);
