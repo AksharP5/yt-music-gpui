@@ -150,7 +150,7 @@ def refuses(ydl, urls, *, now=time.monotonic):
 
     It does so for some sessions and most songs, so ask for the last byte.
     Once a guest session passes a real Range probe, skip re-probing until
-    SESSION_VERIFY_TTL elapses or replace_guest_session resets it.
+    SESSION_VERIFY_TTL elapses, playback retries, or the session changes.
     """
     from urllib.parse import parse_qs, urlsplit
 
@@ -264,6 +264,8 @@ def main():
             for line in sys.stdin:
                 try:
                     request = json.loads(line)
+                    if request.get('verify'):
+                        ydl._guest_verified_at = None
                     response = extract(ydl, player_response, request, signed_in)
                     for _ in range(SESSION_RETRIES):
                         if signed_in or not response['urls'] or not refuses(ydl, response['urls']):

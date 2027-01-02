@@ -715,7 +715,7 @@ impl Actor<'_> {
         }
         let target = PreparedTarget {
             lane: if options.full_lookup {
-                ResolverLane::Full
+                ResolverLane::Retry
             } else {
                 key.lane(false, self.credentials.is_some())
             },

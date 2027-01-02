@@ -428,7 +428,7 @@ exec(sys.argv.pop(1))
         self.assertNotEqual(server.returncode, 0)
         self.assertEqual(stdout, '')
 
-    def test_warm_server_replaces_a_guest_session_youtube_refuses_streams_to(self):
+    def test_warm_guest_retry_rechecks_a_verified_session_and_replaces_it_on_403(self):
         code = r"""
 import io, itertools, sys
 if zipapp := sys.argv.pop(1):
@@ -447,14 +447,15 @@ def extract(self, url):
     if 'VISITOR_INFO1_LIVE' not in cookies:
         self._set_cookie('.youtube.com', 'VISITOR_INFO1_LIVE', str(next(visitors)))
     visitor = self._get_cookies('https://www.youtube.com')['VISITOR_INFO1_LIVE'].value
-    return {'id': 'abcdefghijk', 'title': 'Synthetic', 'formats': [
-        {'format_id': '251', 'url': f'https://rr1.googlevideo.com/audio?clen=100&visitor={visitor}',
+    song = self._match_id(url)
+    return {'id': song, 'title': 'Synthetic', 'formats': [
+        {'format_id': '251', 'url': f'https://rr1.googlevideo.com/audio?clen=100&song={song}&visitor={visitor}',
          'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus'}]}
 
 def urlopen(self, request):
     assert request.headers['Range'] == 'bytes=99-99'
     probes.append(request.url)
-    refused = request.url.endswith('visitor=1')
+    refused = request.url.endswith('song=other000001&visitor=1')
     response = Response(io.BytesIO(b'0'), request.url, {}, status=403 if refused else 206)
     if refused:
         raise HTTPError(response)
@@ -464,18 +465,27 @@ YoutubeIE._real_extract = extract
 yt_dlp.YoutubeDL.urlopen = urlopen
 exec(sys.argv.pop(1))
 assert probes == [
-    'https://rr1.googlevideo.com/audio?clen=100&visitor=1',
-    'https://rr1.googlevideo.com/audio?clen=100&visitor=2',
+    'https://rr1.googlevideo.com/audio?clen=100&song=abcdefghijk&visitor=1',
+    'https://rr1.googlevideo.com/audio?clen=100&song=other000001&visitor=1',
+    'https://rr1.googlevideo.com/audio?clen=100&song=other000001&visitor=2',
 ], f'unexpected Range probes: {probes}'
 """
-        request = json.dumps({'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestaudio'}) + '\n'
+        first = {'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestaudio'}
+        other = {'url': 'https://music.youtube.com/watch?v=other000001', 'format': 'bestaudio'}
+        requests = [first, other, {**other, 'verify': True}, other]
         server = subprocess.run([sys.executable, '-I', '-B', '-u', '-c', code, zipapp or '', server_script,
                                  zipapp or 'unused-script', '--ignore-config', '--get-url', '--no-cache-dir',
                                  '--quiet', '--no-warnings', '--no-playlist', '--no-plugin-dirs'],
-                                input=request * 3, capture_output=True, text=True, timeout=15)
+                                input=''.join(json.dumps(request) + '\n' for request in requests),
+                                capture_output=True, text=True, timeout=15)
         self.assertEqual(server.returncode, 0, server.stderr)
         self.assertEqual([json.loads(line).get('urls') for line in server.stdout.splitlines()], [
-            None, *[['https://rr1.googlevideo.com/audio?clen=100&visitor=2']] * 3])
+            None,
+            ['https://rr1.googlevideo.com/audio?clen=100&song=abcdefghijk&visitor=1'],
+            ['https://rr1.googlevideo.com/audio?clen=100&song=other000001&visitor=1'],
+            ['https://rr1.googlevideo.com/audio?clen=100&song=other000001&visitor=2'],
+            ['https://rr1.googlevideo.com/audio?clen=100&song=other000001&visitor=2'],
+        ])
 
     def test_one_shot_cli_reads_the_same_credentials(self):
         server = self.server(one_shot=True)
