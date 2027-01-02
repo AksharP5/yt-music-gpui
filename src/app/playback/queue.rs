@@ -1048,11 +1048,21 @@ impl Music {
 
     pub(in crate::app) fn dismiss_queue_with_undo(&mut self, cx: &mut Context<Self>) {
         let previous = self.library.queue.clone();
+        let position = if self.plays_live() {
+            0.
+        } else {
+            self.seek_position()
+        };
+        let measured_duration = self.measured_duration.clone();
         self.clear_queue(cx);
         if !previous.tracks.is_empty() {
             self.show_action_toast(
                 "Queue dismissed",
-                ToastAction::RestoreQueue(Box::new(previous)),
+                ToastAction::RestoreQueue {
+                    previous: Box::new(previous),
+                    position,
+                    measured_duration,
+                },
                 cx,
             );
         }
