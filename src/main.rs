@@ -130,20 +130,26 @@ fn wait_for_instance(
 ) -> anyhow::Result<Option<auth::InstanceLock>> {
     use std::time::{Duration, Instant};
 
-    const TIMEOUT: Duration = Duration::from_secs(2);
+    const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
     // An existing window can't honor --connect and might expose a saved account for --guest.
     let activate = startup == app::Startup::Restore;
+    let timeout = if activate {
+        // Right after the computer starts, a player can take this long to show its window.
+        Duration::from_secs(15)
+    } else {
+        REPLY_TIMEOUT
+    };
     #[cfg(target_os = "linux")]
     let bus = if activate {
         Some(
             zbus::blocking::connection::Builder::session()?
-                .method_timeout(TIMEOUT)
+                .method_timeout(REPLY_TIMEOUT)
                 .build()?,
         )
     } else {
         None
     };
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         #[cfg(target_os = "linux")]
         if let Some(bus) = &bus

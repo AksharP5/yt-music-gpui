@@ -76,7 +76,7 @@ mod zoom;
 use account_state::*;
 pub use bootstrap::StartupData;
 use components::*;
-pub(crate) use components::{Hinted, KeyboardControl, icon, left_to_right};
+pub(crate) use components::{Hinted, KeyboardControl, OneLine, icon, left_to_right};
 use dialogs::settings::{SettingMenu, SettingsSection};
 use dialogs::*;
 use interaction::Drag;

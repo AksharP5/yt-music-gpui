@@ -613,6 +613,15 @@ impl Music {
         self.live_track.is_some() && self.live_track == self.active_id
     }
 
+    /// A live stream can't be played faster than it is broadcast.
+    pub(super) fn playback_speed(&self) -> PlaybackSpeed {
+        if self.plays_live() {
+            PlaybackSpeed::default()
+        } else {
+            self.library.speed
+        }
+    }
+
     pub(in crate::app) fn deferred_track(&mut self) -> Option<&mut PlaybackResume> {
         match self.account_operation.as_mut()?.pending_playback()? {
             Some(PlaybackIntent::Track(resume)) => Some(resume),
@@ -1054,8 +1063,10 @@ impl Music {
         if self.library.speed == speed {
             return;
         }
-        self.player_command(|player| player.set_speed(speed));
         self.library.speed = speed;
+        if !self.plays_live() {
+            self.player_command(|player| player.set_speed(speed));
+        }
         self.save_controls_after_input();
         self.publish_desktop();
         if self.error.is_some()
@@ -1300,10 +1311,9 @@ impl Music {
             }
             _ => None,
         };
-        self.live_track = self
-            .live_track
-            .filter(|live| Some(*live) == self.active_id)
-            .map(|_| id);
+        if self.plays_live() {
+            self.live_track = Some(id);
+        }
         self.active_id = Some(id);
         self.seekable = false;
         // Reopening at a pending target replaces the old stream's seek reply.
@@ -1559,7 +1569,12 @@ impl Music {
                     return;
                 }
                 self.captions_track = captions.then_some(track_id);
+                let after_live = self.live_track.is_some();
                 self.live_track = live.then_some(track_id);
+                if live || after_live {
+                    let speed = self.playback_speed();
+                    self.player_command(|player| player.set_speed(speed));
+                }
                 self.age_restricted = None;
                 self.outage = None;
                 self.playback = Playback::Loaded {
