@@ -84,8 +84,14 @@ pub enum MenuCommand {
     Previous,
     VolumeUp,
     VolumeDown,
+    Mute,
+    Faster,
+    Slower,
+    NormalSpeed,
     Shuffle,
     Repeat,
+    DismissQueue,
+    KeyboardShortcuts,
 }
 
 #[cfg(target_os = "macos")]
@@ -104,34 +110,55 @@ pub fn menu_command(command: MenuCommand, cx: &mut App) {
         MenuCommand::Previous => music.update(cx, |music, cx| music.previous(cx)),
         MenuCommand::VolumeUp => music.update(cx, |music, cx| music.step_volume(10., cx)),
         MenuCommand::VolumeDown => music.update(cx, |music, cx| music.step_volume(-10., cx)),
+        MenuCommand::Mute => music.update(cx, Music::toggle_mute),
+        MenuCommand::Faster => music.update(cx, |music, cx| music.step_playback_speed(true, cx)),
+        MenuCommand::Slower => music.update(cx, |music, cx| music.step_playback_speed(false, cx)),
+        MenuCommand::NormalSpeed => music.update(cx, |music, cx| {
+            music.set_current_speed(PlaybackSpeed::default(), cx)
+        }),
         MenuCommand::Shuffle => music.update(cx, |music, cx| music.shuffle_queue(cx)),
         MenuCommand::Repeat => music.update(cx, |music, cx| music.cycle_repeat(cx)),
+        MenuCommand::DismissQueue => {
+            with_music_window(music, cx, |music, _, cx| music.dismiss_queue_with_undo(cx))
+        }
+        MenuCommand::KeyboardShortcuts => with_music_window(music, cx, |music, window, cx| {
+            music.open_overlay(Overlay::Help, window, cx)
+        }),
     }
 }
 
 #[cfg(target_os = "macos")]
 fn open_settings(music: Entity<Music>, section: SettingsSection, check: bool, cx: &mut App) {
+    with_music_window(music, cx, move |music, window, cx| {
+        music.open_overlay(Overlay::Settings, window, cx);
+        music.settings_section = section;
+        music.settings_listed = section == SettingsSection::General;
+        let checkable = matches!(
+            music.update_status,
+            UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Failed(_)
+        );
+        if check && checkable {
+            music.check_for_updates(true, cx);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn with_music_window(
+    music: Entity<Music>,
+    cx: &mut App,
+    action: impl FnOnce(&mut Music, &mut Window, &mut Context<Music>) + 'static,
+) {
     cx.defer(move |cx| {
         show_window(music.clone(), cx);
         let Some(window) = music.read(cx).window_handle else {
             return;
         };
         let opened = window.update(cx, |_, window, cx| {
-            music.update(cx, |music, cx| {
-                music.open_overlay(Overlay::Settings, window, cx);
-                music.settings_section = section;
-                music.settings_listed = section == SettingsSection::General;
-                let checkable = matches!(
-                    music.update_status,
-                    UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Failed(_)
-                );
-                if check && checkable {
-                    music.check_for_updates(true, cx);
-                }
-            });
+            music.update(cx, |music, cx| action(music, window, cx));
         });
         if let Err(error) = opened {
-            eprintln!("Could not open Settings: {error:#}");
+            eprintln!("Could not reach the player window: {error:#}");
         }
     });
 }
