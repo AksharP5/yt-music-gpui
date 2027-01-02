@@ -1796,6 +1796,7 @@ impl Music {
                         .role(Role::Button)
                         .aria_label("Sync lyrics")
                         .keyboard_control(theme)
+                        .block_mouse_except_scroll()
                         .absolute()
                         .right(px(16.))
                         .bottom(px(16.))
