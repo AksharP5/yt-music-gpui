@@ -121,8 +121,10 @@ def default_profile(desktop, home, config):
     ):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
     if desktop in ("librewolf.desktop", "io.gitlab.librewolf-community.desktop"):
-        config = app_config(desktop, home, config)
-        return firefox_profile("LibreWolf", (config / "librewolf/librewolf", home / ".librewolf"))
+        app = app_config(desktop, home, config)
+        # Flatpak's --persist=.librewolf keeps the folder of earlier versions in the app's data directory.
+        earlier = home if app == config else app.parent
+        return firefox_profile("LibreWolf", (app / "librewolf/librewolf", earlier / ".librewolf"))
     if desktop in SNAPS:
         browser, directory = SNAPS[desktop]
         root = home / "snap" / directory

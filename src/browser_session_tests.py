@@ -4,6 +4,7 @@ from contextlib import closing
 import ctypes
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -427,12 +428,19 @@ class LinuxLauncherTests(unittest.TestCase):
             )
             app = "io.gitlab.librewolf-community"
             (shared / f"applications/{app}.desktop").write_text(f"[Desktop Entry]\nX-Flatpak={app}\n")
-            for name, config in (("librewolf", self.config), (app, self.home / ".var/app" / app / "config")):
-                self._check_profile_states(
-                    config / "librewolf/librewolf",
-                    "LibreWolf",
-                    lambda: helper["default_profile"](f"{name}.desktop", self.home, self.config),
-                )
+            data = self.home / ".var/app" / app
+            current = (self.config / "librewolf/librewolf", data / "config/librewolf/librewolf")
+            earlier = (self.home / ".librewolf", data / ".librewolf")
+            for roots in (current, earlier):
+                # The Flatpak's folder is checked while the native browser already has a profile.
+                for name, root in zip(("librewolf", app), roots):
+                    self._check_profile_states(
+                        root,
+                        "LibreWolf",
+                        lambda: helper["default_profile"](f"{name}.desktop", self.home, self.config),
+                    )
+                for root in roots:
+                    shutil.rmtree(root)
 
     def test_ardia_prefers_an_existing_linux_profile_over_the_new_gpui_layout(self) -> None:
         os.environ["XDG_DATA_HOME"] = str(self.home / "data")
