@@ -680,6 +680,12 @@ impl Actor<'_> {
                     captions: state.captions.contains_key(&track_id),
                     live: state.live.contains(&track_id),
                 });
+                if state.buffering {
+                    let _ = self.events.send_blocking(PlayerEvent::Buffering {
+                        track_id,
+                        buffering: true,
+                    });
+                }
             }
             return state.set_paused(options.paused, &mut self.connection);
         }

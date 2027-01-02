@@ -861,6 +861,7 @@ pub(super) struct PlaybackState {
     pub(super) speed_change: Option<SpeedChange>,
     pub(super) duration: Option<f64>,
     pub(super) seekable: bool,
+    pub(super) buffering: bool,
     pub(super) paused: bool,
     pub(super) pause_sync: PauseSync,
     pub(super) pause_revision: u64,
@@ -1466,6 +1467,7 @@ impl PlaybackState {
                 self.advancing_to = None;
                 self.loaded = false;
                 self.seekable = false;
+                self.buffering = false;
                 self.position = None;
                 self.duration = None;
                 self.live_origin = None;
@@ -1509,6 +1511,12 @@ impl PlaybackState {
                         seekable: true,
                     });
                 }
+                if self.buffering {
+                    let _ = events.send_blocking(PlayerEvent::Buffering {
+                        track_id,
+                        buffering: true,
+                    });
+                }
             }
             Some("end-file") => {
                 let ended_track = value["playlist_entry_id"]
@@ -1521,6 +1529,7 @@ impl PlaybackState {
                 };
                 if ended_current {
                     self.file_active = false;
+                    self.buffering = false;
                     #[cfg(target_os = "macos")]
                     {
                         self.video_source_size = None;
@@ -1924,6 +1933,11 @@ impl PlaybackState {
         }
         if value["name"] == "seekable" && self.current.is_some() && self.current == self.desired {
             self.seekable = value["data"].as_bool().unwrap_or(false) && !self.plays_live();
+        }
+        if value["name"] == "paused-for-cache"
+            && let Some(buffering) = value["data"].as_bool()
+        {
+            self.buffering = buffering;
         }
         if value["name"] == "pause"
             && self.current.is_some()
@@ -4175,5 +4189,37 @@ pub(super) mod tests {
             let expected = should_seek.then(|| json!(["seek", 12.5, "absolute+exact"]));
             assert_eq!(sent, expected.as_slice());
         }
+    }
+
+    #[test]
+    fn buffering_state_is_tracked_across_file_load_and_cleared_on_next_track() {
+        let mut playback = Playback::new(PlaybackState {
+            desired: Some(1),
+            upcoming: Some(2),
+            entries: HashMap::from([(10, 1), (11, 2)]),
+            ..Default::default()
+        });
+        playback.start_file(11);
+        playback.message(json!({"event":"property-change","name":"paused-for-cache","data":true}));
+        assert!(playback.state.buffering);
+        playback.message(json!({"event":"file-loaded"}));
+        let mut events = Vec::new();
+        while let Ok(event) = playback.received.try_recv() {
+            events.push(event);
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayerEvent::Started { track_id: 2, .. }))
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            PlayerEvent::Buffering {
+                track_id: 2,
+                buffering: true
+            }
+        )));
+        playback.end_file(11, "eof");
+        assert!(!playback.state.buffering);
     }
 }
