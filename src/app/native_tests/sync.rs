@@ -2118,6 +2118,62 @@ fn selected_songs_leave_your_own_playlist_in_one_edit() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn revalidating_a_cached_playlist_refreshes_selected_entries_and_sorting_clears_selection()
+-> Result<()> {
+    check_playlist(|view, window, cx| {
+        let (commands, sent) = async_channel::unbounded();
+        view.account_commands = commands;
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+
+        // Simulate a disk-cached editable playlist whose tracks lack set_video_id until live data arrives.
+        let mut cached = playlist_snapshot(&[0, 1], 2, true);
+        cached.editable = true;
+        for shelf in &mut cached.shelves {
+            for item in &mut shelf.items {
+                if let crate::catalog::Item::Track(track) = item {
+                    std::sync::Arc::make_mut(track).details.set_video_id = None;
+                }
+            }
+        }
+        reply(view, cached, cx);
+        let songs = view.page.tracks();
+        view.toggle_selected(&songs[0], cx);
+        assert_eq!(
+            view.selection_actions(cx).len(),
+            3,
+            "Cached entries without set_video_id cannot yet offer Remove from playlist"
+        );
+
+        // Live revalidation (even with continuation remaining) reconciles selected_songs with live set_video_id.
+        let mut live = playlist_snapshot(&[0, 1], 2, true);
+        live.editable = true;
+        view.revalidate_page(cx);
+        reply(view, live, cx);
+        assert_eq!(view.selected_songs.len(), 1);
+        assert!(view.selected_songs[0].details.set_video_id.is_some());
+        assert_eq!(view.selection_actions(cx).len(), 4);
+        view.remove_selection(cx);
+        assert!(view.selected_songs.is_empty());
+        assert!(matches!(
+            sent.try_recv().unwrap(),
+            account::Command::Apply { .. }
+        ));
+
+        // Re-sorting the playlist clears any active multi-selection and closes its menu.
+        let songs = view.page.tracks();
+        view.toggle_selected(&songs[0], cx);
+        view.open_overlay(Overlay::Selection, window, cx);
+        view.request(Query::Reload(super::session_cursor(view, "sort-alpha")), cx);
+        let mut sorted = playlist_snapshot(&[1, 0], 2, true);
+        sorted.editable = true;
+        reply(view, sorted, cx);
+        assert!(view.selected_songs.is_empty());
+        assert!(view.overlay.is_none());
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn an_open_song_menu_stays_beside_its_song_when_rows_move() -> Result<()> {
     use crate::app::{OverlayPlacement, pages::items::track_menu};
 

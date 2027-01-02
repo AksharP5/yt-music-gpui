@@ -475,7 +475,7 @@ fn check_repeated_songs(with_ids: bool) -> anyhow::Result<()> {
             assert_eq!(view.library.queue.tracks.len(), 5);
             assert_eq!(
                 [2, 3].map(|i| view.library.queue.tracks[i].details.set_video_id.as_deref()),
-                [with_ids.then_some("second"), with_ids.then_some("third")]
+                [Some("second"), Some("third")]
             );
         });
         let art = point(px(695.), px(314.));
