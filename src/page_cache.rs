@@ -8,10 +8,10 @@ use crate::{
     account::Section,
     auth::Session,
     catalog::{
-        BrowseChoice, BrowseLink, CardControls, ChartRank, Collection, CollectionDetails,
-        CreditRun, DescriptionSection, Item, LibraryFilters, Page, PageHeader, PlaylistTarget,
-        PodcastFilters, Rating, Shelf, ShelfLayout, ShelfMore, ShelfThumbnail, SortChoice, Track,
-        WatchTarget,
+        BrowseChoice, BrowseLink, CardControls, Chapter, ChartRank, Collection, CollectionDetails,
+        CreditRun, Credits, DescriptionSection, EpisodeContext, Item, LibraryFilters, Page,
+        PageHeader, PlaylistTarget, PodcastFilters, Rating, Shelf, ShelfLayout, ShelfMore,
+        ShelfThumbnail, SortChoice, Track, WatchTarget,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -217,7 +217,7 @@ pub(crate) struct CachedSidebar {
     pub(crate) has_saved_episodes: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct CacheEnvelope<T> {
     schema_version: u32,
     scope: String,
@@ -225,38 +225,126 @@ struct CacheEnvelope<T> {
     payload: T,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct CachedSidebarData(Vec<CachedCollection>, bool);
+#[derive(Serialize)]
+struct CacheEnvelopeRef<'a, T> {
+    schema_version: u32,
+    scope: &'a str,
+    saved_at_secs: u64,
+    payload: T,
+}
 
-impl CachedSidebarData {
-    fn from_sidebar(playlists: &[Collection], has_saved_episodes: bool) -> Self {
-        Self(
-            playlists
-                .iter()
-                .map(CachedCollection::from_collection)
-                .collect(),
-            has_saved_episodes,
-        )
+fn slice_is_empty<T>(slice: &[T]) -> bool {
+    slice.is_empty()
+}
+
+struct BoundedVec {
+    buf: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for BoundedVec {
+    #[inline]
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            return Err(std::io::Error::other("cache entry exceeds size limit"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
     }
 
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialize_bounded<T: Serialize>(
+    value: &T,
+    initial_capacity: usize,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    let mut writer = BoundedVec {
+        buf: Vec::with_capacity(initial_capacity.min(max_bytes)),
+        limit: max_bytes,
+    };
+    serde_json::to_writer(&mut writer, value).ok()?;
+    Some(writer.buf)
+}
+
+fn estimate_page_bytes(page: &Page) -> usize {
+    let items: usize = page.shelves.iter().map(|shelf| shelf.items.len()).sum();
+    items.saturating_mul(320).saturating_add(4096)
+}
+
+fn estimate_sidebar_bytes(playlists: &[Collection]) -> usize {
+    playlists.len().saturating_mul(256).saturating_add(1024)
+}
+
+#[derive(Deserialize)]
+struct CachedSidebarData(
+    #[serde(deserialize_with = "deserialize_collections")] Vec<Collection>,
+    bool,
+);
+
+impl CachedSidebarData {
     fn into_sidebar(self) -> CachedSidebar {
         CachedSidebar {
-            playlists: self
-                .0
-                .into_iter()
-                .map(CachedCollection::into_collection)
-                .collect(),
+            playlists: self.0,
             has_saved_episodes: self.1,
         }
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
+struct CachedSidebarRef<'a>(CachedCollectionsRef<'a>, bool);
+
+impl<'a> CachedSidebarRef<'a> {
+    fn new(playlists: &'a [Collection], has_saved_episodes: bool) -> Self {
+        Self(CachedCollectionsRef(playlists), has_saved_episodes)
+    }
+}
+
+struct CachedCollectionsRef<'a>(&'a [Collection]);
+
+impl Serialize for CachedCollectionsRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(CachedCollectionRef))
+    }
+}
+
+fn deserialize_collections<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<Collection>, D::Error> {
+    struct CollectionsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for CollectionsVisitor {
+        type Value = Vec<Collection>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of cached collections")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut collections = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(collection) = seq.next_element::<CachedCollection>()? {
+                collections.push(collection.into_collection());
+            }
+            Ok(collections)
+        }
+    }
+
+    de.deserialize_seq(CollectionsVisitor)
+}
+
+#[derive(Deserialize)]
 struct CachedPageData(
     String,
     Option<CachedPageHeader>,
     Option<String>,
-    Vec<CachedShelf>,
+    #[serde(deserialize_with = "deserialize_shelves")] Vec<Shelf>,
     Option<DescriptionSection>,
     bool,
     String,
@@ -271,44 +359,13 @@ struct CachedPageData(
 );
 
 impl CachedPageData {
-    fn from_page(page: &Page, first_page_shelves: Option<usize>) -> Self {
-        let shelves = match first_page_shelves {
-            Some(limit) => &page.shelves[..limit.min(page.shelves.len())],
-            None => &page.shelves,
-        };
-        Self(
-            page.title.clone(),
-            page.header.as_ref().map(CachedPageHeader::from_header),
-            page.background.clone(),
-            shelves.iter().map(CachedShelf::from_shelf).collect(),
-            page.about.clone(),
-            page.editable,
-            page.description.clone(),
-            page.privacy.clone(),
-            page.chips.clone(),
-            page.countries.clone(),
-            page.country_divider,
-            page.library
-                .as_ref()
-                .map(CachedLibraryFilters::from_filters),
-            CachedChoices::from_choices(&page.playlist_sort),
-            page.podcast.as_ref().map(|podcast| {
-                (
-                    CachedChoices::from_choices(&podcast.chips),
-                    podcast.empty.clone(),
-                )
-            }),
-            first_page_shelves.is_some() || page.continuation.is_some() || page.saved_without_rest,
-        )
-    }
-
     fn into_page(self) -> Page {
         Page {
             disk_source: None,
             title: self.0,
             header: self.1.map(CachedPageHeader::into_header),
             background: self.2,
-            shelves: self.3.into_iter().map(CachedShelf::into_shelf).collect(),
+            shelves: self.3,
             about: self.4,
             continuation: None,
             saved_without_rest: self.14,
@@ -326,9 +383,9 @@ impl CachedPageData {
             results_notice: None,
             search_empty: None,
             library: self.11.map(CachedLibraryFilters::into_filters),
-            playlist_sort: self.12.into_choices(),
+            playlist_sort: self.12.0,
             podcast: self.13.map(|(chips, empty)| PodcastFilters {
-                chips: chips.into_choices(),
+                chips: chips.0,
                 empty,
                 reload: None,
             }),
@@ -336,7 +393,54 @@ impl CachedPageData {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
+struct CachedPageRef<'a>(
+    &'a str,
+    Option<CachedPageHeaderRef<'a>>,
+    Option<&'a str>,
+    CachedShelvesRef<'a>,
+    Option<&'a DescriptionSection>,
+    bool,
+    &'a str,
+    Option<&'a str>,
+    &'a [BrowseChoice],
+    &'a [BrowseChoice],
+    Option<usize>,
+    Option<CachedLibraryFiltersRef<'a>>,
+    CachedChoicesRef<'a>,
+    Option<(CachedChoicesRef<'a>, Option<&'a str>)>,
+    bool,
+);
+
+impl<'a> CachedPageRef<'a> {
+    fn new(page: &'a Page, first_page_shelves: Option<usize>) -> Self {
+        let shelves = match first_page_shelves {
+            Some(limit) => &page.shelves[..limit.min(page.shelves.len())],
+            None => &page.shelves,
+        };
+        Self(
+            &page.title,
+            page.header.as_ref().map(CachedPageHeaderRef),
+            page.background.as_deref(),
+            CachedShelvesRef(shelves),
+            page.about.as_ref(),
+            page.editable,
+            &page.description,
+            page.privacy.as_deref(),
+            &page.chips,
+            &page.countries,
+            page.country_divider,
+            page.library.as_ref().map(CachedLibraryFiltersRef),
+            CachedChoicesRef(&page.playlist_sort),
+            page.podcast
+                .as_ref()
+                .map(|podcast| (CachedChoicesRef(&podcast.chips), podcast.empty.as_deref())),
+            first_page_shelves.is_some() || page.continuation.is_some() || page.saved_without_rest,
+        )
+    }
+}
+
+#[derive(Deserialize)]
 struct CachedPageHeader(
     CachedCollectionDetails,
     Option<String>,
@@ -364,29 +468,6 @@ fn playlist_target(saved: Option<Value>) -> Option<Arc<PlaylistTarget>> {
 }
 
 impl CachedPageHeader {
-    fn from_header(header: &PageHeader) -> Self {
-        let flags = u8::from(header.wide_thumbnail) | (u8::from(header.profile) << 1);
-        Self(
-            CachedCollectionDetails::from_details(&header.collection),
-            header.thumbnail.clone(),
-            flags,
-            (!header.artist.is_empty()).then(|| header.artist.clone()),
-            header.artist_thumbnail.clone(),
-            header.owner.clone(),
-            header.owner_thumbnail.clone(),
-            header.subtitle.clone(),
-            header.stats.clone(),
-            header.subscribed,
-            header.subscription_label.clone(),
-            header.subscriber_count.clone(),
-            header.about_views.clone(),
-            header.shuffle.as_ref().map(|target| target.request()),
-            header.mix.as_ref().map(|target| target.request()),
-            header.banner.clone(),
-            header.owner_link.clone(),
-        )
-    }
-
     fn into_header(self) -> PageHeader {
         PageHeader {
             collection: self.0.into_details(),
@@ -415,34 +496,105 @@ impl CachedPageHeader {
     }
 }
 
-/// Sort and filter controls by label and selection. Their reload tokens are bound to a
-/// session, so they come back with the page's refresh.
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct CachedChoices(Vec<(String, bool)>);
+struct CachedPageHeaderRef<'a>(&'a PageHeader);
 
-impl CachedChoices {
-    fn from_choices(choices: &[SortChoice]) -> Self {
-        Self(
-            choices
-                .iter()
-                .map(|choice| (choice.label.clone(), choice.selected))
-                .collect(),
+impl Serialize for CachedPageHeaderRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a>(
+            CachedCollectionDetailsRef<'a>,
+            Option<&'a str>,
+            u8,
+            Option<&'a [CreditRun]>,
+            Option<&'a str>,
+            &'a str,
+            Option<&'a str>,
+            &'a str,
+            &'a str,
+            Option<bool>,
+            &'a str,
+            &'a str,
+            &'a str,
+            Option<Value>,
+            Option<Value>,
+            Option<&'a str>,
+            Option<&'a BrowseLink>,
+        );
+
+        let header = self.0;
+        let flags = u8::from(header.wide_thumbnail) | (u8::from(header.profile) << 1);
+        Wire(
+            CachedCollectionDetailsRef(&header.collection),
+            header.thumbnail.as_deref(),
+            flags,
+            (!header.artist.is_empty()).then_some(header.artist.as_slice()),
+            header.artist_thumbnail.as_deref(),
+            &header.owner,
+            header.owner_thumbnail.as_deref(),
+            &header.subtitle,
+            &header.stats,
+            header.subscribed,
+            &header.subscription_label,
+            &header.subscriber_count,
+            &header.about_views,
+            header.shuffle.as_ref().map(|target| target.request()),
+            header.mix.as_ref().map(|target| target.request()),
+            header.banner.as_deref(),
+            header.owner_link.as_ref(),
         )
-    }
-
-    fn into_choices(self) -> Vec<SortChoice> {
-        self.0
-            .into_iter()
-            .map(|(label, selected)| SortChoice {
-                label,
-                selected,
-                reload: None,
-            })
-            .collect()
+        .serialize(serializer)
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// Sort and filter controls by label and selection. Their reload tokens are bound to a
+/// session, so they come back with the page's refresh.
+#[derive(Default, Deserialize)]
+struct CachedChoices(#[serde(deserialize_with = "deserialize_choices")] Vec<SortChoice>);
+
+struct CachedChoicesRef<'a>(&'a [SortChoice]);
+
+impl Serialize for CachedChoicesRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.0
+                .iter()
+                .map(|choice| (choice.label.as_str(), choice.selected)),
+        )
+    }
+}
+
+fn deserialize_choices<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<SortChoice>, D::Error> {
+    struct ChoicesVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ChoicesVisitor {
+        type Value = Vec<SortChoice>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of cached sort choices")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut choices = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some((label, selected)) = seq.next_element::<(String, bool)>()? {
+                choices.push(SortChoice {
+                    label,
+                    selected,
+                    reload: None,
+                });
+            }
+            Ok(choices)
+        }
+    }
+
+    de.deserialize_seq(ChoicesVisitor)
+}
+
+#[derive(Deserialize)]
 struct CachedLibraryFilters(
     Option<BrowseLink>,
     Vec<BrowseChoice>,
@@ -452,38 +604,40 @@ struct CachedLibraryFilters(
 );
 
 impl CachedLibraryFilters {
-    fn from_filters(filters: &LibraryFilters) -> Self {
-        Self(
-            filters.clear.clone(),
-            filters.chips.clone(),
-            filters.empty.clone(),
-            CachedChoices::from_choices(&filters.reload_chips),
-            CachedChoices::from_choices(&filters.sort),
-        )
-    }
-
     fn into_filters(self) -> LibraryFilters {
         LibraryFilters {
             clear: self.0,
             chips: self.1,
-            reload_chips: self.3.into_choices(),
-            sort: self.4.into_choices(),
+            reload_chips: self.3.0,
+            sort: self.4.0,
             reload: None,
             empty: self.2,
         }
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+struct CachedLibraryFiltersRef<'a>(&'a LibraryFilters);
+
+impl Serialize for CachedLibraryFiltersRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let filters = self.0;
+        (
+            filters.clear.as_ref(),
+            filters.chips.as_slice(),
+            filters.empty.as_ref(),
+            CachedChoicesRef(&filters.reload_chips),
+            CachedChoicesRef(&filters.sort),
+        )
+            .serialize(serializer)
+    }
+}
+
+#[derive(Deserialize)]
 struct CachedShelf(
     String,
     String,
     Option<ShelfThumbnail>,
-    #[serde(
-        serialize_with = "CachedItem::serialize_rows",
-        deserialize_with = "CachedItem::deserialize_rows"
-    )]
-    Vec<Item>,
+    #[serde(deserialize_with = "deserialize_items")] Vec<Item>,
     ShelfLayout,
     Option<usize>,
     Option<CachedShelfMore>,
@@ -491,19 +645,6 @@ struct CachedShelf(
 );
 
 impl CachedShelf {
-    fn from_shelf(shelf: &Shelf) -> Self {
-        Self(
-            shelf.strapline.clone(),
-            shelf.title.clone(),
-            shelf.thumbnail.clone(),
-            shelf.items.clone(),
-            shelf.layout,
-            shelf.rows_per_column.map(NonZeroUsize::get),
-            shelf.more.as_ref().map(CachedShelfMore::from_more),
-            shelf.link.clone(),
-        )
-    }
-
     fn into_shelf(self) -> Shelf {
         Shelf {
             strapline: self.0,
@@ -518,20 +659,65 @@ impl CachedShelf {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+struct CachedShelvesRef<'a>(&'a [Shelf]);
+
+impl Serialize for CachedShelvesRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(CachedShelfRef))
+    }
+}
+
+struct CachedShelfRef<'a>(&'a Shelf);
+
+impl Serialize for CachedShelfRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let shelf = self.0;
+        (
+            shelf.strapline.as_str(),
+            shelf.title.as_str(),
+            shelf.thumbnail.as_ref(),
+            CachedItemsRef(&shelf.items),
+            shelf.layout,
+            shelf.rows_per_column.map(NonZeroUsize::get),
+            shelf.more.as_ref().map(CachedShelfMoreRef::from_more),
+            shelf.link.as_ref(),
+        )
+            .serialize(serializer)
+    }
+}
+
+fn deserialize_shelves<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Shelf>, D::Error> {
+    struct ShelvesVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ShelvesVisitor {
+        type Value = Vec<Shelf>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of cached shelves")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut shelves = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(shelf) = seq.next_element::<CachedShelf>()? {
+                shelves.push(shelf.into_shelf());
+            }
+            Ok(shelves)
+        }
+    }
+
+    de.deserialize_seq(ShelvesVisitor)
+}
+
+#[derive(Deserialize)]
 enum CachedShelfMore {
     Browse(BrowseLink),
     Play(String, WatchTarget),
 }
 
 impl CachedShelfMore {
-    fn from_more(more: &ShelfMore) -> Self {
-        match more {
-            ShelfMore::Browse(link) => Self::Browse(link.clone()),
-            ShelfMore::Play { title, watch } => Self::Play(title.clone(), (**watch).clone()),
-        }
-    }
-
     fn into_more(self) -> ShelfMore {
         match self {
             Self::Browse(link) => ShelfMore::Browse(link),
@@ -543,170 +729,437 @@ impl CachedShelfMore {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-enum CachedItem {
-    Track(Box<CachedTrack>),
-    Collection(Box<CachedCollection>),
-    Navigation(BrowseLink),
+#[derive(Serialize)]
+enum CachedShelfMoreRef<'a> {
+    Browse(&'a BrowseLink),
+    Play(&'a str, Value),
 }
 
-impl CachedItem {
-    // The UI shares the rows. The writer copies just one row's display fields at a time.
-    fn serialize_rows<S: serde::Serializer>(
-        items: &[Item],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(items.iter().map(Self::from_item))
+impl<'a> CachedShelfMoreRef<'a> {
+    fn from_more(more: &'a ShelfMore) -> Self {
+        match more {
+            ShelfMore::Browse(link) => Self::Browse(link),
+            ShelfMore::Play { title, watch } => Self::Play(title, watch.body()),
+        }
     }
+}
 
-    fn deserialize_rows<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Item>, D::Error> {
-        let items = Vec::<Self>::deserialize(de)?;
-        Ok(items.into_iter().map(Self::into_item).collect())
+struct CachedItemsRef<'a>(&'a [Item]);
+
+impl Serialize for CachedItemsRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(CachedItemRef::from_item))
     }
+}
 
-    fn from_item(item: &Item) -> Self {
+#[derive(Serialize)]
+enum CachedItemRef<'a> {
+    Track(CachedTrackRef<'a>),
+    Collection(CachedCollectionRef<'a>),
+    Navigation(&'a BrowseLink),
+}
+
+impl<'a> CachedItemRef<'a> {
+    fn from_item(item: &'a Item) -> Self {
         match item {
-            Item::Track(track) => Self::Track(Box::new(CachedTrack::from_track(track))),
-            Item::Collection(collection) => {
-                Self::Collection(Box::new(CachedCollection::from_collection(collection)))
+            Item::Track(track) => Self::Track(CachedTrackRef(track)),
+            Item::Collection(collection) => Self::Collection(CachedCollectionRef(collection)),
+            Item::Navigation(link) => Self::Navigation(link),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+enum ItemVariant {
+    Track,
+    Collection,
+    Navigation,
+}
+
+struct DecodedItem(Item);
+
+impl<'de> Deserialize<'de> for DecodedItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ItemVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ItemVisitor {
+            type Value = Item;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a cached item")
             }
-            Item::Navigation(link) => Self::Navigation(link.as_ref().clone()),
-        }
-    }
 
-    fn into_item(self) -> Item {
-        match self {
-            Self::Track(track) => Item::from(track.into_track()),
-            Self::Collection(collection) => Item::from(collection.into_collection()),
-            Self::Navigation(link) => Item::from(link),
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let variant = map
+                    .next_key::<ItemVariant>()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let item = match variant {
+                    ItemVariant::Track => Item::from(map.next_value::<CachedTrack>()?.into_track()),
+                    ItemVariant::Collection => {
+                        Item::from(map.next_value::<CachedCollection>()?.into_collection())
+                    }
+                    ItemVariant::Navigation => Item::from(map.next_value::<BrowseLink>()?),
+                };
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(2, &self));
+                }
+                Ok(item)
+            }
         }
+
+        deserializer.deserialize_map(ItemVisitor).map(Self)
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-enum CachedCreditRun {
-    Plain(String),
-    Link(BrowseLink),
+fn deserialize_items<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Item>, D::Error> {
+    struct ItemsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ItemsVisitor {
+        type Value = Vec<Item>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of cached items")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(DecodedItem(item)) = seq.next_element()? {
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    de.deserialize_seq(ItemsVisitor)
 }
 
-impl CachedCreditRun {
-    fn from_run(run: &CreditRun) -> Self {
+#[derive(Serialize)]
+enum CachedCreditRunRef<'a> {
+    Plain(&'a str),
+    Link(&'a BrowseLink),
+}
+
+impl<'a> CachedCreditRunRef<'a> {
+    fn from_run(run: &'a CreditRun) -> Self {
         match run {
-            CreditRun::Plain(text) => Self::Plain(text.clone()),
-            CreditRun::Link(link) => Self::Link(link.clone()),
+            CreditRun::Plain(text) => Self::Plain(text),
+            CreditRun::Link(link) => Self::Link(link),
+        }
+    }
+}
+
+struct CachedCreditRunsRef<'a>(&'a [CreditRun]);
+
+impl Serialize for CachedCreditRunsRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(CachedCreditRunRef::from_run))
+    }
+}
+
+struct CachedCreditColumnsRef<'a>(&'a [Vec<CreditRun>]);
+
+impl Serialize for CachedCreditColumnsRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|col| CachedCreditRunsRef(col)))
+    }
+}
+
+struct PlainArtistRef<'a>(&'a [CreditRun]);
+
+impl Serialize for PlainArtistRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let [single] = self.0 {
+            return serializer.serialize_str(single.label());
+        }
+        struct Joined<'a>(&'a [CreditRun]);
+        impl std::fmt::Display for Joined<'_> {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                for run in self.0 {
+                    formatter.write_str(run.label())?;
+                }
+                Ok(())
+            }
+        }
+        serializer.collect_str(&Joined(self.0))
+    }
+}
+
+#[derive(Deserialize)]
+enum CreditRunVariant {
+    Plain,
+    Link,
+}
+
+struct DecodedCreditRun(CreditRun);
+
+impl<'de> Deserialize<'de> for DecodedCreditRun {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RunVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RunVisitor {
+            type Value = CreditRun;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a cached credit run")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let variant = map
+                    .next_key::<CreditRunVariant>()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let run = match variant {
+                    CreditRunVariant::Plain => CreditRun::Plain(map.next_value()?),
+                    CreditRunVariant::Link => CreditRun::Link(map.next_value()?),
+                };
+                if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(2, &self));
+                }
+                Ok(run)
+            }
+        }
+
+        deserializer.deserialize_map(RunVisitor).map(Self)
+    }
+}
+
+fn deserialize_credit_runs<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<CreditRun>, D::Error> {
+    struct RunsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for RunsVisitor {
+        type Value = Vec<CreditRun>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence of cached credit runs")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut runs = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(DecodedCreditRun(run)) = seq.next_element()? {
+                runs.push(run);
+            }
+            Ok(runs)
         }
     }
 
-    fn into_run(self) -> CreditRun {
-        match self {
-            Self::Plain(text) => CreditRun::Plain(text),
-            Self::Link(link) => CreditRun::Link(link),
+    de.deserialize_seq(RunsVisitor)
+}
+
+type BylineColumns = Box<[Vec<CreditRun>]>;
+
+fn deserialize_byline_columns<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<BylineColumns>, D::Error> {
+    struct Column(Vec<CreditRun>);
+
+    impl<'de> Deserialize<'de> for Column {
+        fn deserialize<D2: serde::Deserializer<'de>>(deserializer: D2) -> Result<Self, D2::Error> {
+            deserialize_credit_runs(deserializer).map(Self)
         }
+    }
+
+    struct ColumnsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ColumnsVisitor {
+        type Value = Option<Box<[Vec<CreditRun>]>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("optional cached byline columns")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            struct SeqVisitor;
+            impl<'de> serde::de::Visitor<'de> for SeqVisitor {
+                type Value = Box<[Vec<CreditRun>]>;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a sequence of cached byline columns")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut columns = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                    while let Some(Column(col)) = seq.next_element()? {
+                        columns.push(col);
+                    }
+                    Ok(columns.into_boxed_slice())
+                }
+            }
+            deserializer.deserialize_seq(SeqVisitor).map(Some)
+        }
+    }
+
+    de.deserialize_option(ColumnsVisitor)
+}
+
+#[derive(Serialize)]
+struct CachedEpisodeContextRef<'a> {
+    show_id: Option<&'a str>,
+    description: &'a str,
+    subtitle: &'a str,
+    duration_text: &'a str,
+    chapters: &'a [Chapter],
+}
+
+impl<'a> CachedEpisodeContextRef<'a> {
+    fn from_episode(episode: &'a EpisodeContext) -> Self {
+        Self {
+            show_id: episode.show_id.as_deref(),
+            description: &episode.description,
+            subtitle: &episode.subtitle,
+            duration_text: &episode.duration_text,
+            chapters: &episode.chapters,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CachedTrackDetailsRef<'a> {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    video: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artist_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    album_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credits_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    episode: Option<CachedEpisodeContextRef<'a>>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    links: &'a [BrowseLink],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credits: Option<&'a Credits>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    explicit: bool,
+}
+
+#[derive(Serialize)]
+struct CachedTrackCoreRef<'a> {
+    id: &'a str,
+    title: &'a str,
+    artist: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    album: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail: Option<&'a str>,
+    details: CachedTrackDetailsRef<'a>,
+}
+
+struct CachedTrackRef<'a>(&'a Track);
+
+impl Serialize for CachedTrackRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let track = self.0;
+        let d = &track.details;
+        let core = CachedTrackCoreRef {
+            id: &track.id,
+            title: &track.title,
+            artist: &track.artist,
+            album: track.album.as_deref(),
+            duration: track.duration,
+            thumbnail: track.thumbnail.as_deref(),
+            details: CachedTrackDetailsRef {
+                video: d.video,
+                artist_id: d.artist_id.as_deref(),
+                album_id: d.album_id.as_deref(),
+                credits_id: d.credits_id.as_deref(),
+                episode: d
+                    .episode
+                    .as_deref()
+                    .map(CachedEpisodeContextRef::from_episode),
+                links: &d.links,
+                credits: d.credits.as_ref(),
+                explicit: d.explicit,
+            },
+        };
+        let flags =
+            u8::from(d.wide_thumbnail) | (u8::from(d.unavailable) << 1) | (u8::from(d.live) << 2);
+        let (page_link, show_link) = d.episode.as_deref().map_or((None, None), |ep| {
+            (ep.page_link.as_ref(), ep.show_link.as_ref())
+        });
+        let (credits_before, plain_artist, credits_after) =
+            d.credits
+                .as_ref()
+                .map_or((&[][..], None, &[][..]), |credits| {
+                    let (before, artist, after) = credits.parts();
+                    let plain_artist = (!credits.has_artist_link()
+                        && artist.iter().any(|run| !run.label().is_empty()))
+                    .then_some(PlainArtistRef(artist));
+                    (before, plain_artist, after)
+                });
+        (
+            core,
+            d.plays.as_deref(),
+            d.year.as_deref(),
+            d.byline.as_deref(),
+            d.byline_columns.as_deref().map(CachedCreditColumnsRef),
+            d.rank.as_ref(),
+            d.rating,
+            d.in_library,
+            flags,
+            page_link,
+            show_link,
+            CachedCreditRunsRef(credits_before),
+            plain_artist,
+            CachedCreditRunsRef(credits_after),
+        )
+            .serialize(serializer)
     }
 }
 
 /// Reuses `Track`'s existing serde impl (which already skips all mutation tokens,
 /// watch targets, and session fields) and stores only the extra public display fields.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct CachedTrack(
     Track,
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<Vec<Vec<CachedCreditRun>>>,
+    #[serde(deserialize_with = "deserialize_byline_columns")] Option<Box<[Vec<CreditRun>]>>,
     Option<ChartRank>,
     Option<Rating>,
     Option<bool>,
     u8,
     Option<BrowseLink>,
     Option<BrowseLink>,
-    Vec<CachedCreditRun>,
+    #[serde(deserialize_with = "deserialize_credit_runs")] Vec<CreditRun>,
     Option<String>,
-    Vec<CachedCreditRun>,
+    #[serde(deserialize_with = "deserialize_credit_runs")] Vec<CreditRun>,
 );
 
 impl CachedTrack {
-    fn from_track(track: &Track) -> Self {
-        let d = &track.details;
-        let episode = d.episode.as_ref().map(|ep| {
-            let mut ep = (**ep).clone();
-            ep.watch_params = None;
-            ep.saved_for_later = None;
-            Box::new(ep)
-        });
-        // Build `clean` with only the serialized fields of Track/TrackDetails
-        // instead of cloning skipped fields twice.
-        let clean = Track {
-            id: track.id.clone(),
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            album: track.album.clone(),
-            duration: track.duration,
-            thumbnail: track.thumbnail.clone(),
-            details: crate::catalog::TrackDetails {
-                video: d.video,
-                artist_id: d.artist_id.clone(),
-                album_id: d.album_id.clone(),
-                credits_id: d.credits_id.clone(),
-                episode,
-                links: d.links.clone(),
-                credits: d.credits.clone(),
-                explicit: d.explicit,
-                ..Default::default()
-            },
-        };
-        let flags =
-            u8::from(d.wide_thumbnail) | (u8::from(d.unavailable) << 1) | (u8::from(d.live) << 2);
-        let (page_link, show_link) = d.episode.as_ref().map_or((None, None), |ep| {
-            (ep.page_link.clone(), ep.show_link.clone())
-        });
-        let (credits_before, plain_artist, credits_after) = d.credits.as_ref().map_or_else(
-            || (Vec::new(), None, Vec::new()),
-            |credits| {
-                let (before, _, after) = credits.parts();
-                let plain_artist = (!credits.has_artist_link())
-                    .then(|| credits.artist_text())
-                    .filter(|text| !text.is_empty());
-                (
-                    before.iter().map(CachedCreditRun::from_run).collect(),
-                    plain_artist,
-                    after.iter().map(CachedCreditRun::from_run).collect(),
-                )
-            },
-        );
-        Self(
-            clean,
-            d.plays.clone(),
-            d.year.clone(),
-            d.byline.clone(),
-            d.byline_columns.as_ref().map(|cols| {
-                cols.iter()
-                    .map(|col| col.iter().map(CachedCreditRun::from_run).collect())
-                    .collect()
-            }),
-            d.rank.clone(),
-            d.rating,
-            d.in_library,
-            flags,
-            page_link,
-            show_link,
-            credits_before,
-            plain_artist,
-            credits_after,
-        )
-    }
-
     fn into_track(self) -> Track {
         let mut track = self.0;
         track.details.plays = self.1;
         track.details.year = self.2;
         track.details.byline = self.3;
-        track.details.byline_columns = self.4.map(|cols| {
-            cols.into_iter()
-                .map(|col| col.into_iter().map(CachedCreditRun::into_run).collect())
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-        });
+        track.details.byline_columns = self.4;
         track.details.rank = self.5;
         track.details.rating = self.6;
         track.details.in_library = self.7;
@@ -718,50 +1171,54 @@ impl CachedTrack {
             ep.show_link = self.10;
         }
         if let Some(credits) = &mut track.details.credits {
-            credits.restore_parts(
-                self.11.into_iter().map(CachedCreditRun::into_run).collect(),
-                self.12,
-                self.13.into_iter().map(CachedCreditRun::into_run).collect(),
-            );
+            credits.restore_parts(self.11, self.12, self.13);
         }
         track
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
+struct CachedCollectionDetailsCoreRef<'a> {
+    playlist_id: Option<&'a str>,
+    saved: Option<bool>,
+}
+
+struct CachedCollectionDetailsRef<'a>(&'a CollectionDetails);
+
+impl Serialize for CachedCollectionDetailsRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let d = self.0;
+        let flags = u8::from(d.editable)
+            | (u8::from(d.explicit) << 1)
+            | (u8::from(d.pinned) << 2)
+            | (u8::from(d.new_release) << 3)
+            | (u8::from(d.wide_thumbnail) << 4);
+        (
+            CachedCollectionDetailsCoreRef {
+                playlist_id: d.playlist_id.as_deref(),
+                saved: d.saved,
+            },
+            flags,
+            d.thumbnail_corner.as_deref(),
+            &d.card,
+            d.rank.as_ref(),
+            CachedCreditRunsRef(&d.subtitle_runs),
+        )
+            .serialize(serializer)
+    }
+}
+
+#[derive(Deserialize)]
 struct CachedCollectionDetails(
     CollectionDetails,
     u8,
     Option<(String, BrowseLink)>,
     CardControls,
     Option<ChartRank>,
-    Vec<CachedCreditRun>,
+    #[serde(deserialize_with = "deserialize_credit_runs")] Vec<CreditRun>,
 );
 
 impl CachedCollectionDetails {
-    fn from_details(d: &CollectionDetails) -> Self {
-        let flags = u8::from(d.editable)
-            | (u8::from(d.explicit) << 1)
-            | (u8::from(d.pinned) << 2)
-            | (u8::from(d.new_release) << 3)
-            | (u8::from(d.wide_thumbnail) << 4);
-        Self(
-            CollectionDetails {
-                playlist_id: d.playlist_id.clone(),
-                saved: d.saved,
-                ..Default::default()
-            },
-            flags,
-            d.thumbnail_corner.as_ref().map(|c| (**c).clone()),
-            d.card.clone(),
-            d.rank.clone(),
-            d.subtitle_runs
-                .iter()
-                .map(CachedCreditRun::from_run)
-                .collect(),
-        )
-    }
-
     fn into_details(self) -> CollectionDetails {
         let mut details = self.0;
         details.editable = (self.1 & 1) != 0;
@@ -772,12 +1229,28 @@ impl CachedCollectionDetails {
         details.thumbnail_corner = self.2.map(Arc::new);
         details.card = self.3;
         details.rank = self.4;
-        details.subtitle_runs = self.5.into_iter().map(CachedCreditRun::into_run).collect();
+        details.subtitle_runs = self.5;
         details
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+struct CachedCollectionRef<'a>(&'a Collection);
+
+impl Serialize for CachedCollectionRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let c = self.0;
+        (
+            c.id.as_str(),
+            c.title.as_str(),
+            c.subtitle.as_str(),
+            c.thumbnail.as_deref(),
+            CachedCollectionDetailsRef(&c.details),
+        )
+            .serialize(serializer)
+    }
+}
+
+#[derive(Deserialize)]
 struct CachedCollection(
     String,
     String,
@@ -787,16 +1260,6 @@ struct CachedCollection(
 );
 
 impl CachedCollection {
-    fn from_collection(c: &Collection) -> Self {
-        Self(
-            c.id.clone(),
-            c.title.clone(),
-            c.subtitle.clone(),
-            c.thumbnail.clone(),
-            CachedCollectionDetails::from_details(&c.details),
-        )
-    }
-
     fn into_collection(self) -> Collection {
         Collection {
             id: self.0,
@@ -808,15 +1271,192 @@ impl CachedCollection {
     }
 }
 
+fn snapshot_choices(choices: &[SortChoice]) -> Vec<SortChoice> {
+    choices
+        .iter()
+        .map(|choice| SortChoice {
+            label: choice.label.clone(),
+            selected: choice.selected,
+            reload: None,
+        })
+        .collect()
+}
+
+fn snapshot_collection_details(d: &CollectionDetails) -> CollectionDetails {
+    CollectionDetails {
+        playlist_id: d.playlist_id.clone(),
+        saved: d.saved,
+        editable: d.editable,
+        explicit: d.explicit,
+        pinned: d.pinned,
+        new_release: d.new_release,
+        wide_thumbnail: d.wide_thumbnail,
+        thumbnail_corner: d.thumbnail_corner.clone(),
+        card: d.card.clone(),
+        rank: d.rank.clone(),
+        subtitle_runs: d.subtitle_runs.clone(),
+        ..Default::default()
+    }
+}
+
+fn snapshot_collection(collection: &Collection) -> Collection {
+    Collection {
+        id: collection.id.clone(),
+        title: collection.title.clone(),
+        subtitle: collection.subtitle.clone(),
+        thumbnail: collection.thumbnail.clone(),
+        details: snapshot_collection_details(&collection.details),
+    }
+}
+
+fn snapshot_header(header: &PageHeader) -> PageHeader {
+    PageHeader {
+        collection: snapshot_collection_details(&header.collection),
+        thumbnail: header.thumbnail.clone(),
+        wide_thumbnail: header.wide_thumbnail,
+        profile: header.profile,
+        banner: header.banner.clone(),
+        artist: header.artist.clone(),
+        artist_thumbnail: header.artist_thumbnail.clone(),
+        owner: header.owner.clone(),
+        owner_link: header.owner_link.clone(),
+        owner_thumbnail: header.owner_thumbnail.clone(),
+        subtitle: header.subtitle.clone(),
+        stats: header.stats.clone(),
+        shuffle: header.shuffle.clone(),
+        mix: header.mix.clone(),
+        suggestions: None,
+        related_playlists: None,
+        subscribed: header.subscribed,
+        subscription_label: header.subscription_label.clone(),
+        subscriber_count: header.subscriber_count.clone(),
+        about_views: header.about_views.clone(),
+        recommendations: None,
+        description_links: Vec::new(),
+    }
+}
+
+/// Captures only public display fields of `page` for the background writer.
+/// Shelf rows share `Arc` items directly; per-track cloning is avoided completely.
+fn snapshot_page(page: &Page, first_page_shelves: Option<usize>) -> Page {
+    let shelves = match first_page_shelves {
+        Some(limit) => &page.shelves[..limit.min(page.shelves.len())],
+        None => &page.shelves,
+    };
+    Page {
+        disk_source: None,
+        title: page.title.clone(),
+        header: page.header.as_ref().map(snapshot_header),
+        background: page.background.clone(),
+        shelves: shelves.to_vec(),
+        about: page.about.as_ref().map(|about| DescriptionSection {
+            links: Vec::new(),
+            ..about.clone()
+        }),
+        continuation: None,
+        saved_without_rest: first_page_shelves.is_some()
+            || page.continuation.is_some()
+            || page.saved_without_rest,
+        retained_previous_tail: false,
+        custom_reload: false,
+        playlist_edits: Default::default(),
+        editable: page.editable,
+        description: page.description.clone(),
+        privacy: page.privacy.clone(),
+        chips: page.chips.clone(),
+        countries: page.countries.clone(),
+        country_divider: page.country_divider,
+        search_filters: Vec::new(),
+        correction: None,
+        results_notice: None,
+        search_empty: None,
+        library: page.library.as_ref().map(|filters| LibraryFilters {
+            clear: filters.clear.clone(),
+            chips: filters.chips.clone(),
+            reload_chips: snapshot_choices(&filters.reload_chips),
+            sort: snapshot_choices(&filters.sort),
+            reload: None,
+            empty: filters.empty.clone(),
+        }),
+        playlist_sort: snapshot_choices(&page.playlist_sort),
+        podcast: page.podcast.as_ref().map(|podcast| PodcastFilters {
+            chips: snapshot_choices(&podcast.chips),
+            empty: podcast.empty.clone(),
+            reload: None,
+        }),
+    }
+}
+
+/// Strips session and mutation tokens from a queued item so read-your-own-writes
+/// matches a disk read without constructing serialized DTOs.
+fn strip_pending_item(item: &mut Item) {
+    match item {
+        Item::Track(track) => {
+            let d = &track.details;
+            let dirty = d.watch.is_some()
+                || d.resume_seconds.is_some()
+                || d.add_library.is_some()
+                || d.remove_library.is_some()
+                || d.remove_history.is_some()
+                || !d.dismissals.is_empty()
+                || d.set_video_id.is_some()
+                || d.playlist_row.is_some()
+                || d.pair.is_some()
+                || d.episode.as_ref().is_some_and(|ep| {
+                    !ep.description_links.is_empty()
+                        || ep.watch_params.is_some()
+                        || ep.saved_for_later.is_some()
+                });
+            if dirty {
+                let d = &mut Arc::make_mut(track).details;
+                d.watch = None;
+                d.resume_seconds = None;
+                d.add_library = None;
+                d.remove_library = None;
+                d.remove_history = None;
+                d.dismissals = Arc::default();
+                d.set_video_id = None;
+                d.playlist_row = None;
+                d.pair = None;
+                if let Some(ep) = &mut d.episode {
+                    ep.description_links.clear();
+                    ep.watch_params = None;
+                    ep.saved_for_later = None;
+                }
+            }
+        }
+        Item::Collection(collection) => {
+            let d = &collection.details;
+            let dirty = d.play.is_some()
+                || d.shuffle.is_some()
+                || d.playlist_shuffle.is_some()
+                || d.mix.is_some()
+                || d.upcoming
+                || !d.dismissals.is_empty();
+            if dirty {
+                let d = &mut Arc::make_mut(collection).details;
+                d.play = None;
+                d.shuffle = None;
+                d.playlist_shuffle = None;
+                d.mix = None;
+                d.upcoming = false;
+                d.dismissals = Arc::default();
+            }
+        }
+        Item::Navigation(_) => {}
+    }
+}
+
 #[derive(Clone)]
 enum PendingOp {
     WritePage {
         scope: CacheScope,
-        page: Arc<CachedPageData>,
+        page: Arc<Page>,
     },
     WriteSidebar {
         scope: CacheScope,
-        sidebar: Arc<CachedSidebarData>,
+        playlists: Arc<[Collection]>,
+        has_saved_episodes: bool,
     },
     Remove,
 }
@@ -1169,13 +1809,13 @@ impl PageCache {
         {
             return;
         }
-        let data = CachedPageData::from_page(page, first_page_shelves);
+        let snapshot = snapshot_page(page, first_page_shelves);
         enqueue(
             shared,
             key,
             PendingOp::WritePage {
                 scope,
-                page: Arc::new(data),
+                page: Arc::new(snapshot),
             },
         );
     }
@@ -1198,13 +1838,14 @@ impl PageCache {
         {
             return;
         }
-        let sidebar = CachedSidebarData::from_sidebar(playlists, has_saved_episodes);
+        let playlists: Arc<[Collection]> = playlists.iter().map(snapshot_collection).collect();
         enqueue(
             shared,
             CacheKey::Sidebar,
             PendingOp::WriteSidebar {
                 scope,
-                sidebar: Arc::new(sidebar),
+                playlists,
+                has_saved_episodes,
             },
         );
     }
@@ -1264,9 +1905,9 @@ impl PageCache {
         };
         drop(state);
         // A pending read must strip the same action tokens as a disk read.
-        let mut snapshot = (*page).clone().into_page();
+        let mut snapshot = (*page).clone();
         for item in snapshot.shelves.iter_mut().flat_map(|s| &mut s.items) {
-            *item = CachedItem::from_item(item).into_item();
+            strip_pending_item(item);
         }
         Some(Some(snapshot))
     }
@@ -1281,10 +1922,14 @@ impl PageCache {
             Some(PendingOp::Remove) => Some(None),
             Some(PendingOp::WriteSidebar {
                 scope: pending_scope,
-                sidebar,
+                playlists,
+                has_saved_episodes,
             }) => {
                 if pending_scope == scope {
-                    Some(Some((**sidebar).clone().into_sidebar()))
+                    Some(Some(CachedSidebar {
+                        playlists: playlists.to_vec(),
+                        has_saved_episodes: *has_saved_episodes,
+                    }))
                 } else {
                     Some(None)
                 }
@@ -1538,22 +2183,36 @@ fn run_writer(shared: &SharedCache) {
         // Serialize JSON off the UI thread and outside the IO lock.
         let prepared = match op {
             PendingOp::WritePage { scope, page } => {
-                let envelope = CacheEnvelope {
-                    schema_version: SCHEMA_VERSION,
-                    scope: scope.as_str().to_owned(),
-                    saved_at_secs: now_unix_secs(),
-                    payload: page.as_ref(),
+                let bytes = {
+                    let envelope = CacheEnvelopeRef {
+                        schema_version: SCHEMA_VERSION,
+                        scope: scope.as_str(),
+                        saved_at_secs: now_unix_secs(),
+                        payload: CachedPageRef::new(page.as_ref(), None),
+                    };
+                    serialize_bounded(&envelope, estimate_page_bytes(&page), MAX_ENTRY_BYTES)
                 };
-                PreparedWrite::from_serialized(scope, serde_json::to_vec(&envelope).ok())
+                PreparedWrite::from_serialized(scope, bytes)
             }
-            PendingOp::WriteSidebar { scope, sidebar } => {
-                let envelope = CacheEnvelope {
-                    schema_version: SCHEMA_VERSION,
-                    scope: scope.as_str().to_owned(),
-                    saved_at_secs: now_unix_secs(),
-                    payload: sidebar.as_ref(),
+            PendingOp::WriteSidebar {
+                scope,
+                playlists,
+                has_saved_episodes,
+            } => {
+                let bytes = {
+                    let envelope = CacheEnvelopeRef {
+                        schema_version: SCHEMA_VERSION,
+                        scope: scope.as_str(),
+                        saved_at_secs: now_unix_secs(),
+                        payload: CachedSidebarRef::new(&playlists, has_saved_episodes),
+                    };
+                    serialize_bounded(
+                        &envelope,
+                        estimate_sidebar_bytes(&playlists),
+                        MAX_ENTRY_BYTES,
+                    )
                 };
-                PreparedWrite::from_serialized(scope, serde_json::to_vec(&envelope).ok())
+                PreparedWrite::from_serialized(scope, bytes)
             }
             PendingOp::Remove => PreparedWrite::Remove,
         };
@@ -1860,7 +2519,14 @@ fn read_scope_marker(directory: &Path, reject: fn(&Path)) -> Option<String> {
     let bytes = read_private_file(&path, 256, reject)?;
     let scope = String::from_utf8(bytes).ok()?;
     let trimmed = scope.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(if trimmed.len() == scope.len() {
+        scope
+    } else {
+        trimmed.to_owned()
+    })
 }
 
 fn dir_has_any_entries(directory: &Path) -> bool {
@@ -2004,7 +2670,8 @@ fn read_private_file(path: &Path, max_bytes: usize, reject: fn(&Path)) -> Option
         reject(path);
         return None;
     }
-    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(max_bytes));
+    // Reserve one extra byte so `read_to_end` observes EOF without reallocating the buffer.
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(max_bytes).saturating_add(1));
     let limit = (max_bytes as u64).saturating_add(1);
     file.take(limit).read_to_end(&mut bytes).ok()?;
     if bytes.len() > max_bytes {
@@ -2506,11 +3173,12 @@ mod tests {
         assert!(!home_path.exists());
 
         // 2. Schema version mismatch
-        let bad_version = serde_json::to_vec(&CacheEnvelope {
+        let home = sample_home_page();
+        let bad_version = serde_json::to_vec(&CacheEnvelopeRef {
             schema_version: SCHEMA_VERSION + 99,
-            scope: scope.as_str().to_owned(),
+            scope: scope.as_str(),
             saved_at_secs: now_unix_secs(),
-            payload: CachedPageData::from_page(&sample_home_page(), None),
+            payload: CachedPageRef::new(&home, None),
         })
         .unwrap();
         write_private_file(&pages_dir, &CacheKey::Home.filename(), &bad_version).unwrap();
@@ -2518,11 +3186,11 @@ mod tests {
         assert!(!home_path.exists());
 
         // 3. Expired (> 7 days old)
-        let expired = serde_json::to_vec(&CacheEnvelope {
+        let expired = serde_json::to_vec(&CacheEnvelopeRef {
             schema_version: SCHEMA_VERSION,
-            scope: scope.as_str().to_owned(),
+            scope: scope.as_str(),
             saved_at_secs: now_unix_secs().saturating_sub(MAX_AGE.as_secs() + 60),
-            payload: CachedPageData::from_page(&sample_home_page(), None),
+            payload: CachedPageRef::new(&home, None),
         })
         .unwrap();
         write_private_file(&pages_dir, &CacheKey::Home.filename(), &expired).unwrap();
@@ -3183,7 +3851,7 @@ mod tests {
             empty: Some("No episodes".into()),
             reload: None,
         });
-        let raw = serde_json::to_string(&CachedPageData::from_page(&page, None)).unwrap();
+        let raw = serde_json::to_string(&CachedPageRef::new(&page, None)).unwrap();
         assert!(!raw.contains("secret-reload-token"));
 
         // Versions before these controls were saved wrote shorter entries, which still open.
@@ -3211,6 +3879,138 @@ mod tests {
                 .collect();
             assert_eq!(controls, [(labels[0], true), (labels[1], false)]);
         }
+    }
+
+    #[test]
+    fn zero_copy_wire_format_is_byte_compatible_and_round_trips_all_fields() {
+        let mut episode_track = sample_track("00000000099", "Episode One");
+        episode_track.details.video = true;
+        episode_track.details.explicit = true;
+        episode_track.details.unavailable = true;
+        episode_track.details.live = true;
+        episode_track.details.artist_id = Some("UCshowhost".into());
+        episode_track.details.album_id = Some("MPREshow".into());
+        episode_track.details.credits_id = Some("MPTC00000000099".into());
+        episode_track.details.links =
+            vec![BrowseLink::new("UCshowhost", "Host")].into_boxed_slice();
+        episode_track.details.episode = Some(Box::new(EpisodeContext {
+            show_id: Some("MPSPPshow123".into()),
+            description: "Episode notes".into(),
+            subtitle: "Jan 1 • 45 min".into(),
+            duration_text: "45 min".into(),
+            chapters: vec![Chapter {
+                title: "Intro".into(),
+                start_seconds: 0,
+            }],
+            saved_for_later: Some(true),
+            description_links: Vec::new(),
+            watch_params: Some("secret-watch-params".into()),
+            page_link: Some(BrowseLink::new("MPEDep99", "Episode One")),
+            show_link: Some(BrowseLink::new("MPSPPshow123", "The Show")),
+        }));
+
+        let mut page = sample_home_page();
+        page.header = sample_liked_page().header;
+        if let Some(header) = page.header.as_mut() {
+            header.banner = Some("https://lh3.googleusercontent.com/banner=w1000".into());
+            header.owner_link = Some(BrowseLink::new("UCowner123", "Owner"));
+            header.wide_thumbnail = true;
+            header.profile = true;
+            header.shuffle = PlaylistTarget::from_navigation(&json!({
+                "watchPlaylistEndpoint": { "playlistId": "RDAOtest", "params": "wAEB" }
+            }))
+            .map(Arc::new);
+        }
+        page.shelves[0].items.push(Item::from(episode_track));
+        page.shelves.push(Shelf {
+            title: "Play shelf".into(),
+            layout: ShelfLayout::Songs,
+            more: Some(ShelfMore::Play {
+                title: "Play all".into(),
+                watch: Arc::new(
+                    serde_json::from_value(json!({
+                        "videoId": "00000000001",
+                        "playlistId": "PLplayall"
+                    }))
+                    .unwrap(),
+                ),
+            }),
+            ..Default::default()
+        });
+
+        let scope = CacheScope::for_identity("compat-user");
+        let saved_at = 1_700_000_000;
+        let first_bytes = serde_json::to_vec(&CacheEnvelopeRef {
+            schema_version: SCHEMA_VERSION,
+            scope: scope.as_str(),
+            saved_at_secs: saved_at,
+            payload: CachedPageRef::new(&page, None),
+        })
+        .unwrap();
+        let first_text = std::str::from_utf8(&first_bytes).unwrap();
+        assert!(!first_text.contains("secret-watch-params"));
+        assert!(!first_text.contains("saved_for_later"));
+        assert!(!first_text.contains("wide_thumbnail"));
+        assert!(!first_text.contains("secret-add-token"));
+
+        let decoded: CacheEnvelope<CachedPageData> = serde_json::from_slice(&first_bytes).unwrap();
+        let restored = decoded.payload.into_page();
+
+        let second_bytes = serde_json::to_vec(&CacheEnvelopeRef {
+            schema_version: SCHEMA_VERSION,
+            scope: scope.as_str(),
+            saved_at_secs: saved_at,
+            payload: CachedPageRef::new(&restored, None),
+        })
+        .unwrap();
+        assert_eq!(
+            first_bytes, second_bytes,
+            "re-serializing a restored page must be byte-for-byte identical"
+        );
+
+        let Item::Track(ep_track) = &restored.shelves[0].items[3] else {
+            panic!("expected episode track");
+        };
+        assert!(ep_track.details.video);
+        assert!(ep_track.details.explicit);
+        assert!(ep_track.details.wide_thumbnail);
+        assert!(ep_track.details.unavailable);
+        assert!(ep_track.details.live);
+        let ep = ep_track.details.episode.as_ref().unwrap();
+        assert_eq!(ep.show_id.as_deref(), Some("MPSPPshow123"));
+        assert_eq!(ep.chapters.len(), 1);
+        assert_eq!(ep.chapters[0].title, "Intro");
+        assert!(ep.saved_for_later.is_none());
+        assert!(ep.watch_params.is_none());
+        assert_eq!(
+            ep.page_link.as_ref().map(|l| l.id.as_str()),
+            Some("MPEDep99")
+        );
+        assert_eq!(
+            ep.show_link.as_ref().map(|l| l.id.as_str()),
+            Some("MPSPPshow123")
+        );
+
+        // Verify a v3 JSON snapshot produced by the previous serializer decodes and re-encodes
+        // byte-for-byte identically.
+        let legacy_sidebar = format!(
+            r#"{{"schema_version":{SCHEMA_VERSION},"scope":"guest","saved_at_secs":{saved_at},"payload":[[["VLPL1","Road Trip","Owner",null,[{{"playlist_id":"PL1","saved":true}},3,null,{{"actions":["Play"],"chevron":false}},null,[{{"Plain":"Owner"}}]]]],true]}}"#
+        );
+        let parsed_sidebar: CacheEnvelope<CachedSidebarData> =
+            serde_json::from_slice(legacy_sidebar.as_bytes()).unwrap();
+        let sidebar = parsed_sidebar.payload.into_sidebar();
+        assert!(sidebar.has_saved_episodes);
+        assert_eq!(sidebar.playlists.len(), 1);
+        assert!(sidebar.playlists[0].details.editable);
+        assert!(sidebar.playlists[0].details.explicit);
+        let reencoded_sidebar = serde_json::to_string(&CacheEnvelopeRef {
+            schema_version: SCHEMA_VERSION,
+            scope: "guest",
+            saved_at_secs: saved_at,
+            payload: CachedSidebarRef::new(&sidebar.playlists, sidebar.has_saved_episodes),
+        })
+        .unwrap();
+        assert_eq!(reencoded_sidebar, legacy_sidebar);
     }
 
     #[test]
