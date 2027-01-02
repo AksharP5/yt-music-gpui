@@ -1131,17 +1131,23 @@ impl Music {
                 .w(relative(width))
                 .bg(fill)
         };
+        let activate = cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            window.focus(&view.focus, cx);
+            match mode {
+                MobileBar::Sheet => view.set_sheet(false, cx),
+                MobileBar::Collapsed => view.toggle_player_page(cx),
+                MobileBar::Fullscreen => view.toggle_video_fullscreen(window, cx),
+            }
+        });
+        let open_label = match mode {
+            MobileBar::Sheet => "Close queue",
+            MobileBar::Collapsed => "Open player page",
+            MobileBar::Fullscreen => "Exit full screen",
+        };
         div()
             .id("player-bar")
-            .when(!sheet, |bar| {
-                bar.role(Role::Button)
-                    .aria_label(if fullscreen {
-                        "Exit full screen"
-                    } else {
-                        "Open player page"
-                    })
-                    .bg(theme.panel)
-            })
+            .when(!sheet, |bar| bar.bg(theme.panel))
             .when(fullscreen, |bar| bar.occlude())
             .h(px(64.))
             .flex_shrink_0()
@@ -1177,50 +1183,66 @@ impl Music {
                     .items_center()
                     .child(
                         div()
-                            .size(px(48.))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .when(fullscreen, |slot| {
-                                slot.flex().items_center().justify_center().child(icon(
-                                    "exit-fullscreen",
-                                    24.,
-                                    theme.text,
-                                ))
-                            })
-                            .when(mode == MobileBar::Collapsed, |slot| {
-                                match self.square_art(48.) {
-                                    Some(art) => slot.bg(gpui::black()).child(art),
-                                    None => {
-                                        slot.child(self.art(None, 48., ArtworkShape::Rounded(0.)))
-                                    }
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
+                            .id("mobile-player-open")
+                            .role(Role::Button)
+                            .aria_label(open_label)
+                            .inset_keyboard_control(theme)
                             .flex_1()
                             .min_w_0()
-                            .ml(px(16.))
+                            .h_full()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .text_size(px(14.))
-                            .line_height(px(16.8))
+                            .items_center()
+                            .cursor_pointer()
+                            .on_click(activate)
                             .child(
                                 div()
-                                    .id("title")
-                                    .spoken(title.clone())
-                                    .one_line()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(ClampedText::single_line(title)),
+                                    .size(px(48.))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .when(fullscreen, |slot| {
+                                        slot.flex().items_center().justify_center().child(icon(
+                                            "exit-fullscreen",
+                                            24.,
+                                            theme.text,
+                                        ))
+                                    })
+                                    .when(mode == MobileBar::Collapsed, |slot| {
+                                        match self.square_art(48.) {
+                                            Some(art) => slot.bg(gpui::black()).child(art),
+                                            None => slot.child(self.art(
+                                                None,
+                                                48.,
+                                                ArtworkShape::Rounded(0.),
+                                            )),
+                                        }
+                                    }),
                             )
                             .child(
                                 div()
-                                    .id("byline")
-                                    .spoken(byline.clone())
-                                    .one_line()
-                                    .text_color(gpui::white().opacity(0.7))
-                                    .child(ClampedText::single_line(byline)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ml(px(16.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .text_size(px(14.))
+                                    .line_height(px(16.8))
+                                    .child(
+                                        div()
+                                            .id("title")
+                                            .spoken(title.clone())
+                                            .one_line()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(ClampedText::single_line(title)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("byline")
+                                            .spoken(byline.clone())
+                                            .one_line()
+                                            .text_color(gpui::white().opacity(0.7))
+                                            .child(ClampedText::single_line(byline)),
+                                    ),
                             ),
                     )
                     .when(self.has_captions(), |bar| {

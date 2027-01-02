@@ -2787,6 +2787,22 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
         ui.click(point(px(44.), px(32.)), MouseButton::Left);
         ui.frame().await;
         ui.update(|view, _, _| assert!(!view.player_open, "the chevron closes the page"));
+
+        // Below 616px the mobile bar's open target must be reachable via keyboard Tab.
+        ui.update(|view, win, cx| {
+            win.focus(&view.focus, cx);
+        });
+        // With 1 song and no captions, the bar's stops are Open player page -> Play/Pause.
+        ui.key("shift-tab").await;
+        ui.key("shift-tab").await;
+        ui.key("enter").await;
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(
+                view.player_open,
+                "Tab + Enter on the mobile player bar must open the player page"
+            );
+        });
     })
 }
 
