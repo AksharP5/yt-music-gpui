@@ -566,6 +566,16 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn dismiss_order_toast(&mut self, cx: &mut Context<Self>) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| matches!(toast.action, Some(ToastAction::RestoreOrder { .. })))
+        {
+            self.dismiss_toast(cx);
+        }
+    }
+
     pub(in crate::app) fn run_toast_action(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(action) = self
             .toast

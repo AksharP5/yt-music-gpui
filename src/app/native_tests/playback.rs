@@ -5467,6 +5467,84 @@ fn playing_a_cached_album_keeps_playlist_and_collection_metadata() -> Result<()>
     })
 }
 
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic queue"]
+fn shuffling_skips_in_flight_replacement_and_replacing_queue_dismisses_undo() -> Result<()> {
+    use crate::{
+        app::{PlaybackQuery, ToastAction},
+        catalog::PlaylistTarget,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            let (jobs, pending) = async_channel::bounded(4);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+
+            let songs = crate::app::sync::tests::page(5, false).tracks();
+            view.library.queue.replace(songs.clone(), 0);
+            view.shuffle_queue(cx);
+            assert!(matches!(
+                view.toast.as_ref().and_then(|toast| toast.action.as_ref()),
+                Some(ToastAction::RestoreOrder { .. })
+            ));
+            view.clear_queue(cx);
+            assert!(
+                view.toast.is_none(),
+                "clearing the queue must dismiss a stale shuffle Undo toast"
+            );
+
+            view.page = crate::app::sync::tests::page(5, false);
+            view.rebuild_rows();
+            view.library.queue.replace(songs.clone(), 0);
+            view.shuffle_queue(cx);
+            assert!(matches!(
+                view.toast.as_ref().and_then(|toast| toast.action.as_ref()),
+                Some(ToastAction::RestoreOrder { .. })
+            ));
+            view.replace_page_queue(0, cx);
+            assert!(
+                view.toast.is_none(),
+                "replacing the queue from a page must dismiss a stale shuffle Undo toast"
+            );
+
+            view.library.queue.replace(songs, 0);
+            view.shuffle_queue(cx);
+            let before_ids: Vec<_> = view
+                .library
+                .queue
+                .tracks
+                .iter()
+                .map(|track| track.id.clone())
+                .collect();
+            let target = PlaylistTarget::from_navigation(&serde_json::json!({
+                "watchEndpoint": {"playlistId": "RDAMVM00000000000"}
+            }))
+            .unwrap();
+            view.start_queue_with_pause(
+                PlaybackQuery::Playlist(std::sync::Arc::new(target)),
+                false,
+                cx,
+            );
+            assert!(view.replacing_queue());
+            assert!(view.toast.is_none());
+            view.shuffle_queue(cx);
+            let after_ids: Vec<_> = view
+                .library
+                .queue
+                .tracks
+                .iter()
+                .map(|track| track.id.clone())
+                .collect();
+            assert_eq!(after_ids, before_ids);
+            assert!(view.toast.is_none());
+        });
+    })
+}
+
 /// Music goes on after a single, and Up next lists what follows an album as it starts.
 #[test]
 #[ignore = "requires an isolated desktop; no player, synthetic album and autoplay"]
