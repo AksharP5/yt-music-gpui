@@ -350,8 +350,7 @@ fn main() {
             std::process::exit(1);
         }
         if let Err(error) = app::launch(startup, link, data, cx) {
-            eprintln!("Could not open the window: {error:#}");
-            cx.quit();
+            exit_on_startup_error(&error.context("Could not open the window"));
         }
     });
     shutdown::finished();
