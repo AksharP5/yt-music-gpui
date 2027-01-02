@@ -5425,6 +5425,48 @@ fn pressing_a_song_looks_it_up_and_only_its_click_plays_it() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic cached album"]
+fn playing_a_cached_album_keeps_playlist_and_collection_metadata() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+
+            let mut page = crate::app::sync::tests::page(3, false);
+            let mut header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Cached Album"}
+                }},"contents":[]}),
+                "Cached Album",
+            )
+            .unwrap()
+            .header
+            .unwrap();
+            header.collection.play = None;
+            header.collection.shuffle = None;
+            header.collection.playlist_id = Some("OLAK5uy_cached".into());
+            page.header = Some(header);
+            view.route = Route::Browse(BrowseLink::new("MPREb_cached", "Cached Album"));
+            view.page = page;
+            view.rebuild_rows();
+
+            view.replace_page_queue(0, cx);
+            assert_eq!(
+                view.library.queue.playlist.as_deref(),
+                Some("OLAK5uy_cached")
+            );
+            assert_eq!(
+                view.library.queue.collection,
+                crate::queue_source::CollectionPlayback::from_page("MPREb_cached")
+            );
+            assert_eq!(view.shuffle_state(), Some(false));
+        });
+    })
+}
+
 /// Music goes on after a single, and Up next lists what follows an album as it starts.
 #[test]
 #[ignore = "requires an isolated desktop; no player, synthetic album and autoplay"]

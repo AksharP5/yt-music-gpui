@@ -723,15 +723,29 @@ impl Music {
         if let Some(id) = browse_id.as_deref() {
             let header = self.page.header.as_ref();
             self.library.queue.playlist = header
-                .and_then(|header| header.collection.play.as_ref()?.playlist())
+                .and_then(|header| {
+                    header
+                        .collection
+                        .play
+                        .as_ref()
+                        .and_then(|play| play.playlist())
+                        .or(header.collection.playlist_id.as_deref())
+                })
                 .map(str::to_owned);
-            self.library.queue.collection = header.and_then(|header| {
-                queue_source::CollectionPlayback::new(
-                    id,
-                    &header.collection,
-                    PlaybackOrder::Original,
-                )
-            });
+            self.library.queue.collection = header
+                .and_then(|header| {
+                    queue_source::CollectionPlayback::new(
+                        id,
+                        &header.collection,
+                        PlaybackOrder::Original,
+                    )
+                })
+                .or_else(|| {
+                    header
+                        .is_none_or(|header| !header.collection.upcoming)
+                        .then(|| queue_source::CollectionPlayback::from_page(id))
+                        .flatten()
+                });
         }
         self.play_current(cx);
     }
