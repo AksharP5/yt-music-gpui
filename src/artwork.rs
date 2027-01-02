@@ -136,6 +136,11 @@ struct ArtworkRequest {
     resolution: Resolution,
 }
 
+struct QueuedArtwork {
+    request: ArtworkRequest,
+    source: Option<Arc<RenderImage>>,
+}
+
 pub struct LoadedArtwork {
     request: ArtworkRequest,
     image: anyhow::Result<Arc<RenderImage>>,
@@ -158,7 +163,7 @@ enum Pending {
 }
 
 struct RequestQueueState {
-    items: VecDeque<ArtworkRequest>,
+    items: VecDeque<QueuedArtwork>,
     closed: bool,
 }
 
@@ -186,14 +191,18 @@ impl RequestQueue {
     }
 
     /// Returns the request it dropped to make room.
-    fn push(&self, request: ArtworkRequest) -> Option<ArtworkRequest> {
+    fn push(
+        &self,
+        request: ArtworkRequest,
+        source: Option<Arc<RenderImage>>,
+    ) -> Option<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let evicted = if state.items.len() >= REQUEST_QUEUE_CAPACITY {
-            state.items.pop_front()
+            state.items.pop_front().map(|queued| queued.request)
         } else {
             None
         };
-        state.items.push_back(request);
+        state.items.push_back(QueuedArtwork { request, source });
         self.available.notify_one();
         evicted
     }
@@ -202,19 +211,21 @@ impl RequestQueue {
     fn revisit(&self, request: &ArtworkRequest) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let pending = &mut state.items;
-        if let Some(index) = pending.iter().rposition(|queued| queued == request)
+        if let Some(index) = pending
+            .iter()
+            .rposition(|queued| &queued.request == request)
             && index + 1 != pending.len()
-            && let Some(request) = pending.remove(index)
+            && let Some(queued) = pending.remove(index)
         {
-            pending.push_back(request);
+            pending.push_back(queued);
         }
     }
 
-    fn pop_blocking(&self, idle: &AtomicUsize) -> Option<ArtworkRequest> {
+    fn pop_blocking(&self, idle: &AtomicUsize) -> Option<QueuedArtwork> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(request) = state.items.pop_back() {
-                return Some(request);
+            if let Some(queued) = state.items.pop_back() {
+                return Some(queued);
             }
             if state.closed {
                 return None;
@@ -230,7 +241,7 @@ impl RequestQueue {
 
     fn clear(&self) -> Vec<ArtworkRequest> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.items.drain(..).collect()
+        state.items.drain(..).map(|queued| queued.request).collect()
     }
 
     fn close(&self) {
@@ -242,6 +253,11 @@ impl RequestQueue {
 
     #[cfg(test)]
     fn try_pop(&self) -> Option<ArtworkRequest> {
+        self.try_pop_queued().map(|queued| queued.request)
+    }
+
+    #[cfg(test)]
+    fn try_pop_queued(&self) -> Option<QueuedArtwork> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -385,13 +401,26 @@ impl Artwork {
         if thread::Builder::new()
             .name(format!("artwork-{worker_index}"))
             .spawn(move || {
-                while let Some(request) = queue.pop_blocking(&idle) {
-                    let disk = disk.get_or_init(|| {
-                        DiskCache::new(crate::dirs::cache().map(|cache| cache.join("artwork")))
-                    });
-                    let image = load(|| CLIENT.as_ref(), &request, disk).map(Arc::new);
+                while let Some(queued) = queue.pop_blocking(&idle) {
+                    let image = queued
+                        .source
+                        .as_deref()
+                        .and_then(|source| derive_from_loaded(source, queued.request.resolution))
+                        .map(Ok)
+                        .unwrap_or_else(|| {
+                            let disk = disk.get_or_init(|| {
+                                DiskCache::new(
+                                    crate::dirs::cache().map(|cache| cache.join("artwork")),
+                                )
+                            });
+                            load(|| CLIENT.as_ref(), &queued.request, disk)
+                        })
+                        .map(Arc::new);
                     if results
-                        .send_blocking(LoadedArtwork { request, image })
+                        .send_blocking(LoadedArtwork {
+                            request: queued.request,
+                            image,
+                        })
                         .is_err()
                     {
                         break;
@@ -502,8 +531,42 @@ impl Artwork {
         }
     }
 
+    /// Smallest already-decoded single-frame cover for `url` large enough to
+    /// downscale (or blur for a wash) into `resolution` without another download.
+    fn loaded_mip_source(&self, url: &str, resolution: Resolution) -> Option<Arc<RenderImage>> {
+        if matches!(resolution, Resolution::Comment { .. }) {
+            return None;
+        }
+        let (target_w, target_h) = resolution.box_size();
+        if target_w == 0 && target_h == 0 {
+            return None;
+        }
+        self.cache
+            .get(url)?
+            .iter()
+            .filter_map(|(cached_res, cached)| {
+                if !matches!(cached_res, Resolution::Cover { .. }) {
+                    return None;
+                }
+                let CachedArtwork::Loaded { image, .. } = cached else {
+                    return None;
+                };
+                if image.frame_count() != 1 {
+                    return None;
+                }
+                let size = image.size(0);
+                let src_w = u32::try_from(size.width.0).ok()?;
+                let src_h = u32::try_from(size.height.0).ok()?;
+                (src_w >= target_w && src_h >= target_h)
+                    .then_some((u64::from(src_w) * u64::from(src_h), image))
+            })
+            .min_by_key(|(area, _)| *area)
+            .map(|(_, image)| image.clone())
+    }
+
     fn enqueue(&mut self, request: ArtworkRequest, kind: Pending) {
-        if let Some(evicted) = self.queue.push(request.clone()) {
+        let source = self.loaded_mip_source(&request.url, request.resolution);
+        if let Some(evicted) = self.queue.push(request.clone(), source) {
             self.pending.remove(&evicted);
         }
         self.pending.insert(request, kind);
@@ -1449,6 +1512,54 @@ fn render_pixels(image: image::DynamicImage, resolution: Resolution) -> image::R
     pixels
 }
 
+/// Downscales (and blurs, for [`Resolution::Wash`]) an already-loaded BGRA cover
+/// in memory so smaller thumbnails and washes reuse it without extra HTTP fetches.
+/// Both `thumbnail` and Gaussian `blur` act independently per channel, so operating
+/// directly on BGRA bytes preserves the exact channel order expected by GPUI.
+fn derive_from_loaded(source: &RenderImage, resolution: Resolution) -> Option<RenderImage> {
+    if source.frame_count() != 1 || matches!(resolution, Resolution::Comment { .. }) {
+        return None;
+    }
+    let size = source.size(0);
+    let src_w = u32::try_from(size.width.0).ok()?;
+    let src_h = u32::try_from(size.height.0).ok()?;
+    let (target_w, target_h) = resolution.box_size();
+    if (target_w == 0 && target_h == 0) || src_w < target_w || src_h < target_h {
+        return None;
+    }
+    let bytes = source.as_bytes(0)?;
+    let bgra = image::RgbaImage::from_raw(src_w, src_h, bytes.to_vec())?;
+    let pixels = match resolution {
+        Resolution::Cover { width, height } => {
+            let scale = (width as f32 / src_w as f32).max(height as f32 / src_h as f32);
+            if scale < 1. {
+                image::imageops::thumbnail(
+                    &bgra,
+                    ((src_w as f32 * scale).round() as u32).max(1),
+                    ((src_h as f32 * scale).round() as u32).max(1),
+                )
+            } else {
+                bgra
+            }
+        }
+        Resolution::Wash => {
+            let scale = (WASH as f32 / src_w as f32).min(WASH as f32 / src_h as f32);
+            let small = if scale < 1. {
+                image::imageops::thumbnail(
+                    &bgra,
+                    ((src_w as f32 * scale).round() as u32).max(1),
+                    ((src_h as f32 * scale).round() as u32).max(1),
+                )
+            } else {
+                bgra
+            };
+            image::imageops::blur(&small, 4.)
+        }
+        Resolution::Comment { .. } => return None,
+    };
+    Some(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2376,6 +2487,58 @@ mod tests {
                 assert_eq!(queued.len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn smaller_covers_and_wash_derive_from_loaded_larger_cover_without_network() {
+        let (mut artwork, queued) = fixture();
+        // Seed a 512x512 BGRA cover (solid red in BGRA = [0, 0, 255, 255]).
+        let source = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(512, 512, image::Rgba([0, 0, 255, 255])),
+        )]));
+        let large = Resolution::Cover {
+            width: 512,
+            height: 512,
+        };
+        artwork.insert(LoadedArtwork {
+            request: request("cover-url", large),
+            image: Ok(source.clone()),
+        });
+
+        // Requesting a 48px thumbnail attaches the loaded 512px cover as its mip source.
+        assert!(artwork.get("cover-url", edge(48.)).is_some());
+        let thumb_job = queued.try_pop_queued().unwrap();
+        assert_eq!(thumb_job.request, request("cover-url", ROW));
+        assert!(Arc::ptr_eq(thumb_job.source.as_ref().unwrap(), &source));
+        let thumb = derive_from_loaded(thumb_job.source.as_deref().unwrap(), ROW).unwrap();
+        assert_eq!((thumb.size(0).width.0, thumb.size(0).height.0), (48, 48));
+        assert_eq!(&thumb.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+
+        // Requesting the blurred wash also derives in memory from the loaded cover.
+        assert!(artwork.get_wash("cover-url").is_none());
+        let wash_job = queued.try_pop_queued().unwrap();
+        assert_eq!(wash_job.request, request("cover-url", Resolution::Wash));
+        assert!(Arc::ptr_eq(wash_job.source.as_ref().unwrap(), &source));
+        let wash =
+            derive_from_loaded(wash_job.source.as_deref().unwrap(), Resolution::Wash).unwrap();
+        assert_eq!((wash.size(0).width.0, wash.size(0).height.0), (64, 64));
+        assert_eq!(&wash.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+
+        // Requesting a larger 1536px cover cannot derive from 512px and stays None.
+        artwork.get("cover-url", edge(1200.));
+        let hero_job = queued.try_pop_queued().unwrap();
+        assert_eq!(hero_job.request, request("cover-url", HERO));
+        assert!(hero_job.source.is_none());
+
+        // A cached Wash is never reused as a sharp Cover source.
+        let (mut wash_only, wash_queue) = fixture();
+        wash_only.insert(LoadedArtwork {
+            request: request("wash-only", Resolution::Wash),
+            image: Ok(Arc::new(wash)),
+        });
+        wash_only.get("wash-only", edge(48.));
+        let row_from_wash = wash_queue.try_pop_queued().unwrap();
+        assert!(row_from_wash.source.is_none());
     }
 
     #[test]
