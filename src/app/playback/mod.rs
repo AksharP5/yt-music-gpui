@@ -1087,6 +1087,15 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn step_playback_speed(&mut self, faster: bool, cx: &mut Context<Self>) {
+        if self.plays_live() {
+            return;
+        }
+        let next = self.library.speed.step(faster);
+        self.set_playback_speed(next, cx);
+        self.show_toast(format!("Playback speed {}×", f64::from(next)), cx);
+    }
+
     pub(in crate::app) fn set_audio_device(
         &mut self,
         device: Option<AudioDevice>,
