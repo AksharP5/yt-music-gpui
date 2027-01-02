@@ -37,6 +37,12 @@ struct SavedPosition {
     /// The account's position when this was saved. Rows loaded earlier keep showing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaces: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    reset: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl SavedPosition {
@@ -44,14 +50,17 @@ impl SavedPosition {
 
     // Completed episodes only need to override stale account progress briefly.
     fn keep_at(&self, timestamp: u64) -> bool {
-        self.seconds > 0. || timestamp.saturating_sub(self.updated_at) < Self::ACCOUNT_LAG_SECS
+        self.seconds > 0.
+            || (self.reset && self.replaces.is_some())
+            || timestamp.saturating_sub(self.updated_at) < Self::ACCOUNT_LAG_SECS
     }
 
     /// YouTube takes a while to show new progress, and a row may predate this save.
     fn is_newer_than(&self, account: f64, duration: Option<u64>) -> bool {
         // Rows give progress as a whole percentage, while a playback's start gives seconds.
         let rounding = duration.map_or(1., |duration| duration as f64 / 100.);
-        now().saturating_sub(self.updated_at) < Self::ACCOUNT_LAG_SECS
+        let explicit_reset = self.reset && self.replaces.is_some();
+        (!explicit_reset && now().saturating_sub(self.updated_at) < Self::ACCOUNT_LAG_SECS)
             || self
                 .replaces
                 .is_some_and(|replaced| (replaced - account).abs() <= rounding)
@@ -104,25 +113,38 @@ impl ResumePositions {
         duration: f64,
         completed: bool,
     ) -> bool {
-        let key = format!("{scope}:{}", track.id);
-        let local = self.lookup(&key);
-        if (!resumable(track) && local.is_none()) || !seconds.is_finite() {
+        if !seconds.is_finite() {
             return false;
         }
-        let now = now();
         let next = if completed {
             0.
         } else {
             normalize(seconds, (duration > 0.).then_some(duration))
         };
+        self.save(scope, track, next, false)
+    }
+
+    pub fn reset(&mut self, scope: &str, track: &Track) -> bool {
+        self.save(scope, track, 0., true)
+    }
+
+    fn save(&mut self, scope: &str, track: &Track, seconds: f64, reset: bool) -> bool {
+        let key = format!("{scope}:{}", track.id);
+        let local = self.lookup(&key);
+        if !resumable(track) && local.is_none() {
+            return false;
+        }
+        let now = now();
         if let Some(existing) = local
-            && (existing.seconds - next).abs() < 0.01
+            && (existing.seconds - seconds).abs() < 0.01
+            && (!reset || (existing.reset && existing.replaces == track.details.resume_seconds))
             && now.saturating_sub(existing.updated_at) < 30
         {
             return false;
         }
         let position = SavedPosition {
-            seconds: next,
+            seconds,
+            reset,
             updated_at: now,
             replaces: track.details.resume_seconds,
         };
@@ -375,6 +397,41 @@ mod tests {
     }
 
     #[test]
+    fn resetting_an_episode_survives_other_playback_until_account_progress_changes() {
+        let mut episode: Track = serde_json::from_value(
+            json!({"id":"abcdefghijk","title":"Episode","artist":"Show","duration":900,"details":{"episode":{}}}),
+        )
+        .unwrap();
+        episode.details.resume_seconds = Some(180.);
+        let mut other = episode.clone();
+        other.id = "other000001".into();
+        let mut positions = ResumePositions::default();
+        // Seeking the current episode to zero can checkpoint just before the reset.
+        positions.set("account", &episode, 0., 900., false);
+        assert!(positions.reset("account", &episode));
+        episode.details.resume_seconds = Some(400.);
+        assert_eq!(positions.get("account", &episode), 400.);
+        episode.details.resume_seconds = Some(180.);
+
+        let mut saved = serde_json::to_value(positions).unwrap();
+        saved["account:abcdefghijk"]["updated_at"] = json!(now() - 300);
+        let mut positions: ResumePositions = serde_json::from_value(saved).unwrap();
+        positions.set("account", &other, 300., 900., false);
+        assert_eq!(positions.get("account", &episode), 0.);
+
+        let mut positions: ResumePositions =
+            serde_json::from_value(serde_json::to_value(positions).unwrap()).unwrap();
+        episode.details.resume_seconds = Some(184.);
+        assert_eq!(positions.get("account", &episode), 0.);
+        episode.details.resume_seconds = Some(400.);
+        assert_eq!(positions.get("account", &episode), 400.);
+
+        positions.set("account", &episode, 420., 900., false);
+        episode.details.resume_seconds = Some(440.);
+        assert_eq!(positions.get("account", &episode), 420.);
+    }
+
+    #[test]
     fn resumable_video_progress_is_scoped_to_the_row_and_uses_its_duration() {
         let row = json!({"lengthText":{"simpleText":"2:00:00"},"thumbnailOverlays":[{"thumbnailOverlayResumePlaybackRenderer":{"percentDurationWatched":25}}]});
         assert_eq!(account_progress(&row), Some(1800.));
@@ -415,7 +472,7 @@ mod tests {
         )
         .unwrap();
         let mut positions: ResumePositions = serde_json::from_value(json!({
-            "guest:expired0001":{"seconds":0., "updated_at":1}
+            "guest:expired0001":{"seconds":0., "updated_at":1, "replaces":180.}
         }))
         .unwrap();
         assert!(positions.set("guest", &track, 120., 600., false));

@@ -535,17 +535,8 @@ impl Music {
         if is_current && self.active_id.is_some() && !self.plays_live() {
             self.seek_current(0., cx);
         }
-        let duration = transport::track_duration(
-            track,
-            is_current
-                .then_some(self.measured_duration.as_ref())
-                .flatten(),
-        );
         let scope = self.listening_scope();
-        let bookmark_changed = self
-            .library
-            .positions
-            .set(&scope, track, 0., duration, true);
+        let bookmark_changed = self.library.positions.reset(&scope, track);
         if self
             .listening
             .restored
