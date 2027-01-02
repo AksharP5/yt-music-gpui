@@ -1896,6 +1896,12 @@ fn switch_media_alternative(
         .index
         .and_then(|index| queue.tracks_mut().get_mut(index))?;
     alternative.details.playlist_row = current.details.playlist_row.clone();
+    alternative.details.set_video_id = current.details.set_video_id.clone();
+    alternative.details.pair = current
+        .details
+        .pair
+        .clone()
+        .or_else(|| media_pair.map(|pair| Arc::new(pair.clone())));
     *current = Arc::new(alternative);
     Some(clamped)
 }
@@ -2054,19 +2060,42 @@ mod tests {
     #[test]
     fn switching_media_alternative_replaces_current_and_clamps_position() {
         let song = track("song0000001", Some(180), false);
-        let video = track("video000001", Some(240), false);
+        let mut video = track("video000001", Some(240), false);
         let pair = MediaPair {
             song: song.clone(),
             video: video.clone(),
         };
+        video.details.playlist_row = Some(("VLPLtest".into(), 2));
+        video.details.set_video_id = Some("set-id-1".into());
         let mut library = Library::default();
         library.queue.replace(vec![video], 0);
         assert_eq!(
             switch_media_alternative(&mut library.queue, Some(&pair), false, 210.),
             Some(179.)
         );
-        assert_eq!(library.queue.current(), Some(&song));
-        // Already in Song mode returns None without changing the queue.
+        let current = library.queue.current().unwrap();
+        assert_eq!(current.id, song.id);
+        assert_eq!(current.details.playlist_row, Some(("VLPLtest".into(), 2)));
+        assert_eq!(current.details.set_video_id.as_deref(), Some("set-id-1"));
+        assert_eq!(current.details.pair.as_deref(), Some(&pair));
+        // Switching via Track::switch_version later still works and keeps playlist identity.
+        library.queue.switch_version(0, true);
+        let switched_back = library.queue.current().unwrap();
+        assert_eq!(switched_back.id, "video000001");
+        assert_eq!(
+            switched_back.details.playlist_row,
+            Some(("VLPLtest".into(), 2))
+        );
+        assert_eq!(
+            switched_back.details.set_video_id.as_deref(),
+            Some("set-id-1")
+        );
+        assert_eq!(switched_back.details.pair.as_deref(), Some(&pair));
+        // Switching back to Song, then repeating Song returns None without changing the queue.
+        assert_eq!(
+            switch_media_alternative(&mut library.queue, Some(&pair), false, 90.),
+            Some(90.)
+        );
         assert_eq!(
             switch_media_alternative(&mut library.queue, Some(&pair), false, 90.),
             None

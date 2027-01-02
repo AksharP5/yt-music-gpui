@@ -645,11 +645,13 @@ fn parse_queue(
     if let Some(pair) = &alternatives
         && queue[index].id != current_id
     {
+        let saved_pair = queue[index].details.pair.take();
         queue[index] = if pair.song.id == current_id {
             pair.song.clone()
         } else {
             pair.video.clone()
         };
+        queue[index].details.pair = saved_pair.or_else(|| Some(Arc::from(pair.clone())));
     }
     (queue, Some(index), alternatives)
 }
@@ -1693,6 +1695,51 @@ mod tests {
             let error = catalog.watch_more(&continuation).err().unwrap();
             assert!(error.to_string().contains("account changed"));
         }
+    }
+
+    #[test]
+    fn selected_counterpart_keeps_its_media_pair() {
+        let mut song_row = row("abcdefghijk", false);
+        song_row["playlistPanelVideoRenderer"]["navigationEndpoint"]["watchEndpoint"] = json!({
+            "videoId": "abcdefghijk",
+            "watchEndpointMusicSupportedConfigs": {
+                "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" }
+            }
+        });
+        let mut video_row = row("vwxyzABCDEF", true);
+        video_row["playlistPanelVideoRenderer"]["navigationEndpoint"]["watchEndpoint"] = json!({
+            "videoId": "vwxyzABCDEF",
+            "watchEndpointMusicSupportedConfigs": {
+                "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" }
+            }
+        });
+        let response = watch_response(json!([{
+            "playlistPanelVideoWrapperRenderer": {
+                "primaryRenderer": song_row,
+                "counterpart": [{ "counterpartRenderer": video_row }]
+            }
+        }]));
+        let mut watch =
+            parse_requested_watch(&response, &track("vwxyzABCDEF"), WatchMode::Details).unwrap();
+        assert_eq!(watch.current_index, Some(0));
+        assert_eq!(watch.queue[0].id, "vwxyzABCDEF");
+        let pair = watch.queue[0]
+            .details
+            .pair
+            .as_deref()
+            .expect("selected counterpart should preserve its media pair");
+        assert_eq!(pair.song.id, "abcdefghijk");
+        assert_eq!(pair.video.id, "vwxyzABCDEF");
+        assert_eq!(
+            watch
+                .current
+                .as_ref()
+                .and_then(|t| t.details.pair.as_deref()),
+            Some(pair)
+        );
+        // Switching back to Song works directly on the parsed queue row.
+        watch.queue[0].switch_version(false);
+        assert_eq!(watch.queue[0].id, "abcdefghijk");
     }
 
     #[test]

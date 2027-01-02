@@ -91,6 +91,7 @@ impl Track {
     pub(crate) fn switch_version(&mut self, video: bool) {
         let mut version = self.version(video).clone();
         version.details.playlist_row = self.details.playlist_row.take();
+        version.details.set_video_id = self.details.set_video_id.take();
         version.details.pair = self.details.pair.take();
         *self = version;
     }
