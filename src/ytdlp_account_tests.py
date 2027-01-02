@@ -29,12 +29,16 @@ from yt_dlp.utils import DownloadError, ExtractorError
 
 plugin_dirs.value = []
 plugin_root = Path(sys.argv.pop(1))
-server_script = Path(sys.argv.pop(1)).read_text()
+server_script_path = Path(sys.argv.pop(1))
+server_script = server_script_path.read_text()
 # The arguments the app gives yt-dlp signed out and signed in, from extractor_arguments.
 guest_arguments, account_arguments = json.loads(sys.argv.pop(1))
 spec = importlib.util.spec_from_file_location("account_contract", plugin_root / "account/yt_dlp_plugins/extractor/account.py")
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
+resolver_spec = importlib.util.spec_from_file_location("ytdlp_resolver", server_script_path)
+resolver = importlib.util.module_from_spec(resolver_spec)
+resolver_spec.loader.exec_module(resolver)
 
 
 COOKIES = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tINVENTED_COOKIE\n"
@@ -434,6 +438,7 @@ from yt_dlp.networking.common import Response
 from yt_dlp.networking.exceptions import HTTPError
 
 visitors = itertools.count(1)
+probes = []
 
 def extract(self, url):
     cookies = self._get_cookies('https://www.youtube.com')
@@ -447,6 +452,7 @@ def extract(self, url):
 
 def urlopen(self, request):
     assert request.headers['Range'] == 'bytes=99-99'
+    probes.append(request.url)
     refused = request.url.endswith('visitor=1')
     response = Response(io.BytesIO(b'0'), request.url, {}, status=403 if refused else 206)
     if refused:
@@ -456,21 +462,147 @@ def urlopen(self, request):
 YoutubeIE._real_extract = extract
 yt_dlp.YoutubeDL.urlopen = urlopen
 exec(sys.argv.pop(1))
+assert probes == [
+    'https://rr1.googlevideo.com/audio?clen=100&visitor=1',
+    'https://rr1.googlevideo.com/audio?clen=100&visitor=2',
+], f'unexpected Range probes: {probes}'
 """
         request = json.dumps({'url': 'https://music.youtube.com/watch?v=abcdefghijk', 'format': 'bestaudio'}) + '\n'
         server = subprocess.run([sys.executable, '-I', '-B', '-u', '-c', code, zipapp or '', server_script,
                                  zipapp or 'unused-script', '--ignore-config', '--get-url', '--no-cache-dir',
                                  '--quiet', '--no-warnings', '--no-playlist', '--no-plugin-dirs'],
-                                input=request * 2, capture_output=True, text=True, timeout=15)
+                                input=request * 3, capture_output=True, text=True, timeout=15)
         self.assertEqual(server.returncode, 0, server.stderr)
         self.assertEqual([json.loads(line).get('urls') for line in server.stdout.splitlines()], [
-            None, *[['https://rr1.googlevideo.com/audio?clen=100&visitor=2']] * 2])
+            None, *[['https://rr1.googlevideo.com/audio?clen=100&visitor=2']] * 3])
 
     def test_one_shot_cli_reads_the_same_credentials(self):
         server = self.server(one_shot=True)
         stdout, stderr = server.communicate(self.ACCOUNT, timeout=15)
         self.assertEqual(server.returncode, 0, stderr)
         self.assertEqual(stdout, 'https://rr1.googlevideo.com/audio?itag=251&call=1\n')
+
+
+class GuestSessionProbeTests(unittest.TestCase):
+    def fake_ydl(self, handler):
+        calls = []
+
+        class FakeCookieJar:
+            def __init__(self):
+                self.cleared = 0
+
+            def clear(self):
+                self.cleared += 1
+
+        extractor = SimpleNamespace(_ready=True)
+
+        def urlopen(request):
+            calls.append((request.url, request.headers.get('Range')))
+            return handler(request)
+
+        ydl = SimpleNamespace(
+            urlopen=urlopen,
+            cookiejar=FakeCookieJar(),
+            _ies_instances={'Youtube': extractor},
+        )
+        return ydl, calls, extractor
+
+    def ok_response(self, request):
+        from yt_dlp.networking.common import Response
+        return Response(io.BytesIO(b'0'), request.url, {}, status=206)
+
+    def http_error(self, request, status):
+        from yt_dlp.networking.common import Response
+        raise HTTPError(Response(io.BytesIO(b''), request.url, {}, status=status))
+
+    def test_verified_session_skips_probes_within_ttl_and_reprobes_on_expiry(self):
+        clock = [100.0]
+        now = lambda: clock[0]
+        ydl, calls, _ = self.fake_ydl(self.ok_response)
+        url1 = 'https://rr1.googlevideo.com/audio?clen=100&song=1'
+        url2 = 'https://rr1.googlevideo.com/audio?clen=200&song=2'
+        url3 = 'https://rr1.googlevideo.com/audio?clen=300&song=3'
+
+        self.assertFalse(resolver.refuses(ydl, [url1], now=now))
+        self.assertEqual(calls, [(url1, 'bytes=99-99')])
+
+        # Subsequent songs within the TTL skip the Range probe completely.
+        clock[0] += resolver.SESSION_VERIFY_TTL - 1
+        self.assertFalse(resolver.refuses(ydl, [url2], now=now))
+        self.assertEqual(len(calls), 1)
+
+        # Once the TTL expires, the next song re-probes and refreshes the verification timestamp.
+        clock[0] += 1
+        self.assertFalse(resolver.refuses(ydl, [url3], now=now))
+        self.assertEqual(calls, [(url1, 'bytes=99-99'), (url3, 'bytes=299-299')])
+
+        clock[0] += 60
+        self.assertFalse(resolver.refuses(ydl, [url2], now=now))
+        self.assertEqual(len(calls), 2)
+
+    def test_403_and_replace_guest_session_clear_verified_state(self):
+        clock = [10.0]
+        now = lambda: clock[0]
+        statuses = iter([206, 403, 206])
+
+        def handler(request):
+            status = next(statuses)
+            if status == 403:
+                self.http_error(request, 403)
+            return self.ok_response(request)
+
+        ydl, calls, extractor = self.fake_ydl(handler)
+        url = 'https://rr1.googlevideo.com/audio?clen=50'
+
+        self.assertFalse(resolver.refuses(ydl, [url], now=now))
+        self.assertEqual(len(calls), 1)
+
+        # Replacing the guest session clears cached verification, cookies, and extractor readiness.
+        resolver.replace_guest_session(ydl)
+        self.assertEqual(ydl.cookiejar.cleared, 1)
+        self.assertFalse(extractor._ready)
+
+        # A 403 response returns True and leaves the session unverified for the retry.
+        self.assertTrue(resolver.refuses(ydl, [url], now=now))
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(resolver.refuses(ydl, [url], now=now))
+        self.assertEqual(len(calls), 3)
+
+    def test_missing_clen_and_transient_errors_do_not_mark_session_verified(self):
+        clock = [0.0]
+        now = lambda: clock[0]
+        outcomes = iter([TimeoutError('timed out'), 500, 206])
+
+        def handler(request):
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            if outcome == 500:
+                self.http_error(request, 500)
+            return self.ok_response(request)
+
+        ydl, calls, _ = self.fake_ydl(handler)
+        no_clen = 'https://rr1.googlevideo.com/live/index.m3u8'
+        bad_clen = 'https://rr1.googlevideo.com/audio?clen=0'
+        with_clen = 'https://rr1.googlevideo.com/audio?clen=120'
+
+        # Missing or invalid clen never issues a probe and does not mark verified.
+        self.assertFalse(resolver.refuses(ydl, [no_clen, bad_clen], now=now))
+        self.assertEqual(calls, [])
+
+        # Transient timeout does not mark verified.
+        self.assertFalse(resolver.refuses(ydl, [with_clen], now=now))
+        self.assertEqual(len(calls), 1)
+
+        # Non-403 HTTP error does not mark verified.
+        self.assertFalse(resolver.refuses(ydl, [with_clen], now=now))
+        self.assertEqual(len(calls), 2)
+
+        # First clean 206 marks verified, so the following song skips probing.
+        self.assertFalse(resolver.refuses(ydl, [with_clen], now=now))
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(resolver.refuses(ydl, [with_clen], now=now))
+        self.assertEqual(len(calls), 3)
 
 
 unittest.main()
