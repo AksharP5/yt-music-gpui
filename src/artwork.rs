@@ -34,6 +34,8 @@ const WORKERS: usize = 16;
 /// Covers below the page leave some workers free for the ones that scroll into view.
 const NEARBY_DOWNLOADS: usize = 12;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a cover that failed waits before it is downloaded again.
+pub const RETRY_DELAY: Duration = Duration::from_secs(30);
 #[cfg(any(target_os = "macos", windows))]
 const SQUARE_TIMEOUT: Duration = Duration::from_secs(6);
 // The workers share one client, and so one HTTP/2 connection and TLS handshake
@@ -135,7 +137,7 @@ struct ArtworkRequest {
 
 pub struct LoadedArtwork {
     request: ArtworkRequest,
-    image: Option<Arc<RenderImage>>,
+    image: anyhow::Result<Arc<RenderImage>>,
 }
 
 impl LoadedArtwork {
@@ -565,8 +567,22 @@ impl Artwork {
     }
 
     pub fn needs_redraw(&self, loaded: &LoadedArtwork) -> bool {
-        loaded.image.is_some()
+        loaded.image.is_ok() && !matches!(self.pending.get(&loaded.request), Some(Pending::Nearby))
+    }
+
+    /// Whether a cover on screen is missing only because of a passing problem.
+    pub fn should_retry(&self, loaded: &LoadedArtwork) -> bool {
+        loaded.image.as_ref().is_err_and(temporary_failure)
             && !matches!(self.pending.get(&loaded.request), Some(Pending::Nearby))
+    }
+
+    /// Lets covers that failed be tried again at once, now that the connection is back.
+    pub fn forget_failures(&mut self) {
+        self.cache.retain(|_, sizes| {
+            sizes.retain(|_, cached| matches!(cached, CachedArtwork::Loaded { .. }));
+            !sizes.is_empty()
+        });
+        self.cache_entries = self.cache.values().map(HashMap::len).sum();
     }
 
     pub fn insert(&mut self, loaded: LoadedArtwork) -> Vec<Arc<RenderImage>> {
@@ -583,7 +599,7 @@ impl Artwork {
         let previous = self.cache.entry(loaded.request.url).or_default().insert(
             loaded.request.resolution,
             match loaded.image {
-                Some(image) => {
+                Ok(image) => {
                     self.cache_bytes += bytes;
                     CachedArtwork::Loaded {
                         image,
@@ -591,13 +607,13 @@ impl Artwork {
                         last_used,
                     }
                 }
-                None => CachedArtwork::Failed {
+                Err(_) => CachedArtwork::Failed {
                     // Repaints must not repeat a failed download of a nearby cover, but
                     // the cover gets another try as soon as it is in view.
                     retry_at: if pending == Some(Pending::Nearby) {
                         Instant::now()
                     } else {
-                        Instant::now() + Duration::from_secs(30)
+                        Instant::now() + RETRY_DELAY
                     },
                     last_used,
                 },
@@ -657,7 +673,7 @@ fn load<'c>(
     client: impl Fn() -> Option<&'c reqwest::blocking::Client> + Copy,
     request: &ArtworkRequest,
     disk: &DiskCache,
-) -> Option<RenderImage> {
+) -> anyhow::Result<RenderImage> {
     let urls = sources(&request.url, request.resolution);
     let sources = urls
         .iter()
@@ -670,7 +686,7 @@ fn load_sources<'a, 'c>(
     resolution: Resolution,
     disk: &DiskCache,
     sources: impl IntoIterator<Item = (&'a str, reqwest::Url)>,
-) -> Option<RenderImage> {
+) -> anyhow::Result<RenderImage> {
     let (width, height) = resolution.box_size();
     let fits = |image: &RenderImage| {
         let size = image.size(0);
@@ -684,7 +700,7 @@ fn load_sources<'a, 'c>(
             && !matches!(resolution, Resolution::Comment { .. });
         if let Some(image) = cached_image(disk, &key, resolution, still) {
             if missing.is_empty() || fits(&image) {
-                return Some(image);
+                return Ok(image);
             }
             // This copy needs stretching. Try the larger sizes before using it.
             fallback = Some(image);
@@ -701,7 +717,7 @@ fn load_sources<'a, 'c>(
                     && let Some(image) = cached_image(disk, &artwork_key(&other), resolution, true)
                     && fits(&image)
                 {
-                    return Some(image);
+                    return Ok(image);
                 }
             }
         }
@@ -713,19 +729,21 @@ fn load_sources<'a, 'c>(
     }
 
     let mut replay = None;
+    let mut failure = anyhow::anyhow!("Artwork has no source");
     for source in missing {
         match source.fetch(client, resolution, disk, None) {
-            Ok(image) => return Some(image),
+            Ok(image) => return Ok(image),
             Err(error) if replay.is_none() && temporary_failure(&error) => replay = Some(source),
-            Err(_) => {}
+            Err(error) => failure = error,
         }
     }
-    if fallback.is_some() {
-        return fallback;
+    if let Some(image) = fallback {
+        return Ok(image);
     }
-    replay?
-        .fetch(client, resolution, disk, Some(REPLAY_TIMEOUT))
-        .ok()
+    match replay {
+        Some(source) => source.fetch(client, resolution, disk, Some(REPLAY_TIMEOUT)),
+        None => Err(failure),
+    }
 }
 
 /// The URLs to try for `url` at `resolution`, best first. Google's image
@@ -1422,6 +1440,7 @@ fn render_pixels(image: image::DynamicImage, resolution: Resolution) -> image::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context as _;
     use gpui::{px, size};
 
     const ROW: Resolution = Resolution::Cover {
@@ -1515,7 +1534,7 @@ mod tests {
         for url in clips {
             artwork.insert(LoadedArtwork {
                 request: request(url, resolution),
-                image: Some(image.clone()),
+                image: Ok(image.clone()),
             });
         }
         for url in clips {
@@ -1605,7 +1624,7 @@ mod tests {
         // A corrupt entry must be discarded, allowing a subsequent online retry.
         let key = format!("{:x}", Sha1::digest(requests[0].url.as_bytes()));
         fs::write(directory.path().join(&key), b"broken image").unwrap();
-        assert!(load(|| Some(&offline), &requests[0], &disk).is_none());
+        assert!(load(|| Some(&offline), &requests[0], &disk).is_err());
         load(|| Some(&online), &requests[0], &disk).unwrap();
     }
 
@@ -1640,7 +1659,7 @@ mod tests {
 
         artwork.insert(LoadedArtwork {
             request: in_flight[0].clone(),
-            image: None,
+            image: Err(anyhow::anyhow!("no cover")),
         });
         assert!(!artwork.pending.contains_key(&in_flight[0]));
         artwork.get("old-page-0", edge(48.));
@@ -1724,11 +1743,11 @@ mod tests {
     fn loaded_artwork_reports_wash_resolution() {
         let cover = LoadedArtwork {
             request: request("art", ROW),
-            image: Some(image(48, 48)),
+            image: Ok(image(48, 48)),
         };
         let wash = LoadedArtwork {
             request: request("art", Resolution::Wash),
-            image: Some(image(64, 64)),
+            image: Ok(image(64, 64)),
         };
         assert!(!cover.is_wash());
         assert!(wash.is_wash());
@@ -1741,7 +1760,7 @@ mod tests {
         let request = queued.try_pop().unwrap();
         artwork.insert(LoadedArtwork {
             request: request.clone(),
-            image: None,
+            image: Err(anyhow::anyhow!("no cover")),
         });
         for _ in 0..100 {
             assert!(artwork.get("artwork", edge(48.)).is_none());
@@ -1766,7 +1785,7 @@ mod tests {
         let image = image(1, 1);
         artwork.insert(LoadedArtwork {
             request,
-            image: Some(image.clone()),
+            image: Ok(image.clone()),
         });
         assert!(Arc::ptr_eq(
             &artwork.get("artwork", edge(48.)).unwrap(),
@@ -1792,7 +1811,7 @@ mod tests {
         for (resolution, image) in [(ROW, thumbnail.clone()), (HERO, hero.clone())] {
             artwork.insert(LoadedArtwork {
                 request: request("shared-url", resolution),
-                image: Some(image),
+                image: Ok(image),
             });
         }
         assert!(artwork.pending.is_empty());
@@ -1814,21 +1833,21 @@ mod tests {
         let image = image(1, 1);
         artwork.insert(LoadedArtwork {
             request: request("loaded", ROW),
-            image: Some(image.clone()),
+            image: Ok(image.clone()),
         });
         for index in 0..CACHE_ENTRIES - 1 {
             assert!(
                 artwork
                     .insert(LoadedArtwork {
                         request: request(&format!("failed-{index}"), ROW),
-                        image: None,
+                        image: Err(anyhow::anyhow!("no cover")),
                     })
                     .is_empty()
             );
         }
         let evicted = artwork.insert(LoadedArtwork {
             request: request("new", ROW),
-            image: None,
+            image: Err(anyhow::anyhow!("no cover")),
         });
         assert_eq!(evicted.len(), 1);
         assert!(Arc::ptr_eq(&evicted[0], &image));
@@ -1844,7 +1863,7 @@ mod tests {
         let add = |art: &mut Artwork, url: &str, image| {
             art.insert(LoadedArtwork {
                 request: request(url, ROW),
-                image: Some(image),
+                image: Ok(image),
             })
         };
         add(&mut artwork, "playing", first.clone());
@@ -1872,12 +1891,12 @@ mod tests {
         let cards = (0..30).map(|_| image(512, 512)).collect::<Vec<_>>();
         let mut evicted = artwork.insert(LoadedArtwork {
             request: request("background", HERO),
-            image: Some(background.clone()),
+            image: Ok(background.clone()),
         });
         for (index, card) in cards.iter().enumerate() {
             evicted.extend(artwork.insert(LoadedArtwork {
                 request: request(&index.to_string(), ROW),
-                image: Some(card.clone()),
+                image: Ok(card.clone()),
             }));
         }
         assert!(evicted.is_empty(), "art on screen must stay cached");
@@ -1894,13 +1913,13 @@ mod tests {
             artwork
                 .insert(LoadedArtwork {
                     request: request("same", ROW),
-                    image: Some(original.clone()),
+                    image: Ok(original.clone()),
                 })
                 .is_empty()
         );
         let evicted = artwork.insert(LoadedArtwork {
             request: request("same", ROW),
-            image: Some(replacement.clone()),
+            image: Ok(replacement.clone()),
         });
         assert_eq!(evicted.len(), 1);
         assert!(Arc::ptr_eq(&evicted[0], &original));
@@ -1932,7 +1951,7 @@ mod tests {
     fn load_from_local_server(
         request: &ArtworkRequest,
         responses: Vec<(&'static str, Vec<u8>)>,
-    ) -> (Option<RenderImage>, Vec<String>) {
+    ) -> (anyhow::Result<RenderImage>, Vec<String>) {
         use std::{
             io::{BufRead, BufReader},
             net::{TcpListener, TcpStream},
@@ -2011,7 +2030,7 @@ mod tests {
         assert!(artwork.pending.contains_key(&request));
         artwork.insert(LoadedArtwork {
             request,
-            image: Some(Arc::new(image)),
+            image: Ok(Arc::new(image)),
         });
         assert!(artwork.pending.is_empty());
         assert!(queued.is_empty());
@@ -2065,7 +2084,7 @@ mod tests {
                     let (image, attempts) = load_from_local_server(&request, responses);
                     assert_eq!(attempts, expected, "{listed}, {initial:?}, replay {last}");
                     assert_eq!(
-                        image.map(|image| image.size(0).width.0),
+                        image.ok().map(|image| image.size(0).width.0),
                         width,
                         "{listed}, {initial:?}, replay {last}"
                     );
@@ -2083,7 +2102,7 @@ mod tests {
             ("200 OK", vec![0; DOWNLOAD_BYTES as usize + 1]),
         ] {
             let (image, paths) = load_from_local_server(&request, vec![response]);
-            assert!(image.is_none());
+            assert!(image.is_err());
             assert_eq!(paths, ["/art"]);
         }
     }
@@ -2223,13 +2242,15 @@ mod tests {
             for (i, (resolution, image)) in candidates.iter().enumerate() {
                 artwork.insert(LoadedArtwork {
                     request: request("art", *resolution),
-                    image: (mask & (1 << i) != 0).then(|| image.clone()),
+                    image: (mask & (1 << i) != 0)
+                        .then(|| image.clone())
+                        .context("no cover"),
                 });
             }
             for (url, resolution, side) in [("art", Resolution::Wash, 64), ("other", HERO, 256)] {
                 artwork.insert(LoadedArtwork {
                     request: request(url, resolution),
-                    image: Some(image(side, side)),
+                    image: Ok(image(side, side)),
                 });
             }
             for scale in [1., 1.5, 2.] {
@@ -2292,7 +2313,7 @@ mod tests {
                     };
                     artwork.insert(LoadedArtwork {
                         request: request("art", resolution),
-                        image: Some(covers[i].clone()),
+                        image: Ok(covers[i].clone()),
                     });
                 }
                 for i in order {
@@ -2306,7 +2327,7 @@ mod tests {
                 for (i, image) in fillers.iter().enumerate() {
                     evicted.extend(artwork.insert(LoadedArtwork {
                         request: request(&format!("filler-{i}"), resolution),
-                        image: image.clone(),
+                        image: image.clone().context("no cover"),
                     }));
                 }
                 let bytes = |indices: &[usize]| {
@@ -2352,7 +2373,7 @@ mod tests {
         let row = image(48, 48);
         artwork.insert(LoadedArtwork {
             request: queued.try_pop().unwrap(),
-            image: Some(row.clone()),
+            image: Ok(row.clone()),
         });
         assert!(
             artwork.get("art", edge(1200.)).is_none(),
@@ -2363,7 +2384,7 @@ mod tests {
         let large = image(1536, 1536);
         artwork.insert(LoadedArtwork {
             request: hero,
-            image: Some(large.clone()),
+            image: Ok(large.clone()),
         });
         assert!(Arc::ptr_eq(
             &artwork.get("art", edge(1200.)).unwrap(),
@@ -2387,7 +2408,7 @@ mod tests {
         for image in [&row, &cover] {
             artwork.insert(LoadedArtwork {
                 request: queued.try_pop().unwrap(),
-                image: Some(image.clone()),
+                image: Ok(image.clone()),
             });
         }
         // A wider window asks for the next step; the cover stands in sharp.
@@ -2751,7 +2772,7 @@ mod tests {
         pool.idle.store(1, Ordering::Release);
         artwork.insert(LoadedArtwork {
             request: request("visible", ROW),
-            image: Some(image(48, 48)),
+            image: Ok(image(48, 48)),
         });
         artwork
     }
@@ -2761,7 +2782,7 @@ mod tests {
         let mut artwork = artwork_with_idle_worker();
         let load = |request| LoadedArtwork {
             request,
-            image: Some(image(48, 48)),
+            image: Ok(image(48, 48)),
         };
 
         artwork.preload("below", edge(48.));
@@ -2781,13 +2802,46 @@ mod tests {
         let request = artwork.queue.try_pop().unwrap();
         artwork.insert(LoadedArtwork {
             request,
-            image: None,
+            image: Err(anyhow::anyhow!("no cover")),
         });
 
         artwork.preload("below", edge(48.));
         assert!(artwork.queue.is_empty());
         artwork.get("below", edge(48.));
         assert_eq!(artwork.queue.try_pop().unwrap().url, "below");
+    }
+
+    #[test]
+    fn only_covers_that_could_load_later_are_retried() {
+        let (artwork, _loaded) = Artwork::new();
+        for (status, retry) in [("503 Service Unavailable", true), ("404 Not Found", false)] {
+            let request = request("https://lh3.googleusercontent.com/a=w48-h48", ROW);
+            let replies = vec![(status, Vec::new()); 2];
+            let (image, _) = load_from_local_server(&request, replies);
+            let loaded = LoadedArtwork {
+                request,
+                image: image.map(Arc::new),
+            };
+            assert_eq!(artwork.should_retry(&loaded), retry, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_cover_an_outage_took_is_requested_as_soon_as_the_connection_returns() {
+        let mut artwork = artwork_with_idle_worker();
+        artwork.get("lost", edge(48.));
+        let request = artwork.queue.try_pop().unwrap();
+        artwork.insert(LoadedArtwork {
+            request,
+            image: Err(anyhow::anyhow!("offline")),
+        });
+        artwork.get("lost", edge(48.));
+        assert!(artwork.queue.is_empty());
+
+        artwork.forget_failures();
+        artwork.get("lost", edge(48.));
+        assert_eq!(artwork.queue.try_pop().unwrap().url, "lost");
+        assert!(artwork.get("visible", edge(48.)).is_some());
     }
 
     #[test]
