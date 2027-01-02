@@ -556,6 +556,7 @@ impl SearchBox {
     fn replace_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
         let mut rows = Vec::with_capacity(suggestions.len());
         let mut selected = None;
+        let mut hovered = None;
         for removal in &mut self.removed {
             removal.restore = None;
         }
@@ -579,6 +580,9 @@ impl SearchBox {
                 if self.selected == Some(index) {
                     selected = Some(index);
                 }
+                if self.hovered == Some(index) {
+                    hovered = Some(index);
+                }
                 old.id
             } else {
                 self.last_row_id += 1;
@@ -598,7 +602,7 @@ impl SearchBox {
             }
         }
         self.suggestions = rows;
-        self.hovered = None;
+        self.hovered = hovered;
         self.select(selected, cx);
     }
 
