@@ -4904,6 +4904,52 @@ fn podcast_episodes_remember_their_own_playback_speed() -> Result<()> {
 }
 
 #[test]
+#[cfg(unix)]
+#[ignore = "requires an isolated native window; tests episode progress reset without network"]
+fn reset_episode_progress_clears_bookmark_and_snaps_stopped_seek_bar() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let mut tracks = continuation_page(0..2, None).tracks();
+            for episode in &mut tracks {
+                episode.duration = Some(1800);
+                episode.details.episode = Some(Box::default());
+            }
+            let first = tracks[0].clone();
+            let second = tracks[1].clone();
+            view.library.queue.replace(tracks, 0);
+            view.library
+                .positions
+                .set("guest", &first, 420., 1800., false);
+            view.library
+                .positions
+                .set("guest", &second, 600., 1800., false);
+            view.library.last_position = Some(crate::library::LastPosition {
+                track_id: first.id.clone(),
+                seconds: 420.,
+                duration: Some(1800.),
+            });
+
+            assert_eq!(view.seek_position(), 420.);
+
+            // Resetting a non-current episode clears only its bookmark.
+            view.reset_episode_progress(&second, cx);
+            assert_eq!(view.library.positions.get("guest", &second), 0.);
+            assert_eq!(view.library.positions.get("guest", &first), 420.);
+            assert_eq!(view.seek_position(), 420.);
+
+            // Resetting the current stopped episode clears its bookmark and snaps seek_position to 0.
+            view.reset_episode_progress(&first, cx);
+            assert_eq!(view.library.positions.get("guest", &first), 0.);
+            assert_eq!(view.seek_position(), 0.);
+            assert!(view.library.last_position.is_none());
+        });
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {

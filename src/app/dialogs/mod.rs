@@ -1111,6 +1111,7 @@ impl Music {
                 "menu-stats" => Some("menu-stats"),
                 "menu-report" => Some("menu-report"),
                 "menu-episode" | "menu-chapters" => Some("description"),
+                "menu-reset-progress" => Some("history"),
                 _ => None,
             },
             _ => None,
