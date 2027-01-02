@@ -4110,6 +4110,44 @@ fn removing_a_row_above_the_playing_song_keeps_up_next_in_place() -> Result<()> 
     })
 }
 
+/// X11 and Windows cut the buttons out of the video, which leaves a black box without them.
+#[test]
+#[ignore = "requires an isolated native window; synthetic tracks only"]
+fn the_video_makes_room_for_its_buttons_only_while_they_show() -> Result<()> {
+    super::navigation::check_cache_window(async |mut ui| {
+        let show = |ui: &mut NativeWindow<'_>, video: bool| {
+            resize_for_render(ui, (920., 640.), |music, _, _| {
+                let songs = music.page.tracks();
+                music.library.queue.replace(songs, 0);
+                music.library.video = video;
+                music.player_open = true;
+            });
+        };
+        show(&mut ui, true);
+        ui.frame().await;
+        let video = ui.update(|music, _, _| music.player_page.video_bounds.get().unwrap());
+        // Beside the Song and Video choices, which also sit on the cover.
+        let above = point(video.center().x + px(150.), video.top() - px(4.));
+
+        show(&mut ui, false);
+        ui.frame().await;
+        ui.hover(above).await;
+        show(&mut ui, true);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                !music.player_page.media_buttons_shown,
+                "The cover was under the pointer, but the video is not"
+            );
+        });
+
+        for (pointer, shown) in [(video.center(), true), (above, false)] {
+            ui.hover(pointer).await;
+            ui.update(|music, _, _| assert_eq!(music.player_page.media_buttons_shown, shown));
+        }
+    })
+}
+
 #[test]
 #[ignore = "requires a private native desktop and D-Bus; synthetic tracks only"]
 fn song_and_video_select_the_requested_mode_and_escape_dismisses_help_first() -> Result<()> {
