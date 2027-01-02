@@ -1,7 +1,7 @@
 use super::native;
 use super::stream::{
     AVAILABLE_AT_PRINT, AgeRestricted, BotCheck, ConnectionFailed, PreparedTarget, ResolvedStream,
-    normalization_gain,
+    ResolverLane, normalization_gain,
 };
 use crate::auth::PlaybackCredentials;
 use crate::os::{
@@ -335,8 +335,11 @@ impl WarmResolver {
     }
 
     pub(super) fn send(&mut self, target: &PreparedTarget) -> Result<()> {
-        let mut request =
-            serde_json::to_vec(&json!({"url": target.key.url, "format": target.key.selector()}))?;
+        let mut request = serde_json::to_vec(&json!({
+            "url": target.key.url,
+            "format": target.key.selector(),
+            "verify": target.lane == ResolverLane::Retry,
+        }))?;
         request.push(b'\n');
         self.request = Some(request);
         self.last_used = Instant::now();

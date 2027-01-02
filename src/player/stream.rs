@@ -86,6 +86,8 @@ pub(super) struct StreamKey {
 pub(super) enum ResolverLane {
     Fast,
     Full,
+    /// Full lookup after a playback failure. Recheck even a verified guest session.
+    Retry,
 }
 
 #[derive(Clone)]
@@ -698,12 +700,14 @@ impl StreamResolver {
         {
             native.cancel();
         }
-        // Python only runs full lookups, so its result can satisfy either lane.
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|current| current.key == target.key)
-        {
+        // A guest retry on a warm resolver needs its own probe even if Python is
+        // already looking up this song without `verify`.
+        let needs_guest_verify =
+            target.lane == ResolverLane::Retry && credentials.is_none() && self.warm.is_some();
+        if self.target.as_ref().is_some_and(|current| {
+            current.key == target.key
+                && (!needs_guest_verify || current.lane == ResolverLane::Retry)
+        }) {
             self.target = Some(target);
             return Ok(());
         }
@@ -1368,6 +1372,25 @@ YtMusicAccountIE._real_extract = extract
             assert_eq!(resolver.warm.as_ref().unwrap().child.id(),pid);
             server.join().unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_rechecks_the_guest_session_even_when_preparing_the_same_song() {
+        let directory = tempfile::tempdir().unwrap();
+        let extractor = counting_full_extractor(directory.path(), 0);
+        let mut resolver = StreamResolver::new(&extractor, None, None);
+        let mut target = resolver_target("abcdefghijk", 1);
+        target.preparing = true;
+        resolver.start(target.clone(), None).unwrap();
+
+        target.preparing = false;
+        target.lane = ResolverLane::Retry;
+        resolver.start(target, None).unwrap();
+        let pending = resolver.warm.as_ref().unwrap().request.as_ref().unwrap();
+        let request: Value = serde_json::from_slice(pending).unwrap();
+        assert_eq!(request["verify"], true);
+        assert!(resolved(&mut resolver, None).url.ends_with("call=2"));
     }
 
     #[cfg(unix)]
