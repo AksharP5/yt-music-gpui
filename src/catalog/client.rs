@@ -19,10 +19,10 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     io::Read,
     sync::{
-        Arc, LazyLock, OnceLock, PoisonError, RwLock,
+        Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -138,9 +138,180 @@ impl Replies {
 /// them in the normal time.
 static PAGES: Replies = Replies::new(Duration::from_millis(700));
 
+const MAX_READ_WORKERS: usize = 16;
+const READ_WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+type ReadReply = (reqwest::Result<Response>, Duration);
+
+struct ReadJob {
+    client: Client,
+    request: reqwest::blocking::Request,
+    replies: mpsc::Sender<ReadReply>,
+    #[cfg(test)]
+    worker_id: Option<mpsc::Sender<std::thread::ThreadId>>,
+}
+
+impl ReadJob {
+    fn run(self) {
+        #[cfg(test)]
+        if let Some(worker_id) = self.worker_id {
+            let _ = worker_id.send(std::thread::current().id());
+        }
+        let sent = Instant::now();
+        let response = self.client.execute(self.request);
+        let _ = self.replies.send((response, sent.elapsed()));
+    }
+}
+
+#[derive(Default)]
+struct ReadPoolState {
+    queue: VecDeque<ReadJob>,
+    workers: usize,
+    idle: usize,
+}
+
+/// Lazy, bounded worker pool for hedged blocking HTTP reads. Reuses warm threads across
+/// bursts and reaps idle workers after `idle_timeout` so an idle app keeps no extra threads.
+struct ReadPool {
+    state: Mutex<ReadPoolState>,
+    wake: Condvar,
+    max_workers: usize,
+    idle_timeout: Duration,
+}
+
+struct WorkerGuard<'a> {
+    pool: &'a ReadPool,
+    accounted: bool,
+}
+
+impl Drop for WorkerGuard<'_> {
+    fn drop(&mut self) {
+        if self.accounted {
+            let mut state = self
+                .pool
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.workers = state.workers.saturating_sub(1);
+        }
+    }
+}
+
+impl ReadPool {
+    fn new(max_workers: usize, idle_timeout: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ReadPoolState::default()),
+            wake: Condvar::new(),
+            max_workers,
+            idle_timeout,
+        })
+    }
+
+    fn submit(self: &Arc<Self>, job: ReadJob) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.idle > state.queue.len() {
+            state.queue.push_back(job);
+            drop(state);
+            self.wake.notify_one();
+            return;
+        }
+        if state.workers < self.max_workers {
+            state.queue.push_back(job);
+            state.workers += 1;
+            drop(state);
+            let pool = Arc::clone(self);
+            if std::thread::Builder::new()
+                .name("catalog-http".into())
+                .spawn(move || pool.worker_loop())
+                .is_err()
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.workers = state.workers.saturating_sub(1);
+                if state.workers == 0
+                    && let Some(job) = state.queue.pop_front()
+                {
+                    drop(state);
+                    job.run();
+                } else {
+                    drop(state);
+                    self.wake.notify_one();
+                }
+            }
+            return;
+        }
+        drop(state);
+        // Burst past the pooled cap: run on a one-shot thread so a hedge never queues
+        // behind slow or stalled sockets occupying every pooled worker.
+        let _ = std::thread::Builder::new()
+            .name("catalog-http-overflow".into())
+            .spawn(move || job.run());
+    }
+
+    fn worker_loop(self: Arc<Self>) {
+        let mut guard = WorkerGuard {
+            pool: &self,
+            accounted: true,
+        };
+        loop {
+            let job = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut deadline = None;
+                loop {
+                    if let Some(job) = state.queue.pop_front() {
+                        break job;
+                    }
+                    let now = Instant::now();
+                    let target = *deadline.get_or_insert_with(|| now + self.idle_timeout);
+                    let Some(remaining) = target.checked_duration_since(now) else {
+                        state.workers = state.workers.saturating_sub(1);
+                        guard.accounted = false;
+                        return;
+                    };
+                    state.idle += 1;
+                    let (next, wait) = self
+                        .wake
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    state = next;
+                    state.idle = state.idle.saturating_sub(1);
+                    if let Some(job) = state.queue.pop_front() {
+                        break job;
+                    }
+                    if wait.timed_out() {
+                        state.workers = state.workers.saturating_sub(1);
+                        guard.accounted = false;
+                        return;
+                    }
+                }
+            };
+            job.run();
+        }
+    }
+
+    #[cfg(test)]
+    fn worker_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .workers
+    }
+}
+
+static READ_POOL: LazyLock<Arc<ReadPool>> =
+    LazyLock::new(|| ReadPool::new(MAX_READ_WORKERS, READ_WORKER_IDLE_TIMEOUT));
+
 /// Sends a request that changes nothing, asks again if the reply is late, and returns the
 /// first reply.
 pub(crate) fn send_read(request: RequestBuilder, usual: &Replies) -> Result<Response> {
+    send_read_on(&READ_POOL, &SECOND_CLIENT, request, usual)
+}
+
+fn send_read_on(
+    pool: &Arc<ReadPool>,
+    second_client: &Result<Client, String>,
+    request: RequestBuilder,
+    usual: &Replies,
+) -> Result<Response> {
     let (client, request) = request.build_split();
     let request = request?;
     let Some(again) = request.try_clone() else {
@@ -148,18 +319,19 @@ pub(crate) fn send_read(request: RequestBuilder, usual: &Replies) -> Result<Resp
     };
     let (replies, reply) = mpsc::channel();
     let send = |client: Client, request| {
-        let replies = replies.clone();
-        std::thread::spawn(move || {
-            let sent = Instant::now();
-            let response = client.execute(request);
-            let _ = replies.send((response, sent.elapsed()));
+        pool.submit(ReadJob {
+            client,
+            request,
+            replies: replies.clone(),
+            #[cfg(test)]
+            worker_id: None,
         });
     };
     send(client, request);
     let (response, waited) = match reply.recv_timeout(usual.late()) {
         Ok(first) => first,
         Err(_) => {
-            if let Ok(second) = SECOND_CLIENT.as_ref() {
+            if let Ok(second) = second_client.as_ref() {
                 send(second.clone(), again);
             }
             drop(replies);
@@ -683,4 +855,224 @@ pub(super) fn page_visitor(
             Ok(visitor)
         })
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Client, READ_POOL, ReadJob, ReadPool, Replies, send_read};
+    use std::{
+        collections::HashSet,
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    fn test_client() -> Client {
+        Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+    }
+
+    fn http_ok(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn read_http_request(stream: &mut TcpStream) -> usize {
+        let mut buf = [0u8; 1024];
+        stream.read(&mut buf).unwrap_or(0)
+    }
+
+    #[test]
+    fn fast_primary_returns_without_sending_hedge() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut handled = 0usize;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                if read_http_request(&mut stream) == 0 {
+                    break;
+                }
+                handled += 1;
+                stream.write_all(&http_ok("primary")).unwrap();
+            }
+            handled
+        });
+
+        let client = test_client();
+        let request = client.post(format!("http://{addr}")).body("{}");
+        let body = send_read(request, &Replies::new(Duration::from_secs(5)))
+            .unwrap()
+            .text()
+            .unwrap();
+        drop(TcpStream::connect(addr).unwrap());
+
+        assert_eq!(body, "primary");
+        assert_eq!(server.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn slow_primary_triggers_hedge_and_returns_faster_hedge_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            let mut handled = 0usize;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                if read_http_request(&mut stream) == 0 {
+                    break;
+                }
+                handled += 1;
+                if handled == 1 {
+                    // Hold primary connection silent until the hedge wins.
+                    held.push(stream);
+                } else {
+                    stream.write_all(&http_ok("hedge")).unwrap();
+                }
+            }
+            drop(held);
+            handled
+        });
+
+        let client = test_client();
+        let request = client.post(format!("http://{addr}")).body("{}");
+        let started = Instant::now();
+        let body = send_read(request, &Replies::new(Duration::from_millis(50)))
+            .unwrap()
+            .text()
+            .unwrap();
+        let elapsed = started.elapsed();
+        drop(TcpStream::connect(addr).unwrap());
+
+        assert_eq!(body, "hedge");
+        assert_eq!(server.join().unwrap(), 2);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "hedge should finish promptly, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn primary_error_falls_back_to_hedge_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut primary, _) = listener.accept().unwrap();
+            assert!(read_http_request(&mut primary) > 0);
+            let (mut hedge, _) = listener.accept().unwrap();
+            assert!(read_http_request(&mut hedge) > 0);
+            // Drop primary abruptly after hedge starts so primary returns an error first.
+            drop(primary);
+            std::thread::sleep(Duration::from_millis(25));
+            hedge.write_all(&http_ok("fallback")).unwrap();
+        });
+
+        let client = test_client();
+        let request = client.post(format!("http://{addr}")).body("{}");
+        let body = send_read(request, &Replies::new(Duration::from_millis(40)))
+            .unwrap()
+            .text()
+            .unwrap();
+        server.join().unwrap();
+
+        assert_eq!(body, "fallback");
+    }
+
+    #[test]
+    fn sequential_and_burst_requests_reuse_worker_threads_and_reap_when_idle() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                if read_http_request(&mut stream) == 0 {
+                    break;
+                }
+                let _ = stream.write_all(&http_ok("ok"));
+            }
+        });
+
+        let pool = ReadPool::new(4, Duration::from_millis(80));
+        let client = test_client();
+        let url = format!("http://{addr}");
+
+        // Sequential requests should reuse the already-warm pooled worker thread.
+        let mut sequential_ids = Vec::new();
+        for _ in 0..20 {
+            let (replies, reply) = mpsc::channel();
+            let (id_tx, id_rx) = mpsc::channel();
+            let req = client.post(&url).body("{}").build().unwrap();
+            pool.submit(ReadJob {
+                client: client.clone(),
+                request: req,
+                replies,
+                worker_id: Some(id_tx),
+            });
+            let (res, _) = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(res.unwrap().text().unwrap(), "ok");
+            sequential_ids.push(id_rx.recv().unwrap());
+            // Give the worker a moment to park back on the condvar.
+            std::thread::yield_now();
+        }
+        let unique_sequential: HashSet<_> = sequential_ids.iter().copied().collect();
+        assert!(
+            unique_sequential.len() <= 2,
+            "expected sequential requests to reuse pooled workers, saw {} unique threads",
+            unique_sequential.len()
+        );
+
+        // Concurrent burst past the 4-worker cap must complete without deadlock and keep
+        // pooled worker count capped at 4.
+        let burst = 12usize;
+        let (replies, reply) = mpsc::channel();
+        let (id_tx, id_rx) = mpsc::channel();
+        for _ in 0..burst {
+            let req = client.post(&url).body("{}").build().unwrap();
+            pool.submit(ReadJob {
+                client: client.clone(),
+                request: req,
+                replies: replies.clone(),
+                worker_id: Some(id_tx.clone()),
+            });
+        }
+        drop(replies);
+        drop(id_tx);
+        for _ in 0..burst {
+            let (res, _) = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(res.unwrap().text().unwrap(), "ok");
+        }
+        let burst_ids: HashSet<_> = id_rx.iter().collect();
+        assert!(
+            burst_ids.iter().any(|id| unique_sequential.contains(id)),
+            "expected burst to reuse warm pooled workers"
+        );
+        assert!(
+            pool.worker_count() <= 4,
+            "pooled workers exceeded cap: {}",
+            pool.worker_count()
+        );
+
+        // Idle workers should exit cleanly once idle_timeout elapses.
+        let reap_deadline = Instant::now() + Duration::from_secs(2);
+        while pool.worker_count() > 0 && Instant::now() < reap_deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            pool.worker_count(),
+            0,
+            "idle pooled workers were not reaped"
+        );
+
+        drop(TcpStream::connect(addr).unwrap());
+        server.join().unwrap();
+        let _ = &*READ_POOL;
+    }
 }
