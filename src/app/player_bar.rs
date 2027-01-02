@@ -1,5 +1,6 @@
 //! Player entity and its progress, transport, track, and volume controls.
 
+use super::dialogs::ToastAction;
 use super::window::player_bar_height;
 use super::*;
 use crate::artwork::PinnedCover;
@@ -462,10 +463,17 @@ impl Music {
             }
             return;
         }
+        let undo = (!queue.incomplete).then(|| ToastAction::RestoreOrder {
+            earlier: queue.tracks.clone(),
+            radio_shuffle: queue.radio_shuffle.clone(),
+        });
         queue.radio_shuffle = None;
         let session = self.account.as_ref().map(|account| &account.session);
         match self.queue_source.shuffle(&mut self.library.queue, session) {
-            Ok(()) => self.show_toast("Upcoming songs shuffled", cx),
+            Ok(()) => match undo {
+                Some(undo) => self.show_action_toast("Upcoming songs shuffled", undo, cx),
+                None => self.show_toast("Upcoming songs shuffled", cx),
+            },
             Err(error) => self.error = Some(error),
         }
         self.save_shuffle_after(crate::library::INPUT_SAVE_DELAY, cx);

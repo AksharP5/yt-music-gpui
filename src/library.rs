@@ -711,6 +711,45 @@ impl Queue {
         self.shuffle_remaining();
     }
 
+    /// Puts the upcoming songs back in the order they had in `earlier`. Songs added since
+    /// stay after them. Returns false if none of them are still coming up.
+    pub(crate) fn restore_order(&mut self, earlier: &[Arc<Track>]) -> bool {
+        let start = self.index.map_or(0, |index| index + 1);
+        // A queue can hold the same song more than once.
+        let mut places = HashMap::<_, VecDeque<_>>::new();
+        for (place, track) in earlier.iter().enumerate() {
+            places.entry(&track.id).or_default().push_back(place);
+        }
+        let mut order: Vec<_> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(row, track)| {
+                let place = places.get_mut(&track.id).and_then(VecDeque::pop_front);
+                (place.unwrap_or(usize::MAX), row)
+            })
+            .collect();
+        let upcoming = order.get_mut(start..).unwrap_or_default();
+        if upcoming.iter().all(|(place, _)| *place == usize::MAX) {
+            return false;
+        }
+        upcoming.sort_unstable();
+        self.arrangement += 1;
+        self.shuffled = false;
+        self.tracks = Arc::new(
+            order
+                .iter()
+                .map(|(_, row)| self.tracks[*row].clone())
+                .collect(),
+        );
+        if let Some(additions) = &mut self.additions {
+            let rows = &mut Arc::make_mut(additions).rows;
+            rows.resize(order.len(), None);
+            *rows = order.iter().map(|(_, row)| rows[*row]).collect();
+        }
+        true
+    }
+
     pub(crate) fn append_source(&mut self, tracks: Vec<Track>) {
         if tracks.is_empty() {
             return;
@@ -2922,6 +2961,31 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, (0..20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn undoing_a_shuffle_restores_what_is_still_coming_up() {
+        let mut queue = Queue::default();
+        let songs = ["a", "b", "c", "b", "d", "e", "f", "g"];
+        queue.replace(songs.map(track), 1);
+        let earlier = queue.tracks.clone();
+        queue.shuffle_upcoming();
+        assert!(queue.restore_order(&earlier));
+        assert_eq!(ids(&queue), songs);
+
+        queue.shuffle_upcoming();
+        let row = |queue: &Queue, id| ids(queue).iter().position(|other| *other == id).unwrap();
+        // The next song starts, another is removed and one is added before the undo.
+        let from = row(&queue, "f");
+        queue.move_track(from, 2);
+        queue.index = Some(2);
+        queue.remove(row(&queue, "d"));
+        queue.add(QueuePlace::Next, [track("new")]);
+        assert!(queue.restore_order(&earlier));
+        assert_eq!(ids(&queue), ["a", "b", "f", "c", "b", "e", "g", "new"]);
+
+        queue.replace([track("x"), track("y")], 0);
+        assert!(!queue.restore_order(&earlier));
     }
 
     fn ids(queue: &Queue) -> Vec<&str> {

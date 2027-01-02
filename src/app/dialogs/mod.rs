@@ -12,7 +12,7 @@ use super::playback::queue::CollectionTrackSource;
 use super::*;
 use crate::account::{HomeCard, playlist_id};
 use crate::catalog::{ArtistRecommendations, CreditRun, Dismissal, DismissalKind, DismissalUndo};
-use crate::library::{SharedTracks, shared_tracks};
+use crate::library::{RadioShuffle, SharedTracks, shared_tracks};
 use crate::playlist_choices::{ChoiceList, Destination};
 use cover::Cover;
 use share::Share;
@@ -598,6 +598,18 @@ impl Music {
             }
             ToastAction::UnhideArtist { artist, toggle } => {
                 self.hide_artist(artist, toggle, false, cx);
+                true
+            }
+            ToastAction::RestoreOrder {
+                earlier,
+                radio_shuffle,
+            } => {
+                self.cancel_queue_drag();
+                if self.library.queue.restore_order(&earlier) {
+                    self.library.queue.radio_shuffle = radio_shuffle;
+                    self.save_shuffle_after(crate::library::INPUT_SAVE_DELAY, cx);
+                    self.notify_playback(cx);
+                }
                 true
             }
         };
@@ -2483,6 +2495,10 @@ pub(in crate::app) enum ToastAction {
         undo: DismissalUndo,
         card: Box<HomeCard>,
     },
+    RestoreOrder {
+        earlier: SharedTracks,
+        radio_shuffle: Option<RadioShuffle>,
+    },
 }
 
 impl ToastAction {
@@ -2490,7 +2506,9 @@ impl ToastAction {
         match self {
             Self::RetryCaptions { .. } => "Retry",
             Self::AddDuplicate { .. } => "Add anyway",
-            Self::UnhideArtist { .. } | Self::RestoreCard { .. } => "Undo",
+            Self::UnhideArtist { .. } | Self::RestoreCard { .. } | Self::RestoreOrder { .. } => {
+                "Undo"
+            }
         }
     }
 }
