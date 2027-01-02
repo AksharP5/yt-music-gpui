@@ -872,3 +872,33 @@ fn the_saved_window_survives_a_restart_and_a_missing_or_damaged_record_is_ignore
     std::fs::write(directory.join(WINDOW_FILE), "{").unwrap();
     assert_eq!(read_saved_window(&directory, WINDOW_FILE), None);
 }
+
+#[test]
+fn append_recommendations_deduplicates_incoming_against_queue_and_existing() {
+    let make = |id: &str| Track {
+        id: id.into(),
+        title: id.into(),
+        artist: String::new(),
+        album: None,
+        duration: None,
+        thumbnail: None,
+        details: Default::default(),
+    };
+    let mut queue = Queue::default();
+    queue.replace(vec![make("q1"), make("q2")], 0);
+    let mut recs = std::collections::VecDeque::from([make("r1")]);
+    super::playback::queue::append_recommendations(
+        &queue,
+        &mut recs,
+        vec![
+            make("q1"),
+            make("new1"),
+            make("r1"),
+            make("new1"),
+            make("new2"),
+            make("q2"),
+        ],
+    );
+    let ids: Vec<_> = recs.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["r1", "new1", "new2"]);
+}

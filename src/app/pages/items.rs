@@ -1559,7 +1559,7 @@ impl Music {
     /// the row holds keyboard focus, taking the title's room only then.
     pub(in crate::app) fn song_row_controls(
         &self,
-        track: &Track,
+        track: &Arc<Track>,
         id: usize,
         group: &'static str,
         menu: Stateful<Div>,
@@ -1567,7 +1567,7 @@ impl Music {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         const WIDTH: f32 = 36. + 2.5 + 36. + 16. + 36. + 8.;
-        let (like, dislike) = self.rating_buttons(Arc::new(track.clone()), id as u64, cx);
+        let (like, dislike) = self.rating_buttons(track.clone(), id as u64, cx);
         div()
             .id(("quick-controls", id))
             .flex_shrink_0()
@@ -1694,7 +1694,10 @@ impl Music {
                     cx,
                 ),
             };
-            let rated = item.track().filter(|_| song);
+            let rated = match &item {
+                Item::Track(track) if song => Some(track),
+                _ => None,
+            };
             let focus = (!unavailable).then(|| {
                 window
                     .use_keyed_state(("quick-pick-focus", id), cx, |_, cx| {

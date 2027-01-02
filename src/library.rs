@@ -505,14 +505,29 @@ impl Queue {
         self.arrangement += 1;
         let tracks = self.tracks_mut();
         tracks.truncate(kept);
-        let mut seen: std::collections::HashSet<_> =
-            tracks.iter().map(|track| track.id.clone()).collect();
-        tracks.extend(
-            upcoming
-                .into_iter()
-                .filter(|track| seen.insert(track.id.clone()))
-                .map(Arc::new),
-        );
+        let mut incoming = Vec::new();
+        let mut keep = HashSet::with_capacity(upcoming.len());
+        for track in upcoming {
+            if keep.insert(track.id.clone()) {
+                incoming.push(track);
+            }
+        }
+        if !incoming.is_empty() {
+            for track in tracks.iter() {
+                keep.remove(&track.id);
+                if keep.is_empty() {
+                    break;
+                }
+            }
+            if !keep.is_empty() {
+                tracks.extend(
+                    incoming
+                        .into_iter()
+                        .filter(|track| keep.contains(&track.id))
+                        .map(Arc::new),
+                );
+            }
+        }
         if self.shuffled {
             self.shuffle_remaining();
         }

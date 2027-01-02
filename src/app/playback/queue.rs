@@ -1659,15 +1659,26 @@ pub(in crate::app) fn append_recommendations(
     recommendations: &mut VecDeque<Track>,
     tracks: impl IntoIterator<Item = Track>,
 ) {
-    let mut seen: HashSet<_> = queue
-        .iter()
-        .chain(recommendations.iter())
-        .map(|track| track.id.clone())
-        .collect();
+    let mut incoming = Vec::new();
+    let mut keep = HashSet::new();
+    for track in tracks {
+        if keep.insert(track.id.clone()) {
+            incoming.push(track);
+        }
+    }
+    if incoming.is_empty() {
+        return;
+    }
+    for track in queue.iter().chain(recommendations.iter()) {
+        keep.remove(&track.id);
+        if keep.is_empty() {
+            return;
+        }
+    }
     recommendations.extend(
-        tracks
+        incoming
             .into_iter()
-            .filter(|track| seen.insert(track.id.clone())),
+            .filter(|track| keep.contains(&track.id)),
     );
 }
 
