@@ -470,6 +470,41 @@ class LinuxLauncherTests(unittest.TestCase):
         self.assertEqual((offer["handler"], offer["browser"]), ("brave-browser.desktop", "Brave"))
         self.assertIn("You can sign in with Brave instead.", offer["reason"])
 
+    def test_desktop_entry_ignores_empty_and_relative_xdg_data_dirs(self) -> None:
+        cwd = self.home / "cwd"
+        (cwd / "applications").mkdir(parents=True)
+        (cwd / "applications/com.brave.Browser.desktop").write_text(
+            "[Desktop Entry]\nX-Flatpak=from-cwd\n"
+        )
+        (cwd / "rel/applications").mkdir(parents=True)
+        (cwd / "rel/applications/com.brave.Browser.desktop").write_text(
+            "[Desktop Entry]\nX-Flatpak=from-rel\n"
+        )
+        shared = self.home / "shared"
+        (shared / "applications").mkdir(parents=True)
+        (shared / "applications/com.brave.Browser.desktop").write_text(
+            "[Desktop Entry]\nX-Flatpak=com.brave.Browser\n"
+        )
+        previous = Path.cwd()
+        os.chdir(cwd)
+        try:
+            with unittest.mock.patch.dict(os.environ, {"XDG_DATA_DIRS": f":rel:{shared}"}):
+                self.assertEqual(
+                    helper["desktop_entry"]("com.brave.Browser.desktop", self.home).get("X-Flatpak"),
+                    "com.brave.Browser",
+                )
+            with unittest.mock.patch.dict(os.environ, {"XDG_DATA_DIRS": ":rel:"}):
+                self.assertEqual(
+                    helper["data_dirs"](),
+                    (Path("/usr/local/share"), Path("/usr/share")),
+                )
+                self.assertNotEqual(
+                    helper["desktop_entry"]("com.brave.Browser.desktop", self.home).get("X-Flatpak"),
+                    "from-cwd",
+                )
+        finally:
+            os.chdir(previous)
+
     def test_ardia_prefers_an_existing_linux_profile_over_the_new_gpui_layout(self) -> None:
         os.environ["XDG_DATA_HOME"] = str(self.home / "data")
         current = self.home / "data/ardia-gpui/Chromium"
