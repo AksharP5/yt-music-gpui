@@ -2204,6 +2204,55 @@ fn a_quick_click_on_more_player_controls_shows_no_late_tooltip() -> anyhow::Resu
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn player_bar_hover_clears_across_breakpoints_and_escape() -> anyhow::Result<()> {
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            super::isolate_playback(view);
+            win.resize(size(px(1200.), px(700.)));
+            view.library.queue.replace(page(2, false).tracks(), 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+
+        // Hover the seek bar at desktop width, then shrink below 616px (mobile bar).
+        ui.hover(point(px(600.), px(700. - 72.))).await;
+        ui.frame().await;
+        assert!(
+            ui.update(|view, _, cx| view.player_bar.read(cx).has_seek_hover()),
+            "seek hover must activate at desktop width"
+        );
+        ui.update(|_, win, _| win.resize(size(px(500.), px(700.))));
+        ui.frame().await;
+        assert!(
+            ui.update(|view, _, cx| !view.player_bar.read(cx).has_seek_hover()),
+            "seek hover must clear when the desktop bar unmounts below 616px"
+        );
+
+        // Hover volume at desktop width, then shrink below COMPACT_BELOW (1150px).
+        ui.update(|_, win, _| win.resize(size(px(1200.), px(700.))));
+        ui.frame().await;
+        let vol = ui.update(|view, _, _| view.volume_bounds.get());
+        ui.hover(vol.center()).await;
+        ui.frame().await;
+        assert!(
+            ui.update(|view, _, cx| view.player_bar.read(cx).volume_hovered),
+            "volume hover must activate at desktop width"
+        );
+        ui.update(|_, win, _| win.resize(size(px(1000.), px(700.))));
+        ui.frame().await;
+        assert!(
+            ui.update(|view, _, cx| !view.player_bar.read(cx).volume_hovered),
+            "volume hover must clear when controls fold below 1150px"
+        );
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, _, _| {

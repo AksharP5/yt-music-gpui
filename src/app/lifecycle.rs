@@ -620,6 +620,8 @@ impl Music {
         }
         self.drop_overlay(cx);
         self.cancel_player_drag();
+        self.player_bar
+            .update(cx, |bar, _| bar.reset_transient_state());
         self.player_page.drag_pointer = Point::default();
         self.player_page.grab = Point::default();
         self.player_page.autoscrolling = false;
