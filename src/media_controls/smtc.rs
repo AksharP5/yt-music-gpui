@@ -131,11 +131,69 @@ fn position_change_event(state: &State, requested_ticks: i64) -> Option<Event> {
     })
 }
 
+/// A track's cover, downloaded for the URL it was asked for.
+type Artwork = (String, Option<Vec<u8>>);
+
+/// Pulls the latest requested cover URL, discarding superseded skips and cancelled requests.
+fn next_artwork_url(requests: &std::sync::mpsc::Receiver<Option<String>>) -> Option<String> {
+    while let Ok(first) = requests.recv() {
+        if let Some(url) = requests.try_iter().last().unwrap_or(first) {
+            return Some(url);
+        }
+    }
+    None
+}
+
+/// Lazily spawns one background worker that coalesces rapid cover downloads so
+/// skipping through tracks never spawns unbounded threads or fetches stale art.
+struct ArtworkWorker {
+    requests: Option<std::sync::mpsc::Sender<Option<String>>>,
+}
+
+impl ArtworkWorker {
+    fn new() -> Self {
+        Self { requests: None }
+    }
+
+    fn request(
+        &mut self,
+        url: String,
+        fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static,
+        deliver: impl Fn(Artwork) + Send + 'static,
+    ) {
+        if let Some(sender) = &self.requests
+            && sender.send(Some(url.clone())).is_ok()
+        {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new()
+            .name("media-artwork".into())
+            .spawn(move || {
+                while let Some(next_url) = next_artwork_url(&rx) {
+                    let bytes = fetch(&next_url);
+                    deliver((next_url, bytes));
+                }
+            })
+            .is_ok()
+        {
+            let _ = tx.send(Some(url));
+            self.requests = Some(tx);
+        }
+    }
+
+    fn cancel(&self) {
+        if let Some(sender) = &self.requests {
+            let _ = sender.send(None);
+        }
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::{
-        Capabilities, DisplayInfo, SmtcButton, button_event, capabilities, display_info,
-        effective_rate, position_change_event, timeline,
+        Artwork, ArtworkWorker, Capabilities, DisplayInfo, SmtcButton, button_event, capabilities,
+        display_info, effective_rate, position_change_event, timeline,
     };
     use crate::{
         media_controls::{Event, PlaybackStatus, Published},
@@ -150,7 +208,6 @@ mod platform {
             Arc, Mutex, PoisonError,
             mpsc::{self, TryRecvError},
         },
-        thread,
         time::Instant,
     };
     use windows::{
@@ -192,9 +249,6 @@ mod platform {
     const WINDOW_CLASS: PCWSTR = w!("yt-music-gpui::MediaControls");
     const WINDOW_TITLE: PCWSTR = w!("YouTube Music");
     const ARTWORK_SIDE: u32 = 512;
-
-    /// A track's cover, downloaded for the URL it was asked for.
-    type Artwork = (String, Option<Vec<u8>>);
 
     struct WinRtGuard {
         uninitialize: bool,
@@ -308,6 +362,7 @@ mod platform {
         /// The address of the cover shown or on its way.
         cover: Option<String>,
         artwork: mpsc::Sender<Artwork>,
+        artwork_worker: ArtworkWorker,
         waker: Arc<Waker>,
     }
 
@@ -397,6 +452,7 @@ mod platform {
                 last_rate: None,
                 cover: None,
                 artwork,
+                artwork_worker: ArtworkWorker::new(),
                 waker,
             })
         }
@@ -444,6 +500,7 @@ mod platform {
                 match &display {
                     None => {
                         self.cover = None;
+                        self.artwork_worker.cancel();
                         updater.ClearAll()?;
                         updater.Update()?;
                     }
@@ -458,6 +515,8 @@ mod platform {
                             let _ = updater.SetThumbnail(None::<&RandomAccessStreamReference>);
                             if let Some(url) = &info.thumbnail_url {
                                 self.download_artwork(url.clone());
+                            } else {
+                                self.artwork_worker.cancel();
                             }
                         }
                         updater.Update()?;
@@ -492,15 +551,16 @@ mod platform {
 
         /// Windows shows no cover from a web address, so it is downloaded and
         /// handed over as bytes once it arrives.
-        fn download_artwork(&self, url: String) {
+        fn download_artwork(&mut self, url: String) {
             let (artwork, waker) = (self.artwork.clone(), self.waker.clone());
-            let _ = thread::Builder::new()
-                .name("media-artwork".into())
-                .spawn(move || {
-                    let bytes = crate::artwork::download_square(&url, ARTWORK_SIDE).ok();
-                    let _ = artwork.send((url, bytes));
+            self.artwork_worker.request(
+                url,
+                |url| crate::artwork::download_square(url, ARTWORK_SIDE).ok(),
+                move |result| {
+                    let _ = artwork.send(result);
                     waker.wake();
-                });
+                },
+            );
         }
 
         /// Shows the cover if its track is still the one published. After a failed download the
@@ -797,6 +857,110 @@ mod tests {
         state.can_seek = false;
         assert_eq!(timeline(&state, 10_000_000).unwrap().max_seek_ticks, 0);
         assert_eq!(position_change_event(&state, 100_000_000), None);
+    }
+
+    #[test]
+    fn artwork_worker_coalesces_rapid_skips_cancels_queued_work_and_exits_on_drop() {
+        use std::{
+            sync::{Arc, Mutex, mpsc},
+            time::Duration,
+        };
+
+        let timeout = Duration::from_secs(5);
+        let (started_tx, started_rx) = mpsc::channel::<String>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let (delivered_tx, delivered_rx) = mpsc::channel::<Artwork>();
+        let fetched = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let request = |worker: &mut ArtworkWorker, url: &str| {
+            let started_tx = started_tx.clone();
+            let release_rx = release_rx.clone();
+            let delivered_tx = delivered_tx.clone();
+            let fetched = fetched.clone();
+            worker.request(
+                url.to_owned(),
+                move |url| {
+                    fetched.lock().unwrap().push(url.to_owned());
+                    let _ = started_tx.send(url.to_owned());
+                    let _ = release_rx.lock().unwrap().recv_timeout(timeout);
+                    Some(url.as_bytes().to_vec())
+                },
+                move |artwork| {
+                    let _ = delivered_tx.send(artwork);
+                },
+            );
+        };
+
+        let mut worker = ArtworkWorker::new();
+        // Cancelling before any request never starts a thread.
+        worker.cancel();
+
+        // While the first download is in flight, rapid skips coalesce to the last URL.
+        request(&mut worker, "https://example.com/1");
+        assert_eq!(
+            started_rx.recv_timeout(timeout).unwrap(),
+            "https://example.com/1"
+        );
+        request(&mut worker, "https://example.com/2");
+        request(&mut worker, "https://example.com/3");
+        request(&mut worker, "https://example.com/4");
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            delivered_rx.recv_timeout(timeout).unwrap(),
+            (
+                "https://example.com/1".into(),
+                Some(b"https://example.com/1".to_vec())
+            )
+        );
+        assert_eq!(
+            started_rx.recv_timeout(timeout).unwrap(),
+            "https://example.com/4"
+        );
+
+        // Queue another cover, then cancel it before releasing the current download.
+        request(&mut worker, "https://example.com/5");
+        worker.cancel();
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            delivered_rx.recv_timeout(timeout).unwrap(),
+            (
+                "https://example.com/4".into(),
+                Some(b"https://example.com/4".to_vec())
+            )
+        );
+
+        // Requesting one more URL proves the cancelled entry was dropped, not fetched.
+        request(&mut worker, "https://example.com/6");
+        assert_eq!(
+            started_rx.recv_timeout(timeout).unwrap(),
+            "https://example.com/6"
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            delivered_rx.recv_timeout(timeout).unwrap(),
+            (
+                "https://example.com/6".into(),
+                Some(b"https://example.com/6".to_vec())
+            )
+        );
+
+        assert_eq!(
+            *fetched.lock().unwrap(),
+            vec![
+                "https://example.com/1",
+                "https://example.com/4",
+                "https://example.com/6",
+            ]
+        );
+
+        // Dropping the worker closes its request channel so the thread exits and drops delivered_tx.
+        drop(delivered_tx);
+        drop(worker);
+        assert_eq!(
+            delivered_rx.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[cfg(windows)]
