@@ -999,6 +999,16 @@ impl Music {
                 self.library.queue.replace_upcoming(upcoming.to_vec());
                 self.queue_source
                     .attach_watch(&mut self.library.queue, &watch, session);
+                self.library.queue.radio_shuffle = if self.account.is_none()
+                    && watch
+                        .source_target
+                        .as_ref()
+                        .is_some_and(WatchTarget::is_generated)
+                {
+                    watch.shuffle.clone().map(RadioShuffle::Issued)
+                } else {
+                    None
+                };
                 for (position, chip) in self.library.queue.chips.iter_mut().enumerate() {
                     chip.selected = position == index;
                 }
