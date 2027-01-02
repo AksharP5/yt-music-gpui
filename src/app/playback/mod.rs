@@ -1576,11 +1576,14 @@ impl Music {
                     self.player_command(|player| player.set_speed(speed));
                 }
                 self.age_restricted = None;
-                self.outage = None;
-                self.playback = Playback::Loaded {
-                    paused,
-                    buffering: false,
+                let buffering = match self.playback {
+                    Playback::Loaded { buffering, .. } => buffering,
+                    _ => false,
                 };
+                if !buffering {
+                    self.outage = None;
+                }
+                self.playback = Playback::Loaded { paused, buffering };
                 // A reload or a renewed session continues a play already in history. Keep
                 // tracking it without a second history entry.
                 let current = self.library.queue.current().cloned();
