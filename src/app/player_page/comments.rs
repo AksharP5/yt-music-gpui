@@ -1042,7 +1042,7 @@ impl Music {
             return false;
         };
         state.focus_control(control, window, cx);
-        cx.notify();
+        self.content_view.update(cx, |_, cx| cx.notify());
         true
     }
 
@@ -1065,7 +1065,7 @@ impl Music {
         };
         if let Some((_, control)) = end.copied() {
             state.focus_control(control, window, cx);
-            cx.notify();
+            self.content_view.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -1204,7 +1204,7 @@ impl Music {
                 InputEvent::Blur => view.close_comment_draft(target, window, cx),
                 InputEvent::Changed => {
                     view.player_page.comments.remeasure_draft(target);
-                    cx.notify();
+                    view.content_view.update(cx, |_, cx| cx.notify());
                 }
             },
         );
@@ -1225,7 +1225,7 @@ impl Music {
         state.rebuild_controls();
         state.remeasure_draft(target);
         state.focus_control(Control::Write(target), window, cx);
-        cx.notify();
+        self.content_view.update(cx, |_, cx| cx.notify());
     }
 
     /// Cancel or Escape. A box that is posting stays until YouTube answers.
@@ -1242,7 +1242,7 @@ impl Music {
             Target::Reply(index) => Control::Reply(index),
         };
         state.focus_control(opener, window, cx);
-        cx.notify();
+        self.content_view.update(cx, |_, cx| cx.notify());
     }
 
     /// Sends the draft once. Nothing sends it again: another try takes another press.
@@ -2229,7 +2229,7 @@ impl Music {
                 let state = &mut view.player_page.comments;
                 if Rc::ptr_eq(&state.generation, &generation) {
                     state.set_replies_open(index, !expanded);
-                    cx.notify();
+                    view.content_view.update(cx, |_, cx| cx.notify());
                 }
             }))
             .into_any_element()
@@ -2460,7 +2460,7 @@ impl Music {
                                         state.entries[index].expanded = !expanded;
                                         state.rebuild_controls();
                                         state.list.remeasure();
-                                        cx.notify();
+                                        view.content_view.update(cx, |_, cx| cx.notify());
                                     }
                                 })),
                         )

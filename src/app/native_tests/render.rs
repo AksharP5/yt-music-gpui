@@ -5034,6 +5034,107 @@ fn paused_mobile_player_shows_newly_buffered_audio() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated native window; synthetic playback events only"]
+fn hidden_window_and_non_visual_events_skip_idle_redraws() -> Result<()> {
+    use crate::player::{AudioDevice, PlayerEvent};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|music, _, cx| {
+            super::isolate_playback(music);
+            music.account = None;
+            music.account_operation = None;
+            music.catalog_requests = crate::app::CatalogRequests::new();
+            let song = prepare_panel_song(music);
+            music.active_id = Some(1);
+            music.playback = crate::app::Playback::Loaded {
+                paused: false,
+                buffering: false,
+            };
+            music.measured_duration = Some((song.id.clone(), 200.));
+            music.now_playing = Some(watch_without_panels(song));
+            music.position = 10.;
+            music.set_window_visible(true, cx);
+            cx.notify();
+        });
+        wait_for_quiescence(ui.window, ui.cx).await;
+
+        macro_rules! counts {
+            () => {
+                ui.update(|music, _, cx| {
+                    (
+                        music.renders,
+                        music.player_bar.read(cx).renders,
+                        music.content_view.read(cx).renders,
+                    )
+                })
+            };
+        }
+
+        let before = counts!();
+        ui.update(|music, _, cx| {
+            music.player_event(
+                PlayerEvent::Seekable {
+                    track_id: 1,
+                    seekable: true,
+                },
+                cx,
+            );
+            music.player_event(
+                PlayerEvent::AudioDevices(vec![AudioDevice {
+                    name: "pulse/sink".into(),
+                    description: "Speakers".into(),
+                }]),
+                cx,
+            );
+        });
+        ui.frame().await;
+        assert_eq!(
+            counts!(),
+            before,
+            "Seekable and background AudioDevices must not redraw any view"
+        );
+
+        ui.update(|music, _, cx| music.set_window_visible(false, cx));
+        ui.frame().await;
+        let hidden = counts!();
+        ui.update(|music, _, cx| {
+            music.player_event(
+                PlayerEvent::Position {
+                    track_id: 1,
+                    seconds: 25.,
+                },
+                cx,
+            );
+            music.player_event(
+                PlayerEvent::Buffered {
+                    track_id: 1,
+                    seconds: 90.,
+                },
+                cx,
+            );
+            assert!(
+                music.buffered_redraw.is_none(),
+                "hidden window must not schedule a buffered redraw timer"
+            );
+        });
+        ui.frame().await;
+        assert_eq!(
+            counts!(),
+            hidden,
+            "hidden window must not redraw on Position or Buffered updates"
+        );
+
+        ui.update(|music, _, cx| music.set_window_visible(true, cx));
+        ui.frame().await;
+        let shown = counts!();
+        assert!(
+            shown.1 > hidden.1,
+            "restoring window visibility must redraw the player bar"
+        );
+    })
+}
+
 /// Keyboard focus must not paint over Play's white circle, which would hide its dark icon.
 #[test]
 #[ignore = "requires an isolated native window; synthetic playback events only"]

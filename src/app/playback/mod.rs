@@ -879,7 +879,15 @@ impl Music {
 
     /// A seek moves the time and the progress bar immediately. Between whole seconds,
     /// only a change of the highlighted lyric needs a frame.
-    fn redraw_position(&mut self, progress_changed: bool, cx: &mut Context<Self>) {
+    pub(in crate::app) fn redraw_position(
+        &mut self,
+        progress_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.window_visible {
+            self.buffered_redraw = None;
+            return;
+        }
         if progress_changed {
             // This redraw shows the latest buffering too.
             self.buffered_redraw = None;
@@ -1475,8 +1483,11 @@ impl Music {
                 self.stop_playback(cx);
             }
             PlayerEvent::Seekable { track_id, seekable } if Some(track_id) == self.active_id => {
-                changed = self.seekable != seekable;
-                self.seekable = seekable;
+                if self.seekable != seekable {
+                    self.seekable = seekable;
+                    self.sync_playback(cx);
+                }
+                return;
             }
             PlayerEvent::CaptionsFailed { track_id }
                 if self.wants_captions(track_id)
@@ -1523,6 +1534,9 @@ impl Music {
                     self.save_preferences();
                 }
                 self.sync_audio_device();
+                if !matches!(self.overlay_kind(), Some(Overlay::Settings)) {
+                    return;
+                }
             }
             PlayerEvent::Stats(stats) => {
                 self.show_stats(stats, cx);
@@ -1729,7 +1743,7 @@ impl Music {
                     return;
                 }
                 self.buffered = Some((track_id, seconds));
-                if self.buffered_redraw.is_none() {
+                if self.window_visible && self.buffered_redraw.is_none() {
                     self.buffered_redraw = Some(cx.spawn(async move |view, cx| {
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         let _ = view.update(cx, |view, cx| view.redraw_position(true, cx));
