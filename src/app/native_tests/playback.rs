@@ -5545,6 +5545,75 @@ fn shuffling_skips_in_flight_replacement_and_replacing_queue_dismisses_undo() ->
     })
 }
 
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic queue chips"]
+fn queue_chip_updates_or_clears_radio_shuffle_from_the_loaded_mix() -> Result<()> {
+    use crate::{
+        app::{ChipSection, RadioRequest},
+        catalog::{PlaybackActions, PlaylistTarget, WatchTarget},
+        library::RadioShuffle,
+        queue_source::tests::watch,
+        watch::QueueShuffle,
+    };
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+
+            let target = |id: &str| {
+                std::sync::Arc::new(
+                    PlaylistTarget::from_navigation(&serde_json::json!({
+                        "watchEndpoint": {"playlistId": id}
+                    }))
+                    .unwrap(),
+                )
+            };
+            let old_shuffle = QueueShuffle {
+                shuffled: false,
+                actions: std::sync::Arc::new(PlaybackActions {
+                    play: target("RDAMVMoldplay"),
+                    shuffle: target("RDAMVMoldshuf"),
+                }),
+            };
+            let new_shuffle = QueueShuffle {
+                shuffled: true,
+                actions: std::sync::Arc::new(PlaybackActions {
+                    play: target("RDAMVMnewplay"),
+                    shuffle: target("RDAMVMnewshuf"),
+                }),
+            };
+
+            let current = watch(&["aaaaaaaaaaa", "bbbbbbbbbbb"], None, None);
+            view.library.queue.replace(current.queue.clone(), 0);
+            view.library.queue.radio_shuffle = Some(RadioShuffle::Issued(old_shuffle));
+
+            // Loading a generated queue chip with its own shuffle replaces the previous radio_shuffle.
+            let mut next_mix = watch(&["aaaaaaaaaaa", "ccccccccccc"], None, None);
+            next_mix.source_target = Some(
+                WatchTarget::try_from(serde_json::json!({"playlistId": "RDAMVMaaaaaaaaaaa"}))
+                    .unwrap(),
+            );
+            next_mix.shuffle = Some(new_shuffle.clone());
+            view.radio_request = Some(RadioRequest::Chip(1, ChipSection::Queue));
+            view.queue_chip_loaded(0, 1, None, Ok(next_mix), cx);
+            assert!(matches!(
+                &view.library.queue.radio_shuffle,
+                Some(RadioShuffle::Issued(shuffle))
+                    if shuffle.shuffled && shuffle.actions.shuffle == new_shuffle.actions.shuffle
+            ));
+
+            // Loading a queue chip without shuffle actions clears radio_shuffle instead of keeping stale targets.
+            let plain_mix = watch(&["aaaaaaaaaaa", "ddddddddddd"], None, None);
+            view.radio_request = Some(RadioRequest::Chip(2, ChipSection::Queue));
+            view.queue_chip_loaded(0, 2, None, Ok(plain_mix), cx);
+            assert!(view.library.queue.radio_shuffle.is_none());
+        });
+    })
+}
+
 /// Music goes on after a single, and Up next lists what follows an album as it starts.
 #[test]
 #[ignore = "requires an isolated desktop; no player, synthetic album and autoplay"]
