@@ -1647,6 +1647,35 @@ impl Music {
     }
 
     /// Tab focuses the pane so the scroll keys can move it.
+    pub(in crate::app) fn loaded_lyrics_text(&self) -> Option<String> {
+        let SongText::Lyrics(lyrics) = self
+            .player_page
+            .lyrics
+            .as_ref()
+            .and_then(|loaded| loaded.result.as_ref())?
+            .as_ref()
+            .ok()?
+        else {
+            return None;
+        };
+        let joined = match &lyrics.text {
+            LyricsText::Timed(lines) => lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                ),
+            LyricsText::Plain(lines) => lines.join(
+                "
+",
+            ),
+        };
+        let trimmed = joined.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
     fn lyrics_pane(id: &str, theme: Theme) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("lyrics-{id}")))
@@ -1796,6 +1825,44 @@ impl Music {
                     .min_h_0(),
                 ),
         );
+        let has_copyable_lyrics = self
+            .player_page
+            .lyrics
+            .as_ref()
+            .and_then(|loaded| loaded.result.as_ref())
+            .and_then(|result| result.as_ref().ok())
+            .is_some_and(|text| match text {
+                SongText::Lyrics(lyrics) => match &lyrics.text {
+                    LyricsText::Timed(lines) => {
+                        lines.iter().any(|line| !line.text.trim().is_empty())
+                    }
+                    LyricsText::Plain(lines) => lines.iter().any(|line| !line.trim().is_empty()),
+                },
+                _ => false,
+            });
+        let pill = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .keyboard_control(theme)
+                .block_mouse_except_scroll()
+                .h(px(36.))
+                .px(px(16.))
+                .rounded_full()
+                .bg(theme.raised)
+                .border_1()
+                .border_color(gpui::white().opacity(0.2))
+                .flex()
+                .items_center()
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .cursor_pointer()
+                .hover(|button| button.bg(gpui::white().opacity(0.2)))
+                .child(label)
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -1803,36 +1870,35 @@ impl Music {
             .flex()
             .flex_col()
             .child(pane)
-            .when(paused, |wrapper| {
+            .when(has_copyable_lyrics || paused, |wrapper| {
                 wrapper.child(
                     div()
-                        .id("sync-lyrics")
-                        .role(Role::Button)
-                        .aria_label("Sync lyrics")
-                        .keyboard_control(theme)
-                        .block_mouse_except_scroll()
                         .absolute()
                         .right(px(16.))
                         .bottom(px(16.))
-                        .h(px(36.))
-                        .px(px(16.))
-                        .rounded_full()
-                        .bg(theme.raised)
-                        .border_1()
-                        .border_color(gpui::white().opacity(0.2))
                         .flex()
                         .items_center()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(|button| button.bg(gpui::white().opacity(0.2)))
-                        .child("Sync lyrics")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.player_page.lyrics_follow.resume = None;
-                            view.content_view.update(cx, |_, cx| cx.notify());
-                        })),
+                        .gap(px(8.))
+                        .when(has_copyable_lyrics, |controls| {
+                            controls.child(pill("copy-lyrics", "Copy lyrics").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    if let Some(text) = view.loaded_lyrics_text() {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            text,
+                                        ));
+                                        view.show_toast("Lyrics copied", cx);
+                                    }
+                                }),
+                            ))
+                        })
+                        .when(paused, |controls| {
+                            controls.child(pill("sync-lyrics", "Sync lyrics").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.player_page.lyrics_follow.resume = None;
+                                    view.content_view.update(cx, |_, cx| cx.notify());
+                                }),
+                            ))
+                        }),
                 )
             })
             .into_any_element()

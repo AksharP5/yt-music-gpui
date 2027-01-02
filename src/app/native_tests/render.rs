@@ -4417,6 +4417,29 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
             play_requests().is_empty(),
             "Sync lyrics must not play the line under it"
         );
+
+        let copy = ui.update(|music, _, _| {
+            let list = &music.player_page.lyrics_follow.list;
+            list.viewport_bounds().bottom_right() - point(px(60.), px(26.))
+        });
+        ui.click(copy, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, cx| {
+            let expected = music.loaded_lyrics_text().expect("timed lyrics are loaded");
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(expected)
+            );
+            assert_eq!(
+                music.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Lyrics copied")
+            );
+            assert_eq!(music.playback_position(), 30.5);
+        });
+        assert!(
+            play_requests().is_empty(),
+            "Copy lyrics must not play the line under it"
+        );
     })
 }
 
