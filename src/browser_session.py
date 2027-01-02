@@ -171,9 +171,18 @@ def app_config(desktop: str, home: Path, config: Path) -> Path:
     return config
 
 
+def data_dirs() -> tuple[Path, ...]:
+    # The XDG spec says to ignore empty or relative paths and fall back to the defaults.
+    dirs = tuple(
+        path
+        for raw in os.environ.get("XDG_DATA_DIRS", "").split(":")
+        if raw and (path := Path(raw)).is_absolute()
+    )
+    return dirs or (Path("/usr/local/share"), Path("/usr/share"))
+
+
 def desktop_entry(desktop: str, home: Path):
-    shared = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-    for folder in (data_home(home), *map(Path, shared.split(":"))):
+    for folder in (data_home(home), *data_dirs()):
         launcher = folder / "applications" / desktop
         if launcher.is_file():
             return read_entry(launcher)
