@@ -2764,6 +2764,11 @@ fn the_mobile_player_page_raises_and_lowers_its_sheet() -> anyhow::Result<()> {
             let list = view.player_page.queue_scroll.0.borrow().last_item_size;
             let rows = view.up_next_layout().rows() as f32;
             assert_eq!(list.map(|size| size.contents.height / rows), Some(px(64.)));
+            assert_eq!(
+                view.player_page.queue_bounds.get().bottom(),
+                px(height),
+                "the raised mobile sheet must reach the bottom of the window"
+            );
             assert!(!view.player_bar_shown, "The sheet has its own play button");
             assert!(
                 view.has_player_bar(width, true),
