@@ -85,11 +85,19 @@ impl Music {
         }
         if !reachable {
             self.wait_for_connection(track_id, SystemTime::now(), cx);
-        } else if matches!(self.playback, Playback::Loaded { .. })
+        } else if !self.plays_live()
+            && matches!(self.playback, Playback::Loaded { .. })
             && self.progressed_since_retry(self.position)
         {
-            self.error = self.reload_stream().err().map(|error| error.to_string());
-            self.interruption_retry = self.active_id.map(|id| (id, self.position));
+            self.playback = Playback::Loading {
+                paused: self.playback.is_paused(),
+                retried: true,
+                full_lookup: true,
+            };
+            match self.reload_stream() {
+                Ok(()) => self.interruption_retry = self.active_id.map(|id| (id, self.position)),
+                Err(error) => self.playback_failed(Some(error.to_string())),
+            }
             self.notify_playback(cx);
         }
     }

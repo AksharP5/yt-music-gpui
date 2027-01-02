@@ -2095,6 +2095,97 @@ fn a_song_goes_on_where_it_stopped_when_the_connection_returns() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
+fn stalled_live_streams_keep_buffering_and_stalled_songs_fetch_fresh_streams() -> Result<()> {
+    use crate::app::{Network, Playback};
+    use crate::player::{PlayerEvent, record_play_requests};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            super::isolate_playback(view);
+            view.account = None;
+            view.account_operation = None;
+            let (player, requests) = record_play_requests();
+            view.player = Some(player);
+            let songs = crate::queue_source::tests::watch(&["aaaaaaaaaaa"], None, None).queue;
+            view.library.queue.replace(songs, 0);
+
+            // Live stream buffering with reachable network must not tear down the HLS download.
+            view.toggle_play(cx);
+            requests();
+            let live_id = view.active_id.unwrap();
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id: live_id,
+                    paused: false,
+                    captions: false,
+                    live: true,
+                },
+                cx,
+            );
+            view.player_event(
+                PlayerEvent::Buffering {
+                    track_id: live_id,
+                    buffering: true,
+                },
+                cx,
+            );
+            view.stalled(live_id, true, cx);
+            assert!(
+                requests().is_empty(),
+                "A live stream that omits buffered telemetry must not reload while online"
+            );
+            assert!(view.interruption_retry.is_none());
+
+            // Real outage on a live stream still enters offline recovery and reopens when online.
+            view.stalled(live_id, false, cx);
+            assert!(matches!(view.network, Network::Offline(_)));
+            view.back_online(cx);
+            assert_eq!(requests().len(), 1);
+
+            // Non-live song stalling while online must reload with full_lookup=true (fresh stream).
+            let song_id = view.active_id.unwrap();
+            view.live_track = None;
+            view.interruption_retry = None;
+            view.player_event(
+                PlayerEvent::Started {
+                    track_id: song_id,
+                    paused: false,
+                    captions: false,
+                    live: false,
+                },
+                cx,
+            );
+            view.player_event(
+                PlayerEvent::Position {
+                    track_id: song_id,
+                    seconds: 42.,
+                },
+                cx,
+            );
+            view.player_event(
+                PlayerEvent::Buffering {
+                    track_id: song_id,
+                    buffering: true,
+                },
+                cx,
+            );
+            view.stalled(song_id, true, cx);
+            assert_eq!(requests(), [(42., false)]);
+            assert_eq!(
+                view.playback,
+                Playback::Loading {
+                    paused: false,
+                    retried: true,
+                    full_lookup: true,
+                }
+            );
+            assert_eq!(view.interruption_retry, view.active_id.map(|id| (id, 42.)));
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
 fn a_song_retried_after_a_live_stream_plays() -> Result<()> {
     use crate::app::Playback;
     use crate::player::{PlayerEvent, record_play_requests};
