@@ -11,6 +11,10 @@ every run left to right, which spells Hebrew and Arabic words backwards.
 A line whose first letter is Hebrew or Arabic also reads from the right,
 as it does on Linux and macOS.
 
+When the pointer leaves a window, [the window](src/events.rs) clears its
+hover. Upstream keeps the last button lit until the pointer returns.
+
 On upgrade, search for "2024 שלום" and "فيروز" on Windows and compare them
-with a browser. Remove the patch and refresh the lockfile once upstream
-draws both correctly.
+with a browser. Move the pointer from a mini player button straight to the
+desktop and check that the button dims. Remove the patch and refresh the
+lockfile once upstream does both correctly.
