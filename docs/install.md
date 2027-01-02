@@ -63,11 +63,11 @@ To upgrade manually, quit the player and extract the new archive over the existi
 
 ## Signing in
 
-See [supported browsers and sign-in steps](../README.md#sign-in). You can close the browser after verification. If your browser is unsupported, change the default browser and choose **Try again**, or close the dialog to stay in guest mode.
+See [supported browsers and sign-in steps](../README.md#sign-in). You can close the browser after verification. If the app can’t read your default browser, it offers an installed one that it can read. Close the dialog to stay in guest mode.
 
 - **Linux** uses a Secret Service keyring such as GNOME Keyring or KWallet. Chromium-based browsers on KDE also use `kwallet-query`. Firefox needs an existing default profile. Source builds need the PyGObject and GIO packages listed in [Setup](../CONTRIBUTING.md#setup). Without a keyring, you can keep the session in memory. **Save without a keyring** stores it unencrypted in a user-only file.
 - **macOS** uses Keychain. A Chromium-based browser may ask for access to its Safe Storage key. After an app update, Keychain may ask for your login password to read the saved session.
-- **Windows** encrypts the session for your Windows account. If the app can’t read your default browser, it offers an installed browser it can read. Close Chromium or Helium before returning to the app so they release the session.
+- **Windows** encrypts the session for your Windows account. Close Chromium or Helium before returning to the app so they release the session.
 
 [Session storage and sign-out](../SECURITY.md#what-the-app-does-with-your-session)
 

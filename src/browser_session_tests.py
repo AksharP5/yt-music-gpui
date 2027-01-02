@@ -117,7 +117,7 @@ class LinuxLauncherTests(unittest.TestCase):
 
     def open(self, desktop=None, *, home=None):
         home = self.home if home is None else home
-        return helper["open_linux_firefox"](
+        return helper["open_linux_browser"](
             desktop or self.desktop, self.uri, home, helper["config_home"](home)
         )
 
@@ -442,6 +442,34 @@ class LinuxLauncherTests(unittest.TestCase):
                 for root in roots:
                     shutil.rmtree(root)
 
+    def test_an_unsupported_default_browser_offers_an_installed_one_that_has_a_profile(self) -> None:
+        launchers = set()
+
+        def launcher(desktop):
+            if desktop not in launchers:
+                raise ValueError("The browser's launcher is missing or hidden.")
+            return None, None, None
+
+        def resolve():
+            return helper["browser_profile"]("opera.desktop", [], self.home, self.config)
+
+        with (
+            unittest.mock.patch.object(sys, "platform", "linux"),
+            unittest.mock.patch.dict(os.environ, {"XDG_DATA_DIRS": str(self.home / "exports")}),
+            unittest.mock.patch.dict(helper, linux_app=launcher),
+        ):
+            root = self.config / "BraveSoftware/Brave-Browser"
+            (root / "Default").mkdir(parents=True)
+            (root / "Local State").write_text("{}")
+            # Chromium is installed but was never opened, and Brave's profile outlived it.
+            launchers.add("chromium.desktop")
+            with self.assertRaisesRegex(ValueError, "Sign in to YouTube Music in one of these"):
+                resolve()
+            launchers.add("brave-browser.desktop")
+            offer = resolve()
+        self.assertEqual((offer["handler"], offer["browser"]), ("brave-browser.desktop", "Brave"))
+        self.assertIn("You can sign in with Brave instead.", offer["reason"])
+
     def test_ardia_prefers_an_existing_linux_profile_over_the_new_gpui_layout(self) -> None:
         os.environ["XDG_DATA_HOME"] = str(self.home / "data")
         current = self.home / "data/ardia-gpui/Chromium"
@@ -472,7 +500,7 @@ class LinuxLauncherTests(unittest.TestCase):
         with unittest.mock.patch.object(sys, "platform", "linux"):
             profile = helper["default_profile"]("ardia.desktop", self.home, self.config)
             self.assertEqual(profile["path"], str(root / "Profile 2"))
-            with self.assertRaisesRegex(ValueError, "not supported"):
+            with self.assertRaisesRegex(ValueError, "isn't supported"):
                 helper["default_profile"]("ardia-little.desktop", self.home, self.config)
 
     def test_zen_profile_belongs_to_the_selected_installation(self) -> None:
@@ -523,7 +551,7 @@ class LinuxLauncherTests(unittest.TestCase):
                         (launchers / desktop).write_text(
                             f"[Desktop Entry]\nType=Application\nName=Zen\nExec={command}\n"
                         )
-                    with self.assertRaisesRegex(ValueError, "Your default browser is not supported"):
+                    with self.assertRaisesRegex(ValueError, "Your default browser isn't supported"):
                         helper["default_profile"](desktop, self.home, self.config)
 
 
@@ -806,7 +834,7 @@ connection.close()
                 profile = helper["default_profile"](bundle, home, home / ".config")
                 self.assertEqual(profile, {"browser": browser, "name": "Music", "path": str(root / "Default")})
             for bundle in ("com.apple.Safari", "org.mozilla.firefox.evil"):
-                with self.assertRaisesRegex(ValueError, "not supported"):
+                with self.assertRaisesRegex(ValueError, "isn't supported"):
                     helper["default_profile"](bundle, home, home / ".config")
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS Keychain key derivation and CommonCrypto")

@@ -44,7 +44,7 @@ Use **Settings > About** to check for updates or turn on automatic installs. Lin
 
 ## Sign in
 
-Guest mode plays music, videos and podcasts. To sync your library and edit playlists, choose **Sign in**, log in to YouTube Music in your default browser and return to the app. Private windows and browser containers aren’t supported.
+Guest mode plays music, videos and podcasts. To sync your library and edit playlists, choose **Sign in**, log in to YouTube Music in your default browser and return to the app. If the app can’t read that browser, it offers another one you have. Private windows and browser containers aren’t supported.
 
 | Platform | Supported browsers |
 | --- | --- |
