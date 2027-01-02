@@ -5362,3 +5362,143 @@ fn autoplay_follows_an_album_with_its_own_mix() -> Result<()> {
         });
     })
 }
+
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic playlist and autoplay"]
+fn failed_playlist_mix_falls_back_to_song_mix_after_starting_a_queue() -> Result<()> {
+    use crate::{
+        app::{PlaybackQuery, PlaybackResult, QueueUpdate},
+        catalog::WatchTarget,
+        queue_source::tests::watch,
+        watch::{WatchMode, WatchPage},
+    };
+    use std::sync::atomic::Ordering;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            view.startup_settled = false;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+            view.library.autoplay = true;
+            let (jobs, pending) = async_channel::bounded(4);
+            view.playback_jobs = crate::app::PlaybackJobs::capture(jobs, pending);
+
+            // Guest starts a 1-song private playlist via start_queue (QueueUpdate::Replace).
+            let mut single = watch(&["aaaaaaaaaaa"], None, None);
+            single.source_target = Some(
+                WatchTarget::try_from(serde_json::json!({"playlistId": "PLprivate"})).unwrap(),
+            );
+            let id = view.playback_generation.load(Ordering::Relaxed);
+            view.playback_result(
+                PlaybackResult::Watch {
+                    id,
+                    account_revision: view.account_revision,
+                    update: QueueUpdate::Replace,
+                    collection: None,
+                    result: Ok(Box::new(single)),
+                    session_rejected: false,
+                },
+                cx,
+            );
+
+            // First job is RDAMPL playlist mix. Failing it must request the song's own mix.
+            let mix_job = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(&mix_job.query, PlaybackQuery::More(more) if more.starts_mix()));
+            view.playback_result(
+                PlaybackResult::More {
+                    id: mix_job.id,
+                    session_rejected: false,
+                    result: Err("no mix".into()),
+                },
+                cx,
+            );
+            let details_job = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(
+                &details_job.query,
+                PlaybackQuery::Watch {
+                    track,
+                    mode: WatchMode::Details
+                } if track.id == "aaaaaaaaaaa"
+            ));
+
+            // Song mix arrives -> autoplay seeds its recommendations.
+            let song_mix = watch(
+                &["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"],
+                Some("more"),
+                None,
+            );
+            view.playback_result(
+                PlaybackResult::Watch {
+                    id: details_job.id,
+                    account_revision: view.account_revision,
+                    update: QueueUpdate::Preserve,
+                    collection: None,
+                    result: Ok(Box::new(song_mix)),
+                    session_rejected: false,
+                },
+                cx,
+            );
+            assert_eq!(
+                view.autoplay_tracks
+                    .iter()
+                    .map(|track| track.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["bbbbbbbbbbb", "ccccccccccc"]
+            );
+
+            // When WatchMode::Details arrives before RDAMPL fails (signed-in path),
+            // failing RDAMPL seeds from that song mix immediately without another request.
+            view.stop_playback(cx);
+            let mut single = watch(&["ddddddddddd"], None, None);
+            single.source_target = Some(
+                WatchTarget::try_from(serde_json::json!({"playlistId": "PLprivate2"})).unwrap(),
+            );
+            let id = view.playback_generation.load(Ordering::Relaxed);
+            view.playback_result(
+                PlaybackResult::Watch {
+                    id,
+                    account_revision: view.account_revision,
+                    update: QueueUpdate::Replace,
+                    collection: None,
+                    result: Ok(Box::new(single)),
+                    session_rejected: false,
+                },
+                cx,
+            );
+            let mix_job = view.playback_jobs.captured().try_recv().unwrap();
+            assert!(matches!(&mix_job.query, PlaybackQuery::More(more) if more.starts_mix()));
+            let song_mix = watch(&["ddddddddddd", "eeeeeeeeeee"], None, None);
+            let details_id = view.playback_generation.load(Ordering::Relaxed);
+            view.playback_result(
+                PlaybackResult::Watch {
+                    id: details_id,
+                    account_revision: view.account_revision,
+                    update: QueueUpdate::Preserve,
+                    collection: None,
+                    result: Ok(Box::new(song_mix)),
+                    session_rejected: false,
+                },
+                cx,
+            );
+            assert!(view.autoplay_tracks.is_empty());
+            view.playback_result(
+                PlaybackResult::More {
+                    id: mix_job.id,
+                    session_rejected: false,
+                    result: Err::<WatchPage, _>("no mix".into()),
+                },
+                cx,
+            );
+            assert_eq!(
+                view.autoplay_tracks
+                    .iter()
+                    .map(|track| track.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["eeeeeeeeeee"]
+            );
+            assert!(view.playback_jobs.captured().try_recv().is_err());
+        });
+    })
+}

@@ -537,6 +537,9 @@ impl Music {
                                     .and_then(|pair| pair.target(&current.id, self.library.video))
                                     .is_some_and(|target| target.id != current.id)
                             });
+                        if update == QueueUpdate::Preserve && self.autoplay_tracks.is_empty() {
+                            self.autoplay_seeded = false;
+                        }
                         self.now_playing = Some(watch);
                         let player_open = self.player_open;
                         match post_watch_action(update, advance, switch_mode) {
@@ -652,8 +655,24 @@ impl Music {
                             .is_some_and(WatchContinuation::starts_mix) =>
                     {
                         self.radio = None;
-                        self.extend_autoplay(cx);
-                        self.resume_autoplay(cx);
+                        let needs_song_mix = std::mem::take(&mut self.autoplay_seeded);
+                        if needs_song_mix {
+                            if self.library.music_autoplay()
+                                && self.watch_pending.is_none()
+                                && let Some(track) = self.library.queue.current().cloned()
+                            {
+                                self.playback_request(
+                                    PlaybackQuery::Watch {
+                                        track: Box::new(track),
+                                        mode: WatchMode::Details,
+                                    },
+                                    cx,
+                                );
+                            }
+                        } else {
+                            self.extend_autoplay(cx);
+                            self.resume_autoplay(cx);
+                        }
                     }
                     Err(error) => {
                         if self.take_autoplay_advance().is_some() {
