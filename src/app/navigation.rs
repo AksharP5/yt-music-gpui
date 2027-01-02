@@ -1,6 +1,6 @@
 //! Routes, catalog workers, request generations, navigation history, and page loading.
 
-use super::pages::GuestRows;
+use super::pages::{GuestRows, items::track_menu};
 use super::*;
 use crate::catalog::{BrowseChoice, LibraryFilters, PlaylistSuggestions};
 use crate::playlist_choices::{ChoiceList, Choices, LIKED_MUSIC_ART};
@@ -1767,10 +1767,18 @@ impl Music {
                 queue_entry: None,
             } = &mut overlay.kind
         {
-            *index = self.rows.iter(&self.page.shelves).position(|item| {
+            let moved = self.rows.iter(&self.page.shelves).position(|item| {
                 item.track()
                     .is_some_and(|current| current.same_playlist_entry(track))
             });
+            // The menu stays beside its song's own button.
+            if let (Some(from), Some(to)) = (*index, moved)
+                && let Some(OverlayPlacement::MoreButton(button, _)) = &mut overlay.placement
+                && *button == track_menu(from as u64)
+            {
+                *button = track_menu(to as u64);
+            }
+            *index = moved;
         }
     }
 
