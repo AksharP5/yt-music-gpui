@@ -247,7 +247,7 @@ impl Music {
         let header = if window.viewport_size().height < px(400.) {
             QueueHeader::Compact
         } else {
-            self.queue_header_above(height - LOWERED_SHEET - 20. - TABS_HEIGHT)
+            self.queue_header_above(height - TOP_BAR - 20. - TABS_HEIGHT)
         };
         let compact = header == QueueHeader::Compact;
         let sheet_open = self.player_page.sheet_open;
@@ -274,7 +274,7 @@ impl Music {
                 .left_0()
                 .w(px(width))
                 .top(px(TOP_BAR + travel * (1. - open)))
-                .h(px(height - if compact { TOP_BAR } else { LOWERED_SHEET }))
+                .h(px((height - TOP_BAR).max(0.)))
                 .rounded_tl(px(10.))
                 .rounded_tr(px(10.))
                 .overflow_hidden()
