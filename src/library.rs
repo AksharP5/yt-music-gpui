@@ -711,8 +711,8 @@ impl Queue {
         self.shuffle_remaining();
     }
 
-    /// Puts the upcoming songs back in the order they had in `earlier`. Songs added since
-    /// stay after them. Returns false if none of them are still coming up.
+    /// Puts the upcoming songs back in the order they had in `earlier`. Songs added
+    /// since stay next or go after them. Returns false if none of them are still coming up.
     pub(crate) fn restore_order(&mut self, earlier: &[Arc<Track>]) -> bool {
         let start = self.index.map_or(0, |index| index + 1);
         // A queue can hold the same song more than once.
@@ -730,10 +730,14 @@ impl Queue {
             })
             .collect();
         let upcoming = order.get_mut(start..).unwrap_or_default();
-        if upcoming.iter().all(|(place, _)| *place == usize::MAX) {
+        let added_next = upcoming
+            .iter()
+            .take_while(|(place, _)| *place == usize::MAX)
+            .count();
+        if added_next == upcoming.len() {
             return false;
         }
-        upcoming.sort_unstable();
+        upcoming[added_next..].sort_unstable();
         self.arrangement += 1;
         self.shuffled = false;
         self.tracks = Arc::new(
@@ -2975,14 +2979,18 @@ mod tests {
 
         queue.shuffle_upcoming();
         let row = |queue: &Queue, id| ids(queue).iter().position(|other| *other == id).unwrap();
-        // The next song starts, another is removed and one is added before the undo.
+        // The next song starts, another is removed and two are added before the undo.
         let from = row(&queue, "f");
         queue.move_track(from, 2);
         queue.index = Some(2);
         queue.remove(row(&queue, "d"));
-        queue.add(QueuePlace::Next, [track("new")]);
+        queue.add(QueuePlace::Next, [track("next")]);
+        queue.add(QueuePlace::End, [track("last")]);
         assert!(queue.restore_order(&earlier));
-        assert_eq!(ids(&queue), ["a", "b", "f", "c", "b", "e", "g", "new"]);
+        assert_eq!(
+            ids(&queue),
+            ["a", "b", "f", "next", "c", "b", "e", "g", "last"]
+        );
 
         queue.replace([track("x"), track("y")], 0);
         assert!(!queue.restore_order(&earlier));
