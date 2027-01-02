@@ -51,6 +51,8 @@ Guest mode plays music, videos and podcasts. To sync your library and edit playl
 | Linux and macOS | Firefox, Zen, Chromium, Google Chrome, Brave, Helium, Ardia |
 | Windows | Firefox, Zen, Chromium, Helium |
 
+On Linux, the Snap and Flatpak builds of Firefox, Chromium and Brave and the Flatpak build of Google Chrome work too.
+
 On Windows, close Chromium or Helium before returning. If the app is still waiting, choose **Check sign-in**.
 
 The app reads your browser’s [YouTube session cookies](SECURITY.md#what-the-app-does-with-your-session). On Linux without a keyring, keep the session in memory to avoid saving cookies unencrypted.

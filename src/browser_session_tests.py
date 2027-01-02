@@ -376,6 +376,48 @@ class LinuxLauncherTests(unittest.TestCase):
                     str(root / "Default"),
                 )
 
+    def test_snap_and_flatpak_browsers_use_the_profile_inside_their_own_folder(self) -> None:
+        shared = self.home / "exports"
+        (shared / "applications").mkdir(parents=True)
+        (self.home / "snap/brave/723").mkdir(parents=True)
+        (self.home / "snap/brave/current").symlink_to("723")
+        flatpaks = {
+            "com.google.Chrome": ("Google Chrome", "google-chrome"),
+            "com.brave.Browser": ("Brave", "BraveSoftware/Brave-Browser"),
+            "org.chromium.Chromium": ("Chromium", "chromium"),
+        }
+        snaps = {
+            "chromium_chromium": ("Chromium", "snap/chromium/common/chromium"),
+            "brave_brave": ("Brave", "snap/brave/current/.config/BraveSoftware/Brave-Browser"),
+        }
+
+        def selected(name, browser, folder):
+            (folder / "Default").mkdir(parents=True)
+            (folder / "Local State").write_text("{}")
+            self.assertEqual(
+                helper["default_profile"](f"{name}.desktop", self.home, self.config),
+                {"browser": browser, "name": "Default", "path": str(folder / "Default")},
+            )
+
+        with (
+            unittest.mock.patch.object(sys, "platform", "linux"),
+            unittest.mock.patch.dict(os.environ, {"XDG_DATA_DIRS": str(shared)}),
+        ):
+            for app, (browser, folder) in flatpaks.items():
+                # Chrome's and Brave's native packages install an entry with the same name.
+                entry = shared / f"applications/{app}.desktop"
+                entry.write_text("[Desktop Entry]\nExec=/usr/bin/browser %U\n")
+                selected(app, browser, self.config / folder)
+                entry.write_text(f"[Desktop Entry]\nX-Flatpak={app}\n")
+                selected(app, browser, self.home / ".var/app" / app / "config" / folder)
+            for name, (browser, folder) in snaps.items():
+                selected(name, browser, self.home / folder)
+            self._check_profile_states(
+                self.home / "snap/firefox/common/.mozilla/firefox",
+                "Firefox",
+                lambda: helper["default_profile"]("firefox_firefox.desktop", self.home, self.config),
+            )
+
     def test_ardia_prefers_an_existing_linux_profile_over_the_new_gpui_layout(self) -> None:
         os.environ["XDG_DATA_HOME"] = str(self.home / "data")
         current = self.home / "data/ardia-gpui/Chromium"
@@ -728,7 +770,7 @@ connection.close()
     @unittest.skipUnless(sys.platform == "darwin", "macOS browser layout")
     def test_macos_default_browser_resolves_its_profile_and_safari_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
+            home = Path(temporary).resolve()
             support = home / "Library/Application Support"
             for bundle, (browser, directory) in helper["MACOS"].items():
                 root = support / directory
@@ -738,7 +780,7 @@ connection.close()
                 else:
                     (root / "Local State").write_text(json.dumps({"profile": {"info_cache": {"Default": {"name": "Music"}}}}))
                 profile = helper["default_profile"](bundle, home, home / ".config")
-                self.assertEqual(profile, {"browser": browser, "name": "Music", "path": str((root / "Default").resolve())})
+                self.assertEqual(profile, {"browser": browser, "name": "Music", "path": str(root / "Default")})
             for bundle in ("com.apple.Safari", "org.mozilla.firefox.evil"):
                 with self.assertRaisesRegex(ValueError, "not supported"):
                     helper["default_profile"](bundle, home, home / ".config")

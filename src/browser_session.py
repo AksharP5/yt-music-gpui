@@ -22,12 +22,19 @@ YOUTUBE_HOSTS = ('.youtube.com', 'youtube.com', '.music.youtube.com',
                  'music.youtube.com', '.www.youtube.com', 'www.youtube.com')
 # Browser: (desktop entries, user data directory under XDG_CONFIG_HOME, Secret Service application).
 CHROMIUM = {
-    "Chromium": (("chromium.desktop", "chromium-browser.desktop"), "chromium", "chromium"),
-    "Google Chrome": (("google-chrome.desktop",), "google-chrome", "chrome"),
-    "Brave": (("brave-browser.desktop",), "BraveSoftware/Brave-Browser", "brave"),
+    "Chromium": (("chromium.desktop", "chromium-browser.desktop", "org.chromium.Chromium.desktop"),
+                 "chromium", "chromium"),
+    "Google Chrome": (("google-chrome.desktop", "com.google.Chrome.desktop"), "google-chrome", "chrome"),
+    "Brave": (("brave-browser.desktop", "com.brave.Browser.desktop"), "BraveSoftware/Brave-Browser", "brave"),
     # Helium and Ardia keep Chromium's unbranded Safe Storage item.
     "Ardia": (("ardia.desktop",), "ardia", "chromium"),
     "Helium": (("helium.desktop", "net.imput.helium.desktop"), "net.imput.helium", "chromium"),
+}
+# Snap desktop entry: (browser, profile root under ~/snap).
+SNAPS = {
+    "firefox_firefox.desktop": ("Firefox", "firefox/common/.mozilla/firefox"),
+    "chromium_chromium.desktop": ("Chromium", "chromium/common/chromium"),
+    "brave_brave.desktop": ("Brave", "brave/current/.config/BraveSoftware/Brave-Browser"),
 }
 # Bundle identifier: (browser, user data directory under ~/Library/Application Support).
 MACOS = {
@@ -105,13 +112,44 @@ def default_profile(desktop, home, config):
         or is_generated_aur_zen_launcher(desktop, home)
     ):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
+    if desktop in SNAPS:
+        browser, directory = SNAPS[desktop]
+        root = home / "snap" / directory
+        return firefox_profile(browser, (root,)) if browser == "Firefox" else chromium_profile(browser, root)
     for browser, (desktops, directory, _) in CHROMIUM.items():
         if desktop in desktops:
-            root = config / directory
+            root = app_config(desktop, home, config) / directory
             if browser == "Ardia":
                 root = ardia_root(home, root)
             return chromium_profile(browser, root)
     raise ValueError(UNSUPPORTED)
+
+
+def app_config(desktop: str, home: Path, config: Path) -> Path:
+    """Flatpak gives each app its own config folder. Chrome and Brave name their native entries alike."""
+    app = desktop.removesuffix(".desktop")
+    if desktop_entry(desktop, home).get("X-Flatpak") == app:
+        return home / ".var/app" / app / "config"
+    return config
+
+
+def desktop_entry(desktop: str, home: Path):
+    shared = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    for folder in (data_home(home), *map(Path, shared.split(":"))):
+        launcher = folder / "applications" / desktop
+        if launcher.is_file():
+            return read_entry(launcher)
+    return {}
+
+
+def read_entry(launcher: Path):
+    entry = configparser.ConfigParser(interpolation=None, delimiters=("=",), default_section=None)
+    entry.optionxform = str
+    try:
+        entry.read(launcher, encoding="utf-8")
+        return entry["Desktop Entry"]
+    except (configparser.Error, UnicodeError, KeyError):
+        return {}
 
 
 def ardia_root(home: Path, earlier: Path) -> Path:
@@ -307,19 +345,9 @@ def is_generated_aur_zen_launcher(desktop: str, home: Path) -> bool:
     # GIO can register the browser executable under a generated userapp-* ID.
     if not desktop.startswith("userapp-") or not desktop.endswith(".desktop") or "/" in desktop:
         return False
-    launcher = data_home(home) / "applications" / desktop
-    if not launcher.is_file():
-        return False
-    entry = configparser.ConfigParser(interpolation=None, delimiters=("=",), default_section=None)
-    entry.optionxform = str
-    try:
-        entry.read(launcher, encoding="utf-8")
-    except (configparser.Error, UnicodeError):
-        return False
-    if entry.get("Desktop Entry", "Type", fallback=None) != "Application":
-        return False
-    command = entry.get("Desktop Entry", "Exec", fallback=None)
-    return command in ("/opt/zen-browser-bin/zen-bin %u", "/usr/lib/zen-browser/zen %u")
+    entry = read_entry(data_home(home) / "applications" / desktop)
+    return entry.get("Type") == "Application" and entry.get("Exec") in (
+        "/opt/zen-browser-bin/zen-bin %u", "/usr/lib/zen-browser/zen %u")
 
 
 def macos_profile(bundle, support):
@@ -440,7 +468,8 @@ def chromium_profile(browser, root):
     if not path.is_dir():
         raise ValueError("The configured browser profile is unavailable. Open the browser and retry.")
     name = profiles.get("info_cache", {}).get(directory, {}).get("name") or directory
-    return {"browser": browser, "name": str(name), "path": str(path.resolve())}
+    # A snap's "current" link moves on with each update, so keep it in the path.
+    return {"browser": browser, "name": str(name), "path": str(path)}
 
 
 def firefox_profile(browser, roots, install=""):
