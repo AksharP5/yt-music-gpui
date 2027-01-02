@@ -559,6 +559,9 @@ impl Music {
             return;
         }
         self.window_visible = visible;
+        if !visible {
+            self.screen_awake = None;
+        }
         self.sync_lyric_range();
         if self.stats_open {
             self.sync_stats(cx);

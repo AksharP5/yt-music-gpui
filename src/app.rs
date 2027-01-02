@@ -19,6 +19,7 @@ use crate::{
     },
     playlist_form::{PlaylistForm, PlaylistFormEvent},
     queue_source::{self, PageRequest, PlaybackOrder},
+    screen_awake::ScreenAwake,
     search::{Search, SearchFilter, SearchScope},
     search_box::{SearchBox, SearchBoxEvent},
     song_text::{self, Content as SongText, Query as TextQuery},
@@ -273,6 +274,7 @@ pub struct Music {
     live_track: Option<u64>,
     video: Option<VideoAttachment>,
     video_release: Option<Task<()>>,
+    screen_awake: Option<ScreenAwake>,
     /// The full-window player page, showing artwork or video beside its tabs.
     player_open: bool,
     /// Open the player page once a queue replacement requested on an empty queue succeeds.

@@ -368,6 +368,17 @@ impl Music {
         false
     }
 
+    /// A screen nobody touches stays on while it shows a playing video, as in browsers.
+    pub(super) fn sync_screen_awake(&mut self, window: &Window, cx: &App) {
+        let watching = self.window_visible
+            && self.player_open
+            && self.video_enabled()
+            && !self.playback.is_paused();
+        if watching != self.screen_awake.is_some() {
+            self.screen_awake = watching.then(|| ScreenAwake::new(window, cx));
+        }
+    }
+
     /// The video surface. libmpv draws into its bounds, through the transparent window or
     /// over it.
     pub(in crate::app) fn video_viewport(

@@ -604,6 +604,7 @@ impl Music {
             live_track: None,
             video: None,
             video_release: None,
+            screen_awake: None,
             player_open: false,
             open_player_on_queue: false,
             player_page_shown: false,
