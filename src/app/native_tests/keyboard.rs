@@ -5278,3 +5278,53 @@ fn a_held_key_keeps_changing_the_volume_but_mutes_and_changes_repeat_once() -> a
         });
     })
 }
+
+#[test]
+#[ignore = "requires an isolated native window"]
+fn digit_keys_seek_by_percentage_and_c_toggles_available_captions() -> anyhow::Result<()> {
+    use gpui::{Context, KeyDownEvent, Keystroke, Window};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, window, cx| {
+            let mut songs = crate::app::sync::tests::page(1, false).tracks();
+            songs[0].duration = Some(200);
+            view.library.queue.replace(songs, 0);
+            view.position = 20.;
+            view.keep_stopped_position();
+
+            let press = |view: &mut crate::app::Music,
+                         key: &'static str,
+                         window: &mut Window,
+                         cx: &mut Context<crate::app::Music>| {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                view.key_down(&event, window, cx);
+            };
+
+            press(view, "5", window, cx);
+            assert_eq!(view.seek_position(), 100.);
+            press(view, "9", window, cx);
+            assert_eq!(view.seek_position(), 180.);
+            press(view, "0", window, cx);
+            assert_eq!(view.seek_position(), 0.);
+
+            // c does not flip captions when the track has no captions.
+            view.library.captions = false;
+            view.library.video = false;
+            press(view, "c", window, cx);
+            assert!(!view.library.captions);
+
+            // c toggles captions when playing a video with captions.
+            view.library.video = true;
+            view.active_id = Some(7);
+            view.captions_track = Some(7);
+            press(view, "c", window, cx);
+            assert!(view.library.captions);
+            press(view, "c", window, cx);
+            assert!(!view.library.captions);
+        });
+    })
+}

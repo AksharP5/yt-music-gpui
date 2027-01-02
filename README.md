@@ -95,6 +95,8 @@ For `CTRL/CMD`, use Command on macOS and Ctrl on Linux or Windows.
 | SHIFT + h or CTRL + SHIFT + left arrow | Back 1s |
 | s | Shuffle queue |
 | r | Toggle repeat |
+| 0 - 9 | Jump to 0%–90% |
+| c | Toggle captions |
 | > | Increase playback speed |
 | < | Decrease playback speed |
 

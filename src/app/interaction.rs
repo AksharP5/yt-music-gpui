@@ -18,6 +18,8 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Back 1s", "SHIFT + h or CTRL + SHIFT + left arrow"),
             ("Shuffle queue", "s"),
             ("Toggle repeat", "r"),
+            ("Jump to 0%–90%", "0 - 9"),
+            ("Toggle captions", "c"),
             ("Increase playback speed", ">"),
             ("Decrease playback speed", "<"),
         ],
@@ -258,6 +260,15 @@ impl Music {
             return;
         }
         let target = (self.transport_position() + seconds).min(duration).max(0.);
+        self.seek_current(target, cx);
+    }
+
+    pub(in crate::app) fn seek_percent(&mut self, tenth: u8, cx: &mut Context<Self>) {
+        let duration = self.seek_duration();
+        if duration <= 0. || self.plays_live() {
+            return;
+        }
+        let target = duration * (f64::from(tenth.min(9)) / 10.);
         self.seek_current(target, cx);
     }
 
@@ -664,6 +675,14 @@ impl Music {
             ("m", false) => self.toggle_mute(cx),
             ("r", false) => self.cycle_repeat(cx),
             ("s", false) => self.shuffle_queue(cx),
+            ("c", false) => {
+                if self.has_captions() {
+                    self.toggle_captions(cx);
+                }
+            }
+            (digit, false) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                self.seek_percent(digit.as_bytes()[0] - b'0', cx);
+            }
             (">", _) | (".", true) => self.step_playback_speed(true, cx),
             ("<", _) | (",", true) => self.step_playback_speed(false, cx),
             _ => return false,
