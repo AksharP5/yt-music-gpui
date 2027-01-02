@@ -127,7 +127,13 @@ impl Music {
             }
             Event::Seek { .. } | Event::SetPosition { .. } => {}
             Event::Volume(volume) => self.set_volume(volume, cx),
-            Event::Rate(speed) => self.set_playback_speed(speed, cx),
+            Event::Rate(speed) => {
+                if self.playing_episode() {
+                    self.set_podcast_speed(Some(speed), cx);
+                } else {
+                    self.set_playback_speed(speed, cx);
+                }
+            }
             Event::LoopStatus(repeat) => self.set_repeat(repeat, cx),
             Event::Shuffle(shuffle) => {
                 if self.shuffle_state().is_some_and(|active| active != shuffle) {

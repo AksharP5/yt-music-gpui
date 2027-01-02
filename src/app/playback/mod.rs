@@ -613,12 +613,34 @@ impl Music {
         self.live_track.is_some() && self.live_track == self.active_id
     }
 
+    pub(in crate::app) fn playing_episode(&self) -> bool {
+        self.library
+            .queue
+            .current()
+            .is_some_and(|track| track.details.episode.is_some())
+    }
+
     /// A live stream can't be played faster than it is broadcast.
     pub(super) fn playback_speed(&self) -> PlaybackSpeed {
         if self.plays_live() {
             PlaybackSpeed::default()
         } else {
-            self.library.speed
+            self.library.speed_for(self.library.queue.current())
+        }
+    }
+
+    fn sync_playback_speed(&mut self) {
+        let speed = self.playback_speed();
+        if self.applied_speed == speed {
+            return;
+        }
+        if let Some(player) = &self.player {
+            match player.set_speed(speed) {
+                Ok(()) => self.applied_speed = speed,
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        } else {
+            self.applied_speed = speed;
         }
     }
 
@@ -1063,18 +1085,8 @@ impl Music {
         }
     }
 
-    pub(in crate::app) fn set_playback_speed(
-        &mut self,
-        speed: PlaybackSpeed,
-        cx: &mut Context<Self>,
-    ) {
-        if self.library.speed == speed {
-            return;
-        }
-        self.library.speed = speed;
-        if !self.plays_live() {
-            self.player_command(|player| player.set_speed(speed));
-        }
+    fn finish_speed_change(&mut self, cx: &mut Context<Self>) {
+        self.sync_playback_speed();
         self.save_controls_after_input();
         self.publish_desktop();
         if self.error.is_some()
@@ -1087,13 +1099,42 @@ impl Music {
         }
     }
 
+    pub(in crate::app) fn set_playback_speed(
+        &mut self,
+        speed: PlaybackSpeed,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.speed == speed {
+            return;
+        }
+        self.library.speed = speed;
+        self.finish_speed_change(cx);
+    }
+
+    pub(in crate::app) fn set_podcast_speed(
+        &mut self,
+        speed: Option<PlaybackSpeed>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.podcast_speed == speed {
+            return;
+        }
+        self.library.podcast_speed = speed;
+        self.finish_speed_change(cx);
+    }
+
     pub(in crate::app) fn step_playback_speed(&mut self, faster: bool, cx: &mut Context<Self>) {
         if self.plays_live() {
             return;
         }
-        let next = self.library.speed.step(faster);
-        self.set_playback_speed(next, cx);
-        self.show_toast(format!("Playback speed {}×", f64::from(next)), cx);
+        let next = self.playback_speed().step(faster);
+        if self.playing_episode() {
+            self.set_podcast_speed(Some(next), cx);
+            self.show_toast(format!("Podcast speed {}×", f64::from(next)), cx);
+        } else {
+            self.set_playback_speed(next, cx);
+            self.show_toast(format!("Playback speed {}×", f64::from(next)), cx);
+        }
     }
 
     pub(in crate::app) fn set_audio_device(
@@ -1598,12 +1639,8 @@ impl Music {
                     return;
                 }
                 self.captions_track = captions.then_some(track_id);
-                let after_live = self.live_track.is_some();
                 self.live_track = live.then_some(track_id);
-                if live || after_live {
-                    let speed = self.playback_speed();
-                    self.player_command(|player| player.set_speed(speed));
-                }
+                self.sync_playback_speed();
                 self.age_restricted = None;
                 let buffering = match self.playback {
                     Playback::Loaded { buffering, .. } => buffering,

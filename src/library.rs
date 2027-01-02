@@ -226,6 +226,9 @@ pub struct Library {
     pub volume: f64,
     pub muted: bool,
     pub speed: PlaybackSpeed,
+    /// Separate playback speed for podcast episodes, or `None` to follow `speed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub podcast_speed: Option<PlaybackSpeed>,
     pub equalizer: Equalizer,
     /// The sound output to play to while it is connected, instead of the system's default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -268,6 +271,7 @@ impl Default for Library {
             volume: 0.,
             muted: false,
             speed: PlaybackSpeed::default(),
+            podcast_speed: None,
             equalizer: Equalizer::default(),
             audio_device: None,
             quality: AudioQuality::default(),
@@ -304,6 +308,14 @@ impl Library {
 
     pub fn effective_volume(&self) -> f64 {
         if self.muted { 0. } else { self.volume }
+    }
+
+    pub fn speed_for(&self, track: Option<&Track>) -> PlaybackSpeed {
+        if track.is_some_and(|track| track.details.episode.is_some()) {
+            self.podcast_speed.unwrap_or(self.speed)
+        } else {
+            self.speed
+        }
     }
     pub fn music_autoplay(&self) -> bool {
         self.autoplay
@@ -1441,6 +1453,8 @@ struct PlaybackControls {
     volume: f64,
     muted: bool,
     speed: PlaybackSpeed,
+    #[serde(default)]
+    podcast_speed: Option<PlaybackSpeed>,
 }
 
 impl From<&Library> for PlaybackControls {
@@ -1450,6 +1464,7 @@ impl From<&Library> for PlaybackControls {
             volume: library.volume,
             muted: library.muted,
             speed: library.speed,
+            podcast_speed: library.podcast_speed,
         }
     }
 }
@@ -1460,6 +1475,7 @@ impl PlaybackControls {
         library.volume = self.volume;
         library.muted = self.muted;
         library.speed = self.speed;
+        library.podcast_speed = self.podcast_speed;
     }
 }
 
@@ -2391,6 +2407,7 @@ mod tests {
         library.volume = 14.;
         library.muted = false;
         library.speed = PlaybackSpeed::try_from(1.25).unwrap();
+        library.podcast_speed = Some(PlaybackSpeed::try_from(1.75).unwrap());
         library.repeat = Repeat::One;
         writer.save_controls_after_input(&library);
         wait_for_save(|| {
@@ -2406,7 +2423,18 @@ mod tests {
         let (_, saved) = Store::open(path.clone())?;
         assert_eq!(saved.effective_volume(), 14.);
         assert_eq!(saved.speed, library.speed);
+        assert_eq!(saved.podcast_speed, library.podcast_speed);
         assert_eq!(saved.repeat, Repeat::One);
+        let mut episode = track("episode");
+        episode.details.episode = Some(Box::default());
+        assert_eq!(saved.speed_for(Some(&track("song"))), library.speed);
+        assert_eq!(
+            saved.speed_for(Some(&episode)),
+            library.podcast_speed.unwrap()
+        );
+        let mut fallback = saved.clone();
+        fallback.podcast_speed = None;
+        assert_eq!(fallback.speed_for(Some(&episode)), fallback.speed);
         assert_eq!(fs::read(&path)?, original);
 
         library.pause_history = true;

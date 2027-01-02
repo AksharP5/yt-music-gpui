@@ -14,6 +14,7 @@ pub(in crate::app) enum SettingsSection {
 pub(in crate::app) enum SettingMenu {
     Location,
     Speed,
+    PodcastSpeed,
     AudioDevice,
     AudioQuality,
     Equalizer,
@@ -26,6 +27,8 @@ enum SettingChoice {
     /// `None` lets the account or the IP address decide.
     Location(Option<Location>),
     Speed(PlaybackSpeed),
+    /// `None` follows the general playback speed.
+    PodcastSpeed(Option<PlaybackSpeed>),
     /// `None` follows the system's default output.
     AudioDevice(Option<AudioDevice>),
     AudioQuality(AudioQuality),
@@ -147,6 +150,10 @@ impl Music {
                 .map(SettingChoice::Location)
                 .collect(),
             SettingMenu::Speed => PlaybackSpeed::ALL.map(SettingChoice::Speed).to_vec(),
+            SettingMenu::PodcastSpeed => std::iter::once(None)
+                .chain(PlaybackSpeed::ALL.map(Some))
+                .map(SettingChoice::PodcastSpeed)
+                .collect(),
             SettingMenu::AudioDevice => {
                 // A chosen output that is disconnected stays on the list, as it is used again
                 // once it is back.
@@ -179,6 +186,7 @@ impl Music {
         match menu {
             SettingMenu::Location => SettingChoice::Location(self.library.location),
             SettingMenu::Speed => SettingChoice::Speed(self.library.speed),
+            SettingMenu::PodcastSpeed => SettingChoice::PodcastSpeed(self.library.podcast_speed),
             SettingMenu::AudioDevice => {
                 SettingChoice::AudioDevice(self.library.audio_device.clone())
             }
@@ -194,6 +202,8 @@ impl Music {
             SettingChoice::Location(None) => "Automatic".into(),
             SettingChoice::Location(Some(location)) => location.name.into(),
             SettingChoice::Speed(speed) => format!("{}×", f64::from(*speed)),
+            SettingChoice::PodcastSpeed(None) => "Same as playback speed".into(),
+            SettingChoice::PodcastSpeed(Some(speed)) => format!("{}×", f64::from(*speed)),
             SettingChoice::AudioDevice(None) => "System default".into(),
             SettingChoice::AudioDevice(Some(device))
                 if self.audio_devices.is_empty() || self.audio_device_connected(device) =>
@@ -219,6 +229,7 @@ impl Music {
                 self.apply_content_settings(cx);
             }
             SettingChoice::Speed(speed) => self.set_playback_speed(speed, cx),
+            SettingChoice::PodcastSpeed(speed) => self.set_podcast_speed(speed, cx),
             SettingChoice::AudioDevice(device) => self.set_audio_device(device, cx),
             SettingChoice::AudioQuality(quality) => self.set_audio_quality(quality, cx),
             SettingChoice::Equalizer(equalizer) => self.set_equalizer(equalizer, cx),
@@ -892,6 +903,7 @@ impl Music {
                     .child(self.setting_row("Equalizer", SettingMenu::Equalizer, cx))
                     .child(self.setting_row("Video quality", SettingMenu::VideoQuality, cx))
                     .child(self.setting_row("Playback speed", SettingMenu::Speed, cx))
+                    .child(self.setting_row("Podcast speed", SettingMenu::PodcastSpeed, cx))
                     .child(self.setting_row("Sleep timer", SettingMenu::SleepTimer, cx));
             }
             SettingsSection::Privacy => {

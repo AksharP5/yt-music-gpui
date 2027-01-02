@@ -396,7 +396,7 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
 
     type SelectedIndex = fn(&Music) -> usize;
     check_cache_window(async |mut ui| {
-        let choices: [(_, _, _, _, SelectedIndex); 5] = [
+        let choices: [(_, _, _, _, SelectedIndex); 6] = [
             ("Audio quality", 4, 1, 2, |view| {
                 AudioQuality::ALL
                     .iter()
@@ -421,7 +421,16 @@ fn settings_dropdown_arrows_start_at_the_selected_option() -> anyhow::Result<()>
                     .position(|choice| *choice == view.library.speed)
                     .unwrap()
             }),
-            ("Sleep timer", 8, 0, 7, |view| {
+            ("Podcast speed", 8, 0, 8, |view| {
+                view.library.podcast_speed.map_or(0, |speed| {
+                    PlaybackSpeed::ALL
+                        .iter()
+                        .position(|choice| *choice == speed)
+                        .unwrap()
+                        + 1
+                })
+            }),
+            ("Sleep timer", 9, 0, 7, |view| {
                 SleepChoice::ALL
                     .iter()
                     .position(|choice| *choice == view.sleep_choice())
@@ -649,13 +658,14 @@ fn open_playback_choices_follow_the_field_on_resize() -> anyhow::Result<()> {
         });
         ui.key("escape").await;
         ui.key("tab").await;
+        ui.key("tab").await;
         ui.update(|_, window, _| window.resize(size(px(616.), px(480.))));
         ui.frame().await;
         ui.frame().await;
         ui.update(|view, window, _| {
             assert_eq!(window.viewport_size(), size(px(616.), px(480.)));
             let pane = &view.overlay_scroll;
-            let timer = pane.bounds_for_item(5).unwrap() + pane.offset();
+            let timer = pane.bounds_for_item(6).unwrap() + pane.offset();
             assert!(
                 timer.is_contained_within(&pane.bounds()),
                 "Sleep timer must stay visible after tiling"

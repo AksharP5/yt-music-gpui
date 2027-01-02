@@ -248,13 +248,14 @@ impl Music {
             .audio_device
             .as_ref()
             .map(|device| device.name.clone());
+        let initial_speed = library.speed_for(library.queue.current());
         let (player, player_startup_error) = match start_player(PlayerOptions {
             credentials: None,
             check_account_at_startup,
             initial_quality: library.quality,
             initial_video: library.video.then_some(library.video_quality),
             volume: library.effective_volume(),
-            speed: library.speed,
+            speed: initial_speed,
             equalizer: library.equalizer,
             audio_device: active_audio_device.clone(),
             captions: library.captions,
@@ -611,6 +612,7 @@ impl Music {
             seekable: false,
             captions_track: None,
             live_track: None,
+            applied_speed: initial_speed,
             video: None,
             video_release: None,
             screen_awake: None,
