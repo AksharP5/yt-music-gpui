@@ -8,6 +8,7 @@ use super::*;
 pub(in crate::app) enum SongAction {
     Episode,
     Chapters,
+    ResetProgress,
     Show,
     Mix,
     PlayNext,
@@ -50,6 +51,8 @@ pub(in crate::app) struct MenuPlace<'a> {
     pub editable: bool,
     pub move_up: bool,
     pub move_down: bool,
+    /// Whether a podcast episode has saved or current playback progress to clear.
+    pub has_progress: bool,
     /// The current browse page's id, so menus skip links back to the same page.
     pub current_page: Option<&'a str>,
 }
@@ -97,6 +100,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
             episode.is_some_and(|episode| !episode.chapters.is_empty()),
             Chapters,
         ),
+        playable(episode.is_some() && place.has_progress, ResetProgress),
         playable(episode.is_none(), Mix),
         playable(true, PlayNext),
         playable(true, AddToQueue),
@@ -136,6 +140,7 @@ impl SongAction {
         match self {
             Self::Episode => ("menu-episode", "Episode details"),
             Self::Chapters => ("menu-chapters", "Chapters"),
+            Self::ResetProgress => ("menu-reset-progress", "Reset progress"),
             Self::Show => ("menu-show", "Go to podcast"),
             Self::Mix => ("menu-radio", "Start mix"),
             Self::PlayNext => ("menu-next", "Play next"),
@@ -221,6 +226,7 @@ impl SongMenu {
                 }
             }
             Chapters => view.open_overlay(Overlay::Chapters(Box::new(track.clone())), window, cx),
+            ResetProgress => view.reset_episode_progress(track, cx),
             Mix => view.play_track(track.mix(), cx),
             PlayNext => {
                 let kind = if track.details.episode.is_some() {
@@ -378,6 +384,14 @@ impl Music {
             }
             false
         });
+        let has_progress = track.details.episode.is_some()
+            && (self.library.positions.get(&self.listening_scope(), &track) > 0.
+                || (self
+                    .library
+                    .queue
+                    .current()
+                    .is_some_and(|current| current.id == track.id)
+                    && self.seek_position() >= 1.));
         let actions = song_actions(
             &track,
             MenuPlace {
@@ -394,6 +408,7 @@ impl Music {
                 editable: playlist.is_some(),
                 move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
                 move_down: playlist.as_ref().is_some_and(|row| row.moves[1].is_some()),
+                has_progress,
                 current_page,
             },
         );
@@ -649,6 +664,29 @@ mod tests {
                 }
             ),
             [PlayNext, AddToQueue, SaveToPlaylist, Share]
+        );
+        // Saved progress adds Reset progress for episodes, never for songs.
+        assert_eq!(
+            song_actions(
+                &episode,
+                MenuPlace {
+                    page_row: true,
+                    has_progress: true,
+                    current_page: Some("MPSPshow"),
+                    ..Default::default()
+                }
+            ),
+            [ResetProgress, PlayNext, AddToQueue, SaveToPlaylist, Share]
+        );
+        assert!(
+            !song_actions(
+                &song("TUVcZfQe-Kw"),
+                MenuPlace {
+                    has_progress: true,
+                    ..Default::default()
+                }
+            )
+            .contains(&ResetProgress)
         );
         // Song on its own artist page omits Like (on row hover) and Go to artist.
         let mut top_song = song("TUVcZfQe-Kw");

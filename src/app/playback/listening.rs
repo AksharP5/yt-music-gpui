@@ -521,6 +521,67 @@ impl Music {
         }
         true
     }
+
+    /// Clears a podcast episode's saved resume progress so it starts from 0:00 again.
+    pub(in crate::app) fn reset_episode_progress(&mut self, track: &Track, cx: &mut Context<Self>) {
+        if track.details.episode.is_none() {
+            return;
+        }
+        let is_current = self
+            .library
+            .queue
+            .current()
+            .is_some_and(|current| current.id == track.id);
+        if is_current && self.active_id.is_some() && !self.plays_live() {
+            self.seek_current(0., cx);
+        }
+        let duration = transport::track_duration(
+            track,
+            is_current
+                .then_some(self.measured_duration.as_ref())
+                .flatten(),
+        );
+        let scope = self.listening_scope();
+        let bookmark_changed = self
+            .library
+            .positions
+            .set(&scope, track, 0., duration, true);
+        if self
+            .listening
+            .restored
+            .as_ref()
+            .is_some_and(|restored| restored.track_id == track.id)
+        {
+            self.listening.restored = None;
+        }
+        let last_cleared = self
+            .library
+            .last_position
+            .as_ref()
+            .is_some_and(|saved| saved.track_id == track.id);
+        if last_cleared {
+            self.library.last_position = None;
+        }
+        if let Some(active) = &mut self.listening.active
+            && active.track.id == track.id
+        {
+            active.position = 0.;
+        }
+        if is_current && self.active_id.is_none() {
+            self.position = 0.;
+        }
+        if (bookmark_changed || last_cleared)
+            && let Some(store) = &self.store
+        {
+            store.save_positions_after_input(&self.library);
+        }
+        if is_current {
+            self.notify_playback(cx);
+        } else {
+            self.prepare_upcoming();
+        }
+        self.show_toast("Episode progress reset", cx);
+    }
 }
 
 #[cfg(test)]

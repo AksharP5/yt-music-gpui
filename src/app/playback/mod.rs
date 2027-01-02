@@ -1002,7 +1002,7 @@ impl Music {
         }
     }
 
-    fn prepare_upcoming(&mut self) {
+    pub(super) fn prepare_upcoming(&mut self) {
         if self.player.is_none() {
             return;
         }
