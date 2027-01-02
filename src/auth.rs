@@ -1204,11 +1204,7 @@ fn page_config(page: impl Read) -> Result<Value> {
 /// Where an explicit sign-in request led.
 pub enum BrowserHandoff {
     Opened(BrowserProfile),
-    /// Windows' default browser can't be read, but another installed one can.
-    #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only Windows offers another browser")
-    )]
+    /// The default browser can't be read, but another installed one can.
     Offer(BrowserOffer),
 }
 
@@ -1217,11 +1213,7 @@ pub enum BrowserHandoff {
 pub struct BrowserOffer {
     pub browser: String,
     pub reason: String,
-    /// The ProgID that opens links in this browser.
-    #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only Windows offers another browser")
-    )]
+    /// What opens links in this browser: a desktop entry, bundle identifier or ProgID.
     handler: String,
 }
 
@@ -1235,12 +1227,78 @@ const FIREFOX_DESKTOPS: [&str; 3] = [
 impl BrowserProfile {
     /// Opens the configured profile for an explicit sign-in request.
     /// That request authorizes reading its session when the user returns.
+    /// `chosen` is the browser the user accepted instead of the default.
     #[cfg(unix)]
-    pub fn open(operation: &Operation, _: Option<&BrowserOffer>) -> Result<BrowserHandoff> {
-        Self::open_default(operation).map(BrowserHandoff::Opened)
+    pub fn open(operation: &Operation, chosen: Option<&BrowserOffer>) -> Result<BrowserHandoff> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Resolved {
+            Offer(BrowserOffer),
+            Readable(BrowserProfile),
+        }
+        ensure!(ACCOUNT_LOGIN_ENABLED, "Account connection is unavailable");
+        #[cfg(target_os = "linux")]
+        ensure!(
+            Path::new("/usr/bin/secret-tool").is_file(),
+            "Account connection requires the desktop OS keyring"
+        );
+        let browser = match chosen {
+            Some(offer) => offer.handler.clone(),
+            None => default_browser(operation)?,
+        };
+        #[cfg(target_os = "linux")]
+        if chosen.is_some() || FIREFOX_DESKTOPS.contains(&browser.as_str()) {
+            // The same desktop entry must determine the profile and open the URI.
+            let profile = browser_helper(
+                "open",
+                &[browser.as_ref(), ORIGIN.as_ref()],
+                None,
+                operation,
+            )?;
+            ensure!(!operation.is_cancelled(), "Account connection cancelled");
+            return serde_json::from_slice(&profile)
+                .map(BrowserHandoff::Opened)
+                .context("Could not identify the browser profile");
+        }
+        #[cfg(target_os = "macos")]
+        let installed = installed_browsers();
+        // The helper finds these itself from their desktop entries.
+        #[cfg(target_os = "linux")]
+        let installed = Vec::<String>::new();
+        let browsers: Vec<_> = std::iter::once(&browser)
+            .chain(&installed)
+            .map(OsStr::new)
+            .collect();
+        let resolved =
+            serde_json::from_slice(&browser_helper("profile", &browsers, None, operation)?)
+                .context("Could not identify the default browser profile")?;
+        ensure!(!operation.is_cancelled(), "Account connection cancelled");
+        let profile = match resolved {
+            Resolved::Offer(offer) => return Ok(BrowserHandoff::Offer(offer)),
+            Resolved::Readable(profile) => profile,
+        };
+        // The opener reuses the normal browser. It is user-owned and must outlive us.
+        #[cfg(target_os = "macos")]
+        let mut opener = {
+            let mut opener = Command::new("/usr/bin/open");
+            opener.args(["-b", &browser]);
+            opener
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut opener = Command::new("/usr/bin/xdg-open");
+        let mut opener = opener
+            .arg(ORIGIN)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not open your browser")?;
+        thread::spawn(move || {
+            let _ = opener.wait();
+        });
+        Ok(BrowserHandoff::Opened(profile))
     }
 
-    /// On Windows, `chosen` is the browser the user accepted instead of the default.
     #[cfg(windows)]
     pub fn open(operation: &Operation, chosen: Option<&BrowserOffer>) -> Result<BrowserHandoff> {
         #[derive(Deserialize)]
@@ -1276,54 +1334,6 @@ impl BrowserProfile {
             }
             Resolved::Offer(offer) => Ok(BrowserHandoff::Offer(offer)),
         }
-    }
-
-    #[cfg(unix)]
-    fn open_default(operation: &Operation) -> Result<Self> {
-        ensure!(ACCOUNT_LOGIN_ENABLED, "Account connection is unavailable");
-        #[cfg(target_os = "linux")]
-        ensure!(
-            Path::new("/usr/bin/secret-tool").is_file(),
-            "Account connection requires the desktop OS keyring"
-        );
-        let desktop = default_browser(operation)?;
-        #[cfg(target_os = "linux")]
-        if FIREFOX_DESKTOPS.contains(&desktop.as_str()) {
-            // The same desktop entry must determine the profile and open the URI.
-            let profile = browser_helper(
-                "open-firefox",
-                &[desktop.as_ref(), ORIGIN.as_ref()],
-                None,
-                operation,
-            )?;
-            ensure!(!operation.is_cancelled(), "Account connection cancelled");
-            return serde_json::from_slice(&profile)
-                .context("Could not identify the default Firefox profile");
-        }
-        let profile = serde_json::from_slice(&browser_helper(
-            "profile",
-            &[desktop.as_ref()],
-            None,
-            operation,
-        )?)
-        .context("Could not identify the default browser profile")?;
-        ensure!(!operation.is_cancelled(), "Account connection cancelled");
-        // The opener reuses the normal browser. It is user-owned and must outlive us.
-        #[cfg(target_os = "macos")]
-        let opener = "/usr/bin/open";
-        #[cfg(not(target_os = "macos"))]
-        let opener = "/usr/bin/xdg-open";
-        let mut opener = Command::new(opener)
-            .arg(ORIGIN)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("Could not open your default browser")?;
-        thread::spawn(move || {
-            let _ = opener.wait();
-        });
-        Ok(profile)
     }
 
     /// Read the named profile after consent, including refresh of its confirmed account.
@@ -1429,6 +1439,22 @@ pub(crate) fn until_cancelled<T: Send + 'static>(
 }
 
 /// The bundle identifier of the app that opens web links.
+/// Every app that opens web pages, as bundle identifiers.
+#[cfg(target_os = "macos")]
+fn installed_browsers() -> Vec<String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSBundle, NSString, NSURL};
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(ORIGIN)) else {
+        return Vec::new();
+    };
+    NSWorkspace::sharedWorkspace()
+        .URLsForApplicationsToOpenURL(&url)
+        .iter()
+        .filter_map(|app| NSBundle::bundleWithURL(&app)?.bundleIdentifier())
+        .map(|identifier| identifier.to_string())
+        .collect()
+}
+
 #[cfg(target_os = "macos")]
 fn default_browser(_: &Operation) -> Result<String> {
     use objc2_app_kit::NSWorkspace;
@@ -1727,6 +1753,12 @@ mod tests {
                 .to_string()
                 .starts_with("Sign-in requires XDG_RUNTIME_DIR to be RAM-backed")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn safari_is_among_the_installed_browsers() {
+        assert!(installed_browsers().contains(&"com.apple.Safari".to_owned()));
     }
 
     #[cfg(unix)]

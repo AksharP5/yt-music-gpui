@@ -80,13 +80,17 @@ UNKNOWN_BROWSER = "Your default browser isn't supported for sign-in."
 OTHER_BROWSER = " Sign in to YouTube Music in Firefox or Zen, then try again."
 IN_USE = ("{browser} keeps its sign-in locked while it's open. "
           "Close every {browser} window, then try again.")
-UNSUPPORTED = ("Your default browser is not supported for sign-in. Close this dialog to keep listening, "
-               "or change your default browser before trying again.\n\n"
-               "Supported browsers: " + (
-                   "Zen, Firefox, Chromium, Google Chrome, Brave" if sys.platform == "darwin" else
-                   "Zen, Firefox, LibreWolf, Chromium, Google Chrome, Brave, Vivaldi, Microsoft Edge"
-               ) + ", Helium and Ardia.")
+UNSUPPORTED = UNKNOWN_BROWSER + " Sign in to YouTube Music in one of these, then try again: " + (
+    "Zen, Firefox, Chromium, Google Chrome, Brave" if sys.platform == "darwin" else
+    "Zen, Firefox, LibreWolf, Chromium, Google Chrome, Brave, Vivaldi, Microsoft Edge"
+) + ", Helium or Ardia."
 FIREFOX_APP = "org.mozilla.firefox"
+LINUX_FIREFOX = ("firefox.desktop", "firefox-esr.desktop", f"{FIREFOX_APP}.desktop")
+ZEN_FLATPAK = "app.zen_browser.zen.desktop"
+ZEN = ("zen.desktop", "zen-browser.desktop")
+LIBREWOLF = ("librewolf.desktop", "io.gitlab.librewolf-community.desktop")
+LINUX_BROWSERS = (*LINUX_FIREFOX, *ZEN, ZEN_FLATPAK, *LIBREWOLF, *SNAPS,
+                  *(desktop for desktops, _, _ in CHROMIUM.values() for desktop in desktops))
 NATIVE_FIREFOX = (
     "/usr/bin/firefox",
     "/usr/lib/firefox/firefox",
@@ -109,18 +113,39 @@ UNSUPPORTED_FIREFOX_FLATPAK = (
 )
 
 
+def browser_profile(desktop: str, installed: list[str], home: Path, config: Path) -> dict:
+    """Resolve the default browser's profile. When it can't be read, name an installed browser that can."""
+    try:
+        return default_profile(desktop, home, config)
+    except Unreadable:
+        linux = sys.platform == "linux"
+        for handler in LINUX_BROWSERS if linux else installed:
+            try:
+                if linux:
+                    _, GLib, app = linux_app(handler)
+                    profile = linux_profile(GLib, app, handler, home, config)
+                else:
+                    profile = default_profile(handler, home, config)
+            except (ValueError, OSError, AttributeError, TypeError, configparser.Error):
+                continue
+            return offer(handler, profile["browser"], UNKNOWN_BROWSER)
+        raise
+
+
+def offer(handler: str, browser: str, reason: object) -> dict:
+    return {"handler": handler, "browser": browser,
+            "reason": f"{reason} You can sign in with {browser} instead."}
+
+
 def default_profile(desktop, home, config):
     if sys.platform == "darwin":
         return macos_profile(desktop, home / "Library/Application Support")
-    if desktop == "app.zen_browser.zen.desktop":
+    if desktop == ZEN_FLATPAK:
         # Flatpak's --persist=.zen maps the profile root into the app's data directory.
         return firefox_profile("Zen", (home / ".var/app/app.zen_browser.zen/.zen",))
-    if (
-        desktop in ("zen.desktop", "zen-browser.desktop")
-        or is_generated_aur_zen_launcher(desktop, home)
-    ):
+    if desktop in ZEN or is_generated_aur_zen_launcher(desktop, home):
         return firefox_profile("Zen", (config / "zen", home / ".zen"))
-    if desktop in ("librewolf.desktop", "io.gitlab.librewolf-community.desktop"):
+    if desktop in LIBREWOLF:
         app = app_config(desktop, home, config)
         # Flatpak's --persist=.librewolf keeps the folder of earlier versions in the app's data directory.
         earlier = home if app == config else app.parent
@@ -135,7 +160,7 @@ def default_profile(desktop, home, config):
             if browser == "Ardia":
                 root = ardia_root(home, root)
             return chromium_profile(browser, root)
-    raise ValueError(UNSUPPORTED)
+    raise Unreadable(UNSUPPORTED)
 
 
 def app_config(desktop: str, home: Path, config: Path) -> Path:
@@ -175,10 +200,29 @@ def ardia_root(home: Path, earlier: Path) -> Path:
     return data_home(home) / "ardia-gpui/Chromium"
 
 
-def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict:
-    """Validate the default profile, then open the URI with the resolved Firefox entry."""
-    if desktop not in ("firefox.desktop", "firefox-esr.desktop", f"{FIREFOX_APP}.desktop"):
-        raise ValueError(UNSUPPORTED_FIREFOX)
+def open_linux_browser(desktop: str, uri: str, home: Path, config: Path) -> dict:
+    """Validate the browser's profile, then open the URI with the same desktop entry."""
+    Gio, GLib, app = linux_app(desktop)
+    profile = linux_profile(GLib, app, desktop, home, config)
+    # Keep the browser's output out of the account helper's JSON response.
+    context = Gio.AppLaunchContext()
+    flags = GLib.SpawnFlags.STDOUT_TO_DEV_NULL | GLib.SpawnFlags.STDERR_TO_DEV_NULL
+    try:
+        launched = app.launch_uris_as_manager([uri], context, flags, None, None, None, None)
+    except GLib.Error as error:
+        raise ValueError(f"Could not open {profile['browser']}: {error.message}") from error
+    if not launched:
+        raise ValueError(f"Could not open {profile['browser']}.")
+    return profile
+
+
+def linux_profile(GLib, app, desktop: str, home: Path, config: Path) -> dict:
+    if desktop in LINUX_FIREFOX:
+        return linux_firefox_profile(GLib, app, desktop, home, config)
+    return default_profile(desktop, home, config)
+
+
+def linux_app(desktop: str):
     try:
         import gi
 
@@ -195,7 +239,7 @@ def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict
             desktop_info = GioUnix.DesktopAppInfo
     except (ImportError, ValueError, AttributeError) as error:
         raise ValueError(
-            "Firefox sign-in requires the system Python GObject bindings (PyGObject) and GIO."
+            "Sign-in with this browser requires the system Python GObject bindings (PyGObject) and GIO."
         ) from error
 
     try:
@@ -204,7 +248,11 @@ def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict
         # PyGObject can raise instead of returning None for a missing entry.
         app = None
     if app is None or app.get_is_hidden():
-        raise ValueError("The default Firefox launcher is missing or hidden. Set it again and retry.")
+        raise ValueError("The browser's launcher is missing or hidden. Set your default browser again and retry.")
+    return Gio, GLib, app
+
+
+def linux_firefox_profile(GLib, app, desktop: str, home: Path, config: Path) -> dict:
     flatpak = firefox_launcher(app, desktop)
     if not os.environ.get("HOME") or not home.is_absolute() or any(
         os.environ.get(key)
@@ -227,17 +275,6 @@ def open_linux_firefox(desktop: str, uri: str, home: Path, config: Path) -> dict
     profile = firefox_profile("Firefox", (root,))
     if flatpak and not Path(profile["path"]).is_relative_to(root.resolve()):
         raise ValueError(UNSUPPORTED_FIREFOX_FLATPAK)
-
-    # Keep the browser's output out of the account helper's JSON response.
-    context = Gio.AppLaunchContext()
-    flags = GLib.SpawnFlags.STDOUT_TO_DEV_NULL | GLib.SpawnFlags.STDERR_TO_DEV_NULL
-    try:
-        launched = app.launch_uris_as_manager([uri], context, flags, None, None, None, None)
-    except GLib.Error as error:
-        raise ValueError(f"Could not open Firefox: {error.message}") from error
-    if not launched:
-        raise ValueError("Could not open Firefox.")
-
     return profile
 
 
@@ -366,7 +403,7 @@ def is_generated_aur_zen_launcher(desktop: str, home: Path) -> bool:
 def macos_profile(bundle, support):
     # Safari keeps its cookies where only apps with Full Disk Access can read them.
     if bundle not in MACOS:
-        raise ValueError(UNSUPPORTED)
+        raise Unreadable(UNSUPPORTED)
     browser, directory = MACOS[bundle]
     if browser in FIREFOX:
         return firefox_profile(browser, (support / directory,))
@@ -390,8 +427,7 @@ def windows_browser(chosen=""):
                 browser = windows_profile(handler)["browser"]
             except (ValueError, OSError, AttributeError, TypeError, configparser.Error):
                 continue
-            return {"handler": handler, "browser": browser,
-                    "reason": f"{error} You can sign in with {browser} instead."}
+            return offer(handler, browser, error)
         raise ValueError(f"{error}{OTHER_BROWSER}") from None
 
 
@@ -900,10 +936,11 @@ def main():
             result = windows_browser(*arguments)
         elif mode == "profile":
             home = Path.home()
-            result = default_profile(*arguments, home, config_home(home))
-        elif mode == "open-firefox" and sys.platform == "linux":
+            desktop, *installed = arguments
+            result = browser_profile(desktop, installed, home, config_home(home))
+        elif mode == "open" and sys.platform == "linux":
             home = Path.home()
-            result = open_linux_firefox(*arguments, home, config_home(home))
+            result = open_linux_browser(*arguments, home, config_home(home))
         elif mode == "cookies":
             # exec resets Linux's dumpable flag, so set it before reading cookies here.
             if sys.platform == "linux" and ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE

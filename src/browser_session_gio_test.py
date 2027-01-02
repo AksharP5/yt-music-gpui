@@ -89,7 +89,7 @@ class FirefoxGioTest(unittest.TestCase):
                 output = subprocess.run(
                     [
                         sys.executable, "-I", "-B", "-c", RUN_HELPER, str(SOURCE),
-                        str(paths["native"]), str(paths["flatpak"]), "open-firefox", DESKTOP, URI,
+                        str(paths["native"]), str(paths["flatpak"]), "open", DESKTOP, URI,
                     ],
                     capture_output=True,
                     text=True,
