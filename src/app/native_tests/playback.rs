@@ -4950,6 +4950,60 @@ fn reset_episode_progress_clears_bookmark_and_snaps_stopped_seek_bar() -> Result
 }
 
 #[test]
+#[cfg(unix)]
+#[ignore = "requires an isolated native window; tests player bar speed indicator and reset"]
+fn speed_indicator_redraws_player_bar_and_resets_music_or_podcast_speed() -> Result<()> {
+    use crate::player::PlaybackSpeed;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            super::isolate_playback(view);
+            win.resize(size(px(1200.), px(700.)));
+            let mut tracks = continuation_page(0..2, None).tracks();
+            tracks[1].details.episode = Some(Box::default());
+            view.library.queue.replace(tracks, 0);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            cx.notify();
+        });
+        ui.frame().await;
+        let before = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+
+        // Changing music speed redraws the player bar and reset returns it to 1x.
+        ui.update(|view, _, cx| {
+            view.set_playback_speed(PlaybackSpeed::try_from(1.25).unwrap(), cx);
+        });
+        ui.frame().await;
+        let after_speed = ui.update(|view, _, cx| view.player_bar.read(cx).renders);
+        assert!(
+            after_speed > before,
+            "changing speed must redraw player bar"
+        );
+
+        // On a podcast episode while music speed is 1.25x, reset pins podcast speed to 1x without altering music speed.
+        ui.update(|view, _, cx| {
+            view.library.queue.select(1);
+            view.set_podcast_speed(Some(PlaybackSpeed::try_from(1.75).unwrap()), cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, cx| {
+            view.reset_playback_speed(cx);
+            assert_eq!(view.library.speed, PlaybackSpeed::try_from(1.25).unwrap());
+            assert_eq!(view.library.podcast_speed, Some(PlaybackSpeed::default()));
+        });
+
+        // Back on a song, reset brings music speed back to 1x.
+        ui.update(|view, _, cx| {
+            view.library.queue.select(0);
+            view.reset_playback_speed(cx);
+            assert_eq!(view.library.speed, PlaybackSpeed::default());
+        });
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native window; records player commands without loading media"]
 fn queued_songs_with_videos_start_as_the_chosen_kind() -> Result<()> {

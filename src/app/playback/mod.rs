@@ -1089,6 +1089,9 @@ impl Music {
         self.sync_playback_speed();
         self.save_controls_after_input();
         self.publish_desktop();
+        if self.player_bar_shown {
+            self.player_bar.update(cx, |_, cx| cx.notify());
+        }
         if self.error.is_some()
             || matches!(
                 self.overlay_kind(),
@@ -1096,6 +1099,21 @@ impl Music {
             )
         {
             cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn reset_playback_speed(&mut self, cx: &mut Context<Self>) {
+        if self.plays_live() {
+            return;
+        }
+        let normal = PlaybackSpeed::default();
+        if self.playing_episode() {
+            let next = (self.library.speed != normal).then_some(normal);
+            self.set_podcast_speed(next, cx);
+            self.show_toast("Podcast speed 1×", cx);
+        } else {
+            self.set_playback_speed(normal, cx);
+            self.show_toast("Playback speed 1×", cx);
         }
     }
 
