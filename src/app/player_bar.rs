@@ -976,6 +976,9 @@ impl Music {
                             )
                             .child(next)
                             .when(!narrow, |d| {
+                                let speed = self.playback_speed();
+                                let custom_speed =
+                                    !transport.live && speed != PlaybackSpeed::default();
                                 d.child(if transport.live {
                                     div().ml(px(8.)).text_size(px(14.)).child("Live")
                                 } else {
@@ -985,6 +988,32 @@ impl Music {
                                             clock(elapsed_seconds(position)),
                                             clock(transport.duration)
                                         ),
+                                    )
+                                })
+                                .when(custom_speed, |d| {
+                                    let speed_label = format!("{}×", f64::from(speed));
+                                    d.child(
+                                        div()
+                                            .id("playback-speed-indicator")
+                                            .role(Role::Button)
+                                            .aria_label(format!(
+                                                "Playback speed {speed_label}, reset to 1×"
+                                            ))
+                                            .icon_keyboard_control()
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .rounded(px(4.))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .cursor_pointer()
+                                            .hover(|d| d.bg(hover_fill()))
+                                            .hint("Reset speed to 1×", theme)
+                                            .child(speed_label)
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                cx.stop_propagation();
+                                                view.reset_playback_speed(cx);
+                                            })),
                                     )
                                 })
                             })

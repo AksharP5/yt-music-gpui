@@ -7219,18 +7219,19 @@ fn targeted_repaints_isolate_volume_seek_hover_scroll_keys_and_toast() -> Result
                     music.desktop_event(Event::Rate(speed), cx);
                 });
                 ui.frame().await;
-                assert_eq!(
-                    ui.update(counts), after_pos,
-                    "changing speed outside Settings redrew Liked Music"
-                );
+                let after_speed = ui.update(counts);
+                assert_eq!(after_speed.1, after_pos.1, "changing speed outside Settings redrew Liked Music");
+                assert_eq!(after_speed.2, after_pos.2, "changing speed outside Settings redrew header");
+                assert_eq!(after_speed.3, after_pos.3, "changing speed outside Settings redrew sidebar");
+                assert!(after_speed.4 > after_pos.4, "changing speed must redraw the player bar");
 
                 ui.update(|music, _, cx| {
                     music.desktop_event(Event::LoopStatus(Repeat::All), cx);
                 });
                 ui.frame().await;
                 let after_repeat = ui.update(counts);
-                assert_eq!(after_repeat.1, after_pos.1, "changing repeat redrew Liked Music");
-                assert!(after_repeat.4 > after_pos.4, "repeat must redraw the player bar");
+                assert_eq!(after_repeat.1, after_speed.1, "changing repeat redrew Liked Music");
+                assert!(after_repeat.4 > after_speed.4, "repeat must redraw the player bar");
 
                 // Mute changes the speaker icon. With no visible slider, other levels look alike.
                 ui.update(|music, _, cx| music.desktop_event(Event::Volume(52.), cx));
