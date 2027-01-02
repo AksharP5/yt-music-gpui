@@ -133,17 +133,18 @@ impl ListeningState {
         measured_duration: Option<&(String, f64)>,
         resume_at: f64,
         completed: bool,
+        live: bool,
     ) -> Option<FinishedListening> {
         self.resume_candidate = None;
         let mut active = self.active.take()?;
         let duration = transport::track_duration(&active.track, measured_duration);
-        library.last_position = if completed {
+        library.last_position = if completed || live {
             None
         } else {
             active.queue_position(resume_at, duration)
         };
-        let bookmark_changed =
-            library
+        let bookmark_changed = !live
+            && library
                 .positions
                 .set(&active.scope, &active.track, resume_at, duration, completed);
         Some(FinishedListening {
@@ -312,13 +313,14 @@ impl Music {
             active.checkpoint = Instant::now();
             let duration =
                 transport::track_duration(&active.track, self.measured_duration.as_ref());
-            let bookmark_changed = self.library.positions.set(
-                &active.scope,
-                &active.track,
-                active.position,
-                duration,
-                false,
-            );
+            let bookmark_changed = !live
+                && self.library.positions.set(
+                    &active.scope,
+                    &active.track,
+                    active.position,
+                    duration,
+                    false,
+                );
             // Songs have no episode bookmark. Keep the queue position on
             // pause and seek without writing periodically during a song.
             let save_position = match checkpoint {
@@ -397,13 +399,15 @@ impl Music {
     }
 
     pub(in crate::app) fn finish_listening_at(&mut self, completed: bool, resume_at: f64) {
+        let live = self.plays_live();
         let finished = self.listening.finish(
             &mut self.library,
             self.measured_duration.as_ref(),
             resume_at,
             completed,
+            live,
         );
-        if self.plays_live() {
+        if live {
             self.library.last_position = None;
         }
         let Some(finished) = finished else {
@@ -628,7 +632,7 @@ mod tests {
         listen(&mut listening, 50., 51., t0);
         assert_eq!(take(&mut listening), None);
         let finished = listening
-            .finish(&mut Library::default(), None, 51., false)
+            .finish(&mut Library::default(), None, 51., false, false)
             .unwrap();
         assert!(!finished.bookmark_changed);
         assert!(finished.report.is_none());
@@ -717,7 +721,9 @@ mod tests {
         };
 
         // The interrupted stream's final position can be ahead of its last sample.
-        let finished = listening.finish(&mut library, None, 67., false).unwrap();
+        let finished = listening
+            .finish(&mut library, None, 67., false, false)
+            .unwrap();
         let (_, report) = finished
             .report
             .expect("accumulated watchtime must be flushed on playback failure");
@@ -751,7 +757,7 @@ mod tests {
         );
 
         // Quitting calls finish(false); with active cleared, it must not clobber the seeked spot.
-        let on_quit = listening.finish(&mut library, None, 20., false);
+        let on_quit = listening.finish(&mut library, None, 20., false, false);
         assert!(on_quit.is_none());
         assert_eq!(
             library.last_position,
@@ -767,5 +773,31 @@ mod tests {
         assert_eq!(position, 0.);
         assert!(synced.is_none());
         assert_eq!(listening.restored_position(Some(&song)), Some(0.));
+    }
+
+    #[test]
+    fn live_podcast_episodes_do_not_save_resume_bookmarks() {
+        let mut episode = track("livepod0001", None);
+        episode.details.episode = Some(Box::default());
+        let mut library = Library::default();
+        let mut listening = ListeningState {
+            active: Some(ActiveListening {
+                track: episode.clone(),
+                scope: "guest".into(),
+                playback_id: 1,
+                position: 600.,
+                time: ListeningTime::default(),
+                reporting: Reporting::Off,
+                checkpoint: Instant::now(),
+            }),
+            ..ListeningState::default()
+        };
+
+        let finished = listening
+            .finish(&mut library, None, 600., false, true)
+            .unwrap();
+        assert!(!finished.bookmark_changed);
+        assert_eq!(library.last_position, None);
+        assert_eq!(library.positions.get("guest", &episode), 0.);
     }
 }
