@@ -2765,6 +2765,20 @@ fn the_player_media_pauses_on_a_click_and_fills_the_screen_on_a_double_click() -
                 view.video_fullscreen = VideoFullscreen::Off;
             });
         }
+
+        ui.click(video, gpui::MouseButton::Left);
+        ui.update(|view, _, _| {
+            assert!(view.playback.is_paused());
+            let clicked = view.media_clicked.as_mut().unwrap();
+            *clicked -= Duration::from_secs(5);
+        });
+        ui.second_click(video);
+        ui.update(|view, _, _| {
+            assert!(
+                view.playback.is_paused() && view.video_fullscreen == VideoFullscreen::Off,
+                "The video's last click was too long ago to be the first of this double-click"
+            );
+        });
     })
 }
 

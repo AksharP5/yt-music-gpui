@@ -301,7 +301,7 @@ pub struct Music {
     video_error: Option<video::VideoError>,
     /// Whether the last click was on the player's video or cover, so a second one is a
     /// double click on it.
-    media_clicked: bool,
+    media_clicked: Option<Instant>,
     active_id: Option<u64>,
     interruption_retry: Option<(u64, f64)>,
     outage: Option<Outage>,
