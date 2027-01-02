@@ -194,6 +194,14 @@ pub(in crate::app) fn stacked_wheel(
                 if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                     return;
                 }
+                // The page stays live under a More menu, which takes the wheel itself.
+                let menu_open = music.upgrade().is_some_and(|music| {
+                    let overlay = music.read(cx).overlay_kind();
+                    overlay.is_some_and(Overlay::leaves_page_live)
+                });
+                if menu_open {
+                    return;
+                }
                 let delta = event.delta.pixel_delta(window.line_height());
                 // Sideways moves belong to the tab strip and Related's carousels.
                 if delta.y.abs() <= delta.x.abs() {
