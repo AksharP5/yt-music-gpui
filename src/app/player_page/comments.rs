@@ -1486,12 +1486,23 @@ impl Music {
                 )
             })
             .collect::<Vec<_>>();
-        let menu = matches!(self.overlay_kind(), Some(Overlay::CommentSort));
+        let rows = state.list.clone();
+        let mut menu = matches!(self.overlay_kind(), Some(Overlay::CommentSort));
+        if menu && rows.logical_scroll_top().item_ix > 0 {
+            menu = false;
+            cx.defer_in(window, |view, window, cx| {
+                if let Some(overlay) = &mut view.overlay
+                    && matches!(overlay.kind, Overlay::CommentSort)
+                {
+                    overlay.opener = None;
+                    view.close_overlay(window, cx);
+                }
+            });
+        }
         if !menu {
             self.clear_video_cover_slot(VideoCoverSlot::CommentSort, window);
         }
         let sort_bounds = state.sort_bounds.clone();
-        let rows = state.list.clone();
         let timer_fired = state.image_timer_fired.clone();
         self.scroll_areas.page = Some(Scroller::List(rows.clone()));
         let option_focus = sorts
@@ -1708,6 +1719,8 @@ impl Music {
                             .child(count),
                     )
                     .when(sortable, |header| {
+                        let owner = matches!(self.overlay_kind(), Some(Overlay::CommentSort))
+                            .then(|| cx.weak_entity());
                         header.child(
                             div()
                                 .id("comment-sort")
@@ -1720,7 +1733,27 @@ impl Music {
                                 .top(px(-2.))
                                 .child(
                                     canvas(
-                                        move |bounds, _, _| measured_sort.set(bounds),
+                                        move |bounds, window, cx| {
+                                            measured_sort.set(bounds);
+                                            if let Some(owner) = &owner
+                                                && !window.content_mask().bounds.intersects(&bounds)
+                                            {
+                                                let owner = owner.clone();
+                                                window.defer(cx, move |window, cx| {
+                                                    let _ = owner.update(cx, |view, cx| {
+                                                        if let Some(overlay) = &mut view.overlay
+                                                            && matches!(
+                                                                overlay.kind,
+                                                                Overlay::CommentSort
+                                                            )
+                                                        {
+                                                            overlay.opener = None;
+                                                            view.close_overlay(window, cx);
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                        },
                                         |_, _, _, _| {},
                                     )
                                     .absolute()
@@ -3261,6 +3294,25 @@ mod tests {
             window
                 .update(cx, |music, _, _| {
                     assert!(matches!(music.overlay_kind(), Some(Overlay::CommentSort)));
+                })
+                .unwrap();
+            window
+                .update(cx, |music, _, cx| {
+                    music.player_page.comments.list.scroll_to(gpui::ListOffset {
+                        item_ix: 1,
+                        offset_in_item: px(0.),
+                    });
+                    cx.notify();
+                })
+                .unwrap();
+            wait_for_presented_frame(window, cx).await;
+            wait_for_presented_frame(window, cx).await;
+            window
+                .update(cx, |music, _, _| {
+                    assert!(
+                        music.overlay_kind().is_none(),
+                        "scrolling the comments header off screen must close the sort menu"
+                    );
                 })
                 .unwrap();
         })
