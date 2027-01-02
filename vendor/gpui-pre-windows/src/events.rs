@@ -31,6 +31,9 @@ pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
+/// Where the pointer counts as being while it is off a window.
+const OUTSIDE: Point<Pixels> = point(px(-1.), px(-1.));
+
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
 /// because the coordination is inherently cross-window: while window A is
@@ -397,6 +400,7 @@ impl WindowsWindowInner {
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
+        self.unhover();
         if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
             callback(false);
             self.state
@@ -406,6 +410,29 @@ impl WindowsWindowInner {
         }
 
         Some(0)
+    }
+
+    /// Puts the pointer off the window as it leaves. GPUI tests hover at the last position it was
+    /// given, and the exit has none, so something would stay lit. A pinch of nothing carries the
+    /// position without counting as use of the mouse, which would hide the keyboard's focus ring.
+    fn unhover(&self) {
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return;
+        };
+        let position = self.state.mouse_position.replace(OUTSIDE);
+        let modifiers = current_modifiers();
+        func(PlatformInput::Pinch(PinchEvent {
+            position: OUTSIDE,
+            delta: 0.,
+            modifiers,
+            phase: TouchPhase::Moved,
+        }));
+        func(PlatformInput::MouseExited(MouseExitEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }));
+        self.state.callbacks.input.set(Some(func));
     }
 
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
