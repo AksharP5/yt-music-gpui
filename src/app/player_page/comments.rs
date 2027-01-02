@@ -31,6 +31,8 @@ enum Control {
     SortOption(usize),
     Compose,
     Author(usize),
+    /// One of a comment's links, counted from its start.
+    Link(usize, usize),
     Read(usize),
     Like(usize),
     Dislike(usize),
@@ -175,6 +177,11 @@ impl Entry {
     fn has_replies(&self) -> bool {
         self.thread.replies.is_some() || !self.replies.is_empty()
     }
+
+    /// Only the first lines of the text show, above "Read more".
+    fn cut(&self) -> bool {
+        self.long && !self.expanded
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +229,17 @@ fn diff_rows(
 
 fn draft_controls(row: usize, target: Target) -> [(usize, Control); 3] {
     [Control::Write, Control::Cancel, Control::Post].map(|control| (row, control(target)))
+}
+
+/// Like the web, a timestamp is a link only while the song it names plays.
+fn shown_links<'a>(
+    comment: &'a Comment,
+    track: &'a str,
+) -> impl Iterator<Item = &'a (std::ops::Range<usize>, CommentLink)> {
+    comment.links.iter().filter(move |(_, link)| match link {
+        CommentLink::Web(_) | CommentLink::YouTube(_) => true,
+        CommentLink::Timestamp { video_id, .. } => video_id == track,
+    })
 }
 
 fn prune_focus<V>(focus: &mut HashMap<Control, V>, controls: &[(usize, Control)]) {
@@ -386,6 +404,11 @@ impl State {
                     let toolbar = &comment.toolbar;
                     if comment.channel.is_some() {
                         self.controls.push((row, Control::Author(index)));
+                    }
+                    if !entry.cut() {
+                        let links = shown_links(comment, &self.track).count();
+                        self.controls
+                            .extend((0..links).map(|link| (row, Control::Link(index, link))));
                     }
                     if entry.long {
                         self.controls.push((row, Control::Read(index)));
@@ -2076,31 +2099,26 @@ impl Music {
         }
     }
 
-    /// Like the web, a timestamp seeks only while its song plays, YouTube links play here and
-    /// other links open in the browser.
+    /// Timestamps seek, YouTube links play here and other links open in the browser. Tab reaches
+    /// them once the whole text shows.
     fn comment_text(
-        &self,
+        &mut self,
         index: usize,
-        text: String,
-        links: Vec<(std::ops::Range<usize>, CommentLink)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = self.library.queue.current().map(|track| track.id.as_str());
-        let links: Vec<_> = links
-            .into_iter()
-            .filter(|(_, link)| match link {
-                CommentLink::Web(_) | CommentLink::YouTube(_) => true,
-                CommentLink::Timestamp { video_id, .. } => Some(video_id.as_str()) == current,
-            })
-            .collect();
-        let comments = &self.player_page.comments;
+        let comments = &mut self.player_page.comments;
+        let entry = &comments.entries[index];
+        let cut = entry.cut();
+        let comment = &entry.thread.comment;
+        let links: Vec<_> = shown_links(comment, &comments.track).cloned().collect();
+        let text = SharedString::from(comment.text.clone());
         let text = match comments.measured_width {
             Some(panel) => {
-                let width = comment_text_width(panel, comments.entries[index].depth);
-                BrokenText::new(text.into(), &sized_style(14., window), width, window)
+                let width = comment_text_width(panel, entry.depth);
+                BrokenText::new(text, &sized_style(14., window), width, window)
             }
-            None => BrokenText::unbroken(text.into()),
+            None => BrokenText::unbroken(text),
         };
         if links.is_empty() {
             return text!(id = ("comment-text", index), text.text).into_any_element();
@@ -2120,33 +2138,37 @@ impl Music {
         #[cfg(all(test, unix))]
         crate::app::native_tests::keyboard::observe_comment_text(text.layout(), cx);
         let music = cx.weak_entity();
-        primary_text_links(
+        let follow = move |link: &CommentLink, cx: &mut App| match link {
+            CommentLink::Web(url) => cx.open_url(url.as_str()),
+            CommentLink::YouTube(link) => {
+                let _ = music.update(cx, |view, cx| view.follow_link(link.clone(), cx));
+            }
+            CommentLink::Timestamp { video_id, seconds } => {
+                let _ = music.update(cx, |view, cx| {
+                    if view
+                        .library
+                        .queue
+                        .current()
+                        .is_some_and(|track| &track.id == video_id)
+                    {
+                        view.play_from_timestamp(None, f64::from(*seconds), cx);
+                    }
+                });
+            }
+        };
+        let focus = (0..if cut { 0 } else { links.len() })
+            .map(|link| comments.handle(Control::Link(index, link), cx))
+            .collect();
+        keyboard_text_links(
             ("comment-text", index),
             text,
+            spoken,
             links,
-            move |link, cx| match link {
-                CommentLink::Web(url) => cx.open_url(url.as_str()),
-                CommentLink::YouTube(link) => {
-                    let _ = music.update(cx, |view, cx| view.follow_link(link.clone(), cx));
-                }
-                CommentLink::Timestamp { video_id, seconds } => {
-                    let _ = music.update(cx, |view, cx| {
-                        if view
-                            .library
-                            .queue
-                            .current()
-                            .is_some_and(|track| &track.id == video_id)
-                        {
-                            view.play_from_timestamp(None, f64::from(*seconds), cx);
-                        }
-                    });
-                }
-            },
+            focus,
+            follow,
             window,
             cx,
         )
-        .spoken(spoken)
-        .into_any_element()
     }
 
     fn comment_reply_toggle(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -2279,6 +2301,7 @@ impl Music {
         let open = entry.replies_open;
         let has_replies = entry.has_replies();
         let long = entry.long;
+        let cut = entry.cut();
         let read_focus = long.then(|| self.player_page.comments.handle(Control::Read(index), cx));
         let toggle = (has_replies && !open).then(|| {
             let anchor = self
@@ -2306,7 +2329,7 @@ impl Music {
             .comment_editor(Target::Reply(index), window, cx)
             .map(|editor| div().mt(px(8.)).child(editor));
         let guides = self.comment_guides(Row::Comment(index));
-        let text = self.comment_text(index, comment.text, comment.links, window, cx);
+        let text = self.comment_text(index, window, cx);
         let art = self.art(
             comment.avatar.as_deref(),
             if depth == 0 { 36. } else { 24. },
@@ -2375,9 +2398,7 @@ impl Music {
                         div()
                             .whitespace_normal()
                             .hanging_space(14.)
-                            .when(long && !expanded, |text| {
-                                text.max_h(px(80.)).overflow_hidden()
-                            })
+                            .when(cut, |text| text.max_h(px(80.)).overflow_hidden())
                             .child(text),
                     )
                     .when(long, |body| {
@@ -2396,6 +2417,7 @@ impl Music {
                                     let state = &mut view.player_page.comments;
                                     if Rc::ptr_eq(&state.generation, &generation) {
                                         state.entries[index].expanded = !expanded;
+                                        state.rebuild_controls();
                                         state.list.remeasure();
                                         cx.notify();
                                     }
@@ -2737,6 +2759,18 @@ mod tests {
                     window.update(cx, |music, _, _| {
                         ensure!(music.position == 188., "the timestamp did not seek: {}", music.position);
                         ensure!(music.library.queue.current().is_some_and(|song| song.id == "fJ9rUzIMcZQ"));
+                        Ok(())
+                    })??;
+                    window.update(cx, |music, window, cx| {
+                        music.position = 0.;
+                        music.player_page.comments.focus_control(Control::Author(0), window, cx);
+                    })?;
+                    wait_for_presented_frame(window, cx).await;
+                    for name in ["tab", "enter"] {
+                        key(window, cx, name).await;
+                    }
+                    window.update(cx, |music, _, _| {
+                        ensure!(music.position == 188., "Tab and Enter did not follow the timestamp: {}", music.position);
                         Ok(())
                     })??;
                     Ok(())

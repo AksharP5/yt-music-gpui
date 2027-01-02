@@ -4411,7 +4411,7 @@ fn the_playing_song_in_related_pauses_and_resumes_in_place() -> Result<()> {
 
 #[test]
 #[ignore = "requires an isolated native window"]
-fn a_long_biography_in_related_opens_and_closes_on_click() -> Result<()> {
+fn a_long_biography_in_related_opens_on_click_and_tab_reaches_its_link() -> Result<()> {
     super::navigation::check_cache_window(async |mut ui| {
         resize_for_render(&mut ui, (1240., 700.), |music, _, cx| {
             super::isolate_playback(music);
@@ -4424,12 +4424,14 @@ fn a_long_biography_in_related_opens_and_closes_on_click() -> Result<()> {
             });
             music.player_open = true;
             music.select_player_tab(PlayerTab::Related, cx);
+            let description = "A biography of some length. ".repeat(80) + "https://example.com";
+            let link = description.len() - 19..description.len();
             let related = crate::catalog::Page {
                 about: Some(crate::catalog::DescriptionSection {
                     title: "About the artist".into(),
                     subheader: None,
-                    description: "A biography of some length. ".repeat(20),
-                    links: Vec::new(),
+                    description,
+                    links: vec![(link, "https://example.com".parse().unwrap())],
                     footer: None,
                 }),
                 ..Default::default()
@@ -4447,6 +4449,14 @@ fn a_long_biography_in_related_opens_and_closes_on_click() -> Result<()> {
             let height = about(&mut ui).size.height;
             assert_eq!(height > closed.size.height, open);
         }
+        ui.click(closed.center(), gpui::MouseButton::Left);
+        ui.frame().await;
+        key(ui.window, ui.cx, "tab").await;
+        ui.frame().await;
+        assert!(
+            about(&mut ui).top() < closed.top(),
+            "Tab scrolls to the link at the end"
+        );
     })
 }
 
