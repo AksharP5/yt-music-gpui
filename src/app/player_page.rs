@@ -1150,6 +1150,8 @@ impl Music {
             .items_start()
             .child(
                 div()
+                    // In a narrow window this sits on the cover, which a click would also pause.
+                    .block_mouse_except_scroll()
                     .p(px(4.))
                     .rounded_full()
                     .bg(theme.panel)

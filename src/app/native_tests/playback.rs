@@ -2783,6 +2783,44 @@ fn the_player_media_pauses_on_a_click_and_fills_the_screen_on_a_double_click() -
 }
 
 #[test]
+#[ignore = "requires an isolated native window; records player commands without loading media"]
+fn choosing_song_or_video_over_the_cover_leaves_it_playing() -> Result<()> {
+    use crate::{player::record_play_requests, watch::WatchMode};
+    use gpui::{point, px, size};
+
+    super::navigation::check_cache_window(async |mut ui| {
+        let (player, _requests) = record_play_requests();
+        ui.update(|view, window, cx| {
+            super::isolate_playback(view);
+            window.resize(size(px(920.), px(640.)));
+            view.account = None;
+            view.player = Some(player);
+            let mut track = continuation_page(0..1, None).tracks().remove(0);
+            track.details.wide_thumbnail = true;
+            view.library.queue.replace(vec![track], 0);
+            view.library.autoplay = false;
+            view.library.video = true;
+            view.toggle_player_page(cx);
+            view.play_current_at(None, false, WatchMode::Details, cx);
+        });
+        ui.frame().await;
+        // The choices stay above the video, in the same place as over the cover.
+        let choices = ui.update(|view, _, _| {
+            let video = view.player_page.video_bounds.get().unwrap();
+            point(video.center().x, video.top() - px(30.))
+        });
+        for (video, x) in [(false, -30.), (false, -30.), (true, 30.)] {
+            ui.click(choices + point(px(x), px(0.)), gpui::MouseButton::Left);
+            ui.frame().await;
+            ui.update(|view, _, _| {
+                assert_eq!(view.library.video, video);
+                assert!(!view.playback.is_paused());
+            });
+        }
+    })
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic playback only"]
 fn seek_drag_does_not_seek_a_replacement_song() -> Result<()> {
