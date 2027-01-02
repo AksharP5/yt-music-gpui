@@ -566,6 +566,11 @@ pub(in crate::app) fn preload_rows<'a>(
     }
 }
 
+/// The More button of the song in a page's row.
+pub(in crate::app) fn track_menu(row: u64) -> ElementId {
+    ("track-menu", row).into()
+}
+
 impl Music {
     pub(super) fn preload_list_covers(&mut self, visible: std::ops::Range<usize>, window: &Window) {
         let grouped = self.grouped_rows();
@@ -2658,7 +2663,7 @@ impl Music {
                 style == RowStyle::Search && track.details.episode.is_none(),
             )
         };
-        let menu_id = ("track-menu", row_id).into();
+        let menu_id = track_menu(row_id);
         let show_controls = row_focused || hovered || self.open_menu_anchor(&menu_id).is_some();
         let table_controls = song_table && style == RowStyle::ArtistTable;
         let narrow = page.tier == Tier::Narrow;
