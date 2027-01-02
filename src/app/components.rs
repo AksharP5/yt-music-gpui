@@ -496,6 +496,18 @@ impl<K: Clone + Eq + std::hash::Hash> VirtualListFocus<K> {
             .retain(|key, handle| is_visible(key) || handle.is_focused(window));
     }
 
+    /// Follows controls that moved. One without a new key is gone.
+    pub(in crate::app) fn rekey(&mut self, key: impl Fn(K) -> Option<K>) {
+        self.handles = std::mem::take(&mut self.handles)
+            .into_iter()
+            .filter_map(|(old, handle)| Some((key(old)?, handle)))
+            .collect();
+        self.revealing = self
+            .revealing
+            .take()
+            .and_then(|(old, pending)| Some((key(old)?, pending)));
+    }
+
     pub(in crate::app) fn focused(&self, window: &Window) -> Option<K> {
         self.handles
             .iter()
@@ -1194,10 +1206,16 @@ impl Element for HintPlacement {
 /// window title.
 pub(crate) fn left_to_right(text: impl Into<SharedString>) -> SharedString {
     let text = text.into();
-    match ltr_mark(&text) {
-        "" => text,
-        mark => format!("{mark}{text}").into(),
+    if !reads_right_to_left(&text) {
+        return text;
     }
+    format!("{}{}", ltr_mark(&text), parts_in_order(&text)).into()
+}
+
+/// Keeps the parts of a byline in order. A number after a Hebrew or Arabic name joins it, which
+/// takes "54M views" apart, so a mark ends each part.
+pub(in crate::app) fn parts_in_order(text: &str) -> String {
+    text.replace(" • ", "\u{200E} • ")
 }
 
 /// The left-to-right mark that text needs in front, if any. See [`left_to_right`].
@@ -2267,6 +2285,14 @@ mod tests {
             "Digits don't set a direction, so the Arabic after them does"
         );
         assert_eq!(left_to_right("Mazzika - مزيكا").as_ref(), "Mazzika - مزيكا");
+
+        let byline = left_to_right("Video • ששון • 54M views");
+        let bidi = unicode_bidi::BidiInfo::new(&byline, None);
+        assert_eq!(
+            bidi.reorder_line(&bidi.paragraphs[0], 0..byline.len())
+                .replace('\u{200E}', ""),
+            "Video • ןושש • 54M views"
+        );
     }
 
     #[test]

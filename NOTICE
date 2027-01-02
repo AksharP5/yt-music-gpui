@@ -4,7 +4,9 @@ keymaps, input method edits and initial window transparency.
 The gpui-pre-wgpu 0.3.13 renderer is modified to sample enlarged images
 within their own texture atlas tiles, share GPU pipelines across windows
 and load system fonts on first use.
-All three are copyright Zed Industries and licensed under the Apache License 2.0
+The gpui-pre-windows 0.3.13 text system is modified to draw Hebrew and
+Arabic from right to left.
+All four are copyright Zed Industries and licensed under the Apache License 2.0
 in LICENSE-APACHE.
 
 native/viewporter-protocol.c and native/viewporter-client-protocol.h are
