@@ -36,6 +36,7 @@ struct StagedUpdate {
     bundle: PathBuf,
 }
 
+/// Locked while a copy is being made, so quitting waits for it instead of leaving it half done.
 static STAGED: Mutex<Option<StagedUpdate>> = Mutex::new(None);
 
 pub fn install_release(version: Version) -> Result<()> {
@@ -48,15 +49,7 @@ pub fn install_release(version: Version) -> Result<()> {
         enforce_allowlist: true,
         verify_provenance: &verify_provenance_native,
     };
-    let staged = install_bundle(&bundle, version, &source)?;
-    let earlier = STAGED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .replace(StagedUpdate { staged, bundle });
-    if let Some(earlier) = earlier {
-        let _ = fs::remove_dir_all(earlier.staged);
-    }
-    Ok(())
+    install_bundle(&bundle, version, &source)
 }
 
 /// Says why this Mac can't install updates in-app, so the app offers the release page instead.
@@ -124,8 +117,8 @@ fn remove_leftovers(leftovers: Vec<Leftover>) {
     }
 }
 
-/// Returns the verified new app, copied into a hidden folder beside `bundle`.
-fn install_bundle(bundle: &Path, version: Version, source: &ReleaseSource<'_>) -> Result<PathBuf> {
+/// Downloads and verifies the new app, then stages it to replace `bundle` as the app quits.
+fn install_bundle(bundle: &Path, version: Version, source: &ReleaseSource<'_>) -> Result<()> {
     let stage = tempfile::Builder::new()
         .prefix("yt-music-update-")
         .tempdir()
@@ -133,7 +126,21 @@ fn install_bundle(bundle: &Path, version: Version, source: &ReleaseSource<'_>) -
     fs::set_permissions(stage.path(), fs::Permissions::from_mode(0o700))?;
     let dmg_name = format!("yt-music-gpui-{version}-aarch64-macos.dmg");
     source.download_verified(stage.path(), version, &dmg_name, MAX_DMG_DOWNLOAD_BYTES)?;
-    stage_app(&stage.path().join(&dmg_name), stage.path(), bundle, version)
+    stage_for_quit(&stage.path().join(&dmg_name), stage.path(), bundle, version)
+}
+
+fn stage_for_quit(dmg: &Path, stage: &Path, bundle: &Path, version: Version) -> Result<()> {
+    let mut waiting = STAGED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let update = StagedUpdate {
+        staged: stage_app(dmg, stage, bundle, version)?,
+        bundle: bundle.to_path_buf(),
+    };
+    if let Some(earlier) = waiting.replace(update) {
+        let _ = fs::remove_dir_all(earlier.staged);
+    }
+    Ok(())
 }
 
 fn stage_app(dmg: &Path, stage: &Path, bundle: &Path, version: Version) -> Result<PathBuf> {
@@ -483,6 +490,27 @@ mod tests {
     }
 
     #[test]
+    fn quitting_while_the_new_version_is_copied_waits_and_installs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("Applications");
+        let bundle = bundle_in(&apps, "0.2.54");
+        let stage = tempfile::tempdir().unwrap();
+        let dmg = disk_image_of("0.2.55", stage.path());
+        let version = Version::parse_semver("0.2.55").unwrap();
+
+        std::thread::scope(|scope| {
+            let staging = scope.spawn(|| stage_for_quit(&dmg, stage.path(), &bundle, version));
+            while !stage.path().join("mount").exists() {
+                std::thread::yield_now();
+            }
+            finish_staged_update();
+            assert!(version_of(&bundle).contains("0.2.55"));
+            staging.join().unwrap().unwrap();
+        });
+        assert_eq!(unfinished_update(&leftover_updates(&bundle), version), None);
+    }
+
+    #[test]
     fn a_failed_swap_keeps_the_old_app_and_is_reported_on_the_next_launch() {
         let dir = tempfile::tempdir().unwrap();
         let apps = dir.path().join("Applications");
@@ -687,8 +715,8 @@ mod tests {
             verify_provenance: &verify_provenance_native,
         };
         let version = Version::parse_semver("0.2.55").unwrap();
-        let staged = install_bundle(&bundle, version, &source).unwrap();
-        swap(&staged, &bundle).unwrap();
+        install_bundle(&bundle, version, &source).unwrap();
+        finish_staged_update();
         assert!(bundle.join("Contents/Resources").is_dir());
     }
 }

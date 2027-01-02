@@ -339,12 +339,6 @@ fn main() {
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         #[cfg(target_os = "macos")]
         app_menu::init(cx);
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        cx.on_app_quit(|_| {
-            updates::finish_staged_update();
-            async {}
-        })
-        .detach();
         if let Err(error) = shutdown_on_signal(cx) {
             eprintln!("Could not install shutdown signal handlers: {error}");
             std::process::exit(1);
