@@ -18,6 +18,8 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Back 1s", "SHIFT + h or CTRL + SHIFT + left arrow"),
             ("Shuffle queue", "s"),
             ("Toggle repeat", "r"),
+            ("Increase playback speed", ">"),
+            ("Decrease playback speed", "<"),
         ],
     ),
     (
@@ -650,6 +652,8 @@ impl Music {
             ("m", false) => self.toggle_mute(cx),
             ("r", false) => self.cycle_repeat(cx),
             ("s", false) => self.shuffle_queue(cx),
+            (">", _) | (".", true) => self.step_playback_speed(true, cx),
+            ("<", _) | (",", true) => self.step_playback_speed(false, cx),
             _ => return false,
         }
         true
@@ -660,6 +664,21 @@ impl Music {
 mod tests {
     use super::{GoChord, GoTo};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn playback_speed_steps_through_presets_and_clamps_at_ends() {
+        use crate::player::PlaybackSpeed;
+
+        let mut speed = PlaybackSpeed::default();
+        for expected in [1.25, 1.5, 1.75, 2., 2.] {
+            speed = speed.step(true);
+            assert_eq!(f64::from(speed), expected);
+        }
+        for expected in [1.75, 1.5, 1.25, 1., 0.75, 0.5, 0.25, 0.25] {
+            speed = speed.step(false);
+            assert_eq!(f64::from(speed), expected);
+        }
+    }
 
     #[test]
     fn readme_tables_match_the_shortcut_sheet() {

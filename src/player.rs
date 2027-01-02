@@ -66,6 +66,21 @@ impl PlaybackSpeed {
         Self(1.75),
         Self(2.),
     ];
+
+    pub fn step(self, faster: bool) -> Self {
+        if faster {
+            Self::ALL
+                .into_iter()
+                .find(|speed| speed.0 > self.0 + 1e-6)
+                .unwrap_or(Self::ALL[Self::ALL.len() - 1])
+        } else {
+            Self::ALL
+                .into_iter()
+                .rev()
+                .find(|speed| speed.0 < self.0 - 1e-6)
+                .unwrap_or(Self::ALL[0])
+        }
+    }
 }
 
 impl Default for PlaybackSpeed {
