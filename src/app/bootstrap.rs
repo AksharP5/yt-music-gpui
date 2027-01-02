@@ -359,7 +359,7 @@ impl Music {
                 let scheduled_ref = scheduled_window.clone();
                 let updated = Self::update_with_window(&view, cx, |view, mut window, cx| {
                     let mut batch_targets = window::ArtworkTargets::default();
-                    let mut failed = Vec::new();
+                    let mut failed = HashMap::<_, Vec<_>>::new();
                     for item in
                         std::iter::once(first).chain(std::iter::from_fn(|| loaded.try_recv().ok()))
                     {
@@ -370,15 +370,18 @@ impl Music {
                                 window.as_deref(),
                                 cx,
                             ));
-                        } else if view.artwork.should_retry(&item) {
-                            failed.push((item.url().to_owned(), item.is_wash()));
+                        } else if let Some(delay) = view.artwork.retry_in(&item) {
+                            failed
+                                .entry(delay)
+                                .or_default()
+                                .push((item.url().to_owned(), item.is_wash()));
                         }
                         for old in view.artwork.insert(item) {
                             cx.drop_image(old, window.as_deref_mut());
                         }
                     }
-                    if !failed.is_empty() {
-                        Self::redraw_to_retry_artwork(failed, cx);
+                    for (delay, covers) in failed {
+                        Self::redraw_to_retry_artwork(covers, delay, cx);
                     }
                     if batch_targets.is_empty() {
                         return;

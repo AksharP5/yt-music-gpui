@@ -478,12 +478,11 @@ impl Music {
     /// Nothing else redraws a still page, so covers that failed would stay blank.
     pub(in crate::app) fn redraw_to_retry_artwork(
         failed: Vec<(String, bool)>,
+        delay: Duration,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(crate::artwork::RETRY_DELAY)
-                .await;
+            cx.background_executor().timer(delay).await;
             let _ = Self::update_with_window(&view, cx, |view, window, cx| {
                 let mut targets = ArtworkTargets::default();
                 for (url, is_wash) in failed {
