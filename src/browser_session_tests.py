@@ -385,6 +385,8 @@ class LinuxLauncherTests(unittest.TestCase):
             "com.google.Chrome": ("Google Chrome", "google-chrome"),
             "com.brave.Browser": ("Brave", "BraveSoftware/Brave-Browser"),
             "org.chromium.Chromium": ("Chromium", "chromium"),
+            "com.microsoft.Edge": ("Microsoft Edge", "microsoft-edge"),
+            "com.vivaldi.Vivaldi": ("Vivaldi", "vivaldi"),
         }
         snaps = {
             "chromium_chromium": ("Chromium", "snap/chromium/common/chromium"),
@@ -417,6 +419,14 @@ class LinuxLauncherTests(unittest.TestCase):
                 "Firefox",
                 lambda: helper["default_profile"]("firefox_firefox.desktop", self.home, self.config),
             )
+            app = "io.gitlab.librewolf-community"
+            (shared / f"applications/{app}.desktop").write_text(f"[Desktop Entry]\nX-Flatpak={app}\n")
+            for name, config in (("librewolf", self.config), (app, self.home / ".var/app" / app / "config")):
+                self._check_profile_states(
+                    config / "librewolf/librewolf",
+                    "LibreWolf",
+                    lambda: helper["default_profile"](f"{name}.desktop", self.home, self.config),
+                )
 
     def test_ardia_prefers_an_existing_linux_profile_over_the_new_gpui_layout(self) -> None:
         os.environ["XDG_DATA_HOME"] = str(self.home / "data")
