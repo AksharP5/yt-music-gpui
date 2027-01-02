@@ -222,7 +222,7 @@ impl Music {
                                 .ml(px(if compact { 8. } else { 9. }))
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .one_line()
                                 .text_size(px(16.))
                                 .line_height(px(22.))
                                 .child(count),

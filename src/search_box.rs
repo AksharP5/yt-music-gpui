@@ -1,7 +1,7 @@
 use crate::{
     app::{
-        ColumnWidths, HEADER_HEIGHT, Hinted, KeyboardControl, icon, keep_menu_focus, left_to_right,
-        whole_play_count, without_play_count,
+        ColumnWidths, HEADER_HEIGHT, Hinted, KeyboardControl, OneLine, icon, keep_menu_focus,
+        left_to_right, whole_play_count, without_play_count,
     },
     auth::{self, Session},
     catalog::{Catalog, CreditRun, Item, Rating, Track},
@@ -817,7 +817,7 @@ impl SearchBox {
                             .min_w_0()
                             .pl(px(5.))
                             .pr(px(16.))
-                            .truncate()
+                            .one_line()
                             .text_color(dim)
                             .child(text),
                     )
@@ -934,7 +934,7 @@ impl SearchBox {
                             .gap(px(3.))
                             .child(
                                 div()
-                                    .truncate()
+                                    .one_line()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .child(left_to_right(title)),
@@ -953,7 +953,7 @@ impl SearchBox {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .truncate()
+                                                        .one_line()
                                                         .child(left_to_right(subtitle.clone())),
                                                 ),
                                             })
@@ -961,7 +961,7 @@ impl SearchBox {
                                         match byline {
                                             Some(byline) => line.child(byline),
                                             None => line
-                                                .truncate()
+                                                .one_line()
                                                 .child(left_to_right(subtitle.clone())),
                                         }
                                     }
@@ -1042,7 +1042,7 @@ impl SearchBox {
                     .id(("suggestion-byline", position))
                     .map(|span| {
                         if order + 1 == runs.len() {
-                            span.min_w_0().truncate()
+                            span.min_w_0().one_line()
                         } else {
                             span.flex_shrink_0()
                         }

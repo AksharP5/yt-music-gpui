@@ -1,3 +1,6 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+disallowed-methods = [
+    { path = "gpui::Styled::truncate", reason = "it also cuts off the marks below Arabic letters; use `OneLine::one_line`" },
+]

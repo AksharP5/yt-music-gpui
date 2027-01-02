@@ -649,7 +649,7 @@ fn entry_lines(
     let subtitle_text = full_text(
         div()
             .id("byline")
-            .truncate()
+            .one_line()
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(theme.muted)
@@ -682,7 +682,7 @@ fn entry_lines(
         .child(full_text(
             div()
                 .id("title")
-                .truncate()
+                .one_line()
                 .text_size(px(14.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)

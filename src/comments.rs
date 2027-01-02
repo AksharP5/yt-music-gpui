@@ -4,7 +4,7 @@
 use crate::{
     auth::Session,
     catalog::{
-        BrowseLink, Catalog, Continuation, entries, external_url, find, link_start,
+        BrowseLink, Catalog, Continuation, PastedLink, entries, external_url, find, link_start,
         preformatted_text, text, thumbnail,
     },
 };
@@ -20,6 +20,8 @@ pub enum CommentLink {
         video_id: String,
         seconds: u32,
     },
+    /// A YouTube link, which the web plays in place of the song.
+    YouTube(String),
 }
 
 /// Where a comment control leads. YouTube sends guests to sign in, and an account a token
@@ -531,11 +533,15 @@ fn composer(simplebox: &Value) -> Option<Composer> {
 }
 
 fn comment_link(label: &str, command: &Value) -> Option<CommentLink> {
+    let label = label.trim_end();
     if label.is_empty() || label.contains(['\n', '\r']) {
         return None;
     }
     if let Some(url) = command.pointer("/urlEndpoint/url") {
         return external_url(url).map(CommentLink::Web);
+    }
+    if PastedLink::parse(label).is_some() {
+        return Some(CommentLink::YouTube(label.to_owned()));
     }
     let watch = command.get("watchEndpoint")?;
     Some(CommentLink::Timestamp {
@@ -676,14 +682,16 @@ mod tests {
         let mut response = fixture("initial");
         response["frameworkUpdates"]["entityBatchUpdate"]["mutations"][1]["payload"]["commentEntityPayload"]
             ["properties"]["content"] = json!({
-            "content": "🤘🏼 3:08 the operatic part, more at https://example.com/live and a link to 4:10",
+            "content": "🤘🏼 3:08 the operatic part, more at https://example.com/live and a link to 4:10 or https://youtu.be/P0rCiKggBHI\r",
             "commandRuns": [
                 {"startIndex": 5, "length": 4, "onTap": {"innertubeCommand": {
                     "watchEndpoint": {"videoId": "fJ9rUzIMcZQ", "startTimeSeconds": 188}}}},
                 {"startIndex": 37, "length": 24, "onTap": {"innertubeCommand": {
                     "urlEndpoint": {"url": "https://example.com/live"}}}},
                 {"startIndex": 76, "length": 4, "onTap": {"innertubeCommand": {
-                    "watchEndpoint": {"videoId": "another-vid"}}}}
+                    "watchEndpoint": {"videoId": "another-vid"}}}},
+                {"startIndex": 84, "length": 29, "onTap": {"innertubeCommand": {
+                    "watchEndpoint": {"videoId": "P0rCiKggBHI"}}}}
             ]
         });
         let mut legacy = fixture("continuation");
@@ -716,6 +724,10 @@ mod tests {
                 (
                     "https://example.com/live".to_owned(),
                     CommentLink::Web("https://example.com/live".parse().unwrap())
+                ),
+                (
+                    "https://youtu.be/P0rCiKggBHI\r".to_owned(),
+                    CommentLink::YouTube("https://youtu.be/P0rCiKggBHI".into())
                 ),
             ]
         );

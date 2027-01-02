@@ -297,3 +297,30 @@ pub(super) fn end_with_ellipsis(
         }
     }
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use gpui::{FontRun, font, px};
+
+    #[test]
+    fn hebrew_is_drawn_from_right_to_left() {
+        let text_system = gpui_platform::current_platform(false).text_system();
+        let font_id = text_system.font_id(&font("Segoe UI")).unwrap();
+        for (text, seen) in [
+            ("2024 שלום", vec![11, 9, 7, 5, 4, 0, 1, 2, 3]),
+            ("ab שלום", vec![0, 1, 2, 9, 7, 5, 3]),
+        ] {
+            let run = FontRun {
+                len: text.len(),
+                font_id,
+            };
+            let line = text_system.layout_line(text, px(16.), &[run]);
+            let glyphs = line.runs.iter().flat_map(|run| &run.glyphs);
+            let (order, edges): (Vec<_>, Vec<_>) =
+                glyphs.map(|glyph| (glyph.index, glyph.position.x)).unzip();
+            assert_eq!(order, seen, "{text}");
+            assert!(edges.is_sorted(), "{text}: {edges:?}");
+            assert!(edges.iter().all(|edge| (px(0.)..line.width).contains(edge)));
+        }
+    }
+}

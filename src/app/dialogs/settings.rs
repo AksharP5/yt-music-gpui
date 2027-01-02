@@ -681,7 +681,7 @@ impl Music {
                         .absolute()
                         .inset_0(),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(value))
+                    .child(div().flex_1().min_w_0().one_line().child(value))
                     .child(icon("back", 24., self.theme.muted).with_transformation(
                         Transformation::rotate(Radians(-std::f32::consts::FRAC_PI_2)),
                     ))
