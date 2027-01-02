@@ -1524,7 +1524,8 @@ fn browser_helper(
         "The Python that comes with the app is missing. Extract the app's whole folder again, then retry.",
     )?;
     let mut command = Command::new(python);
-    command.args(["-I", "-B"]);
+    // Its stderr is the message the user sees.
+    command.args(["-I", "-B", "-W", "ignore"]);
     #[cfg(unix)]
     command.args(["-c", BROWSER_READER]);
     // The script is longer than a Windows command line may be.
