@@ -5658,6 +5658,45 @@ fn removing_upcoming_queue_songs_near_the_end_fetches_autoplay() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires an isolated desktop; no player, synthetic queue"]
+fn dismissing_the_queue_offers_undo_that_restores_the_queue() -> Result<()> {
+    use crate::app::ToastAction;
+
+    super::navigation::check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            view.account = None;
+            view.account_operation = None;
+            let (player, _requests) = crate::player::record_play_requests();
+            view.player = Some(player);
+
+            let songs = crate::app::sync::tests::page(4, false).tracks();
+            view.library.queue.replace(songs, 1);
+            view.library.queue.playing_from = Some("Road trip".into());
+
+            view.dismiss_queue_with_undo(cx);
+            assert!(view.library.queue.tracks.is_empty());
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.text.as_ref()),
+                Some("Queue dismissed")
+            );
+            assert!(matches!(
+                view.toast.as_ref().and_then(|toast| toast.action.as_ref()),
+                Some(ToastAction::RestoreQueue(_))
+            ));
+
+            assert!(view.run_toast_action(cx));
+            assert_eq!(view.library.queue.tracks.len(), 4);
+            assert_eq!(view.library.queue.index, Some(1));
+            assert_eq!(
+                view.library.queue.playing_from.as_deref(),
+                Some("Road trip")
+            );
+            assert!(view.toast.is_none());
+        });
+    })
+}
+
 /// Music goes on after a single, and Up next lists what follows an album as it starts.
 #[test]
 #[ignore = "requires an isolated desktop; no player, synthetic album and autoplay"]

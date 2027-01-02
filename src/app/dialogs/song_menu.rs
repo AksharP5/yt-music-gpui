@@ -19,6 +19,7 @@ pub(in crate::app) enum SongAction {
     MoveUp,
     MoveDown,
     RemoveFromQueue,
+    DismissQueue,
     RemoveFromHistory,
     Album,
     Artist,
@@ -111,6 +112,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         (editable && place.move_up).then_some(MoveUp),
         (editable && place.move_down).then_some(MoveDown),
         playable(place.queued, RemoveFromQueue),
+        playable(place.player, DismissQueue),
         playable(
             place.signed_in && details.remove_history.is_some(),
             RemoveFromHistory,
@@ -149,6 +151,7 @@ impl SongAction {
             Self::MoveUp => ("menu-move-up", "Move up"),
             Self::MoveDown => ("menu-move-down", "Move down"),
             Self::RemoveFromQueue => ("menu-remove-queue", "Remove from queue"),
+            Self::DismissQueue => ("menu-remove-queue", "Dismiss queue"),
             Self::RemoveFromHistory => ("menu-history", "Remove from history"),
             Self::Album => ("menu-album", "Go to album"),
             Self::Artist if track.details.episode.is_some() => ("menu-artist", "Go to creator"),
@@ -281,6 +284,7 @@ impl SongMenu {
                     }
                 }
             }
+            DismissQueue => view.dismiss_queue_with_undo(cx),
             RemoveFromHistory => {
                 view.mutate(
                     Mutation::RemoveHistory {
@@ -487,6 +491,8 @@ mod tests {
                 ..Default::default()
             },
         );
+        assert!(player.contains(&DismissQueue));
+        assert!(!playing.contains(&DismissQueue));
         assert_eq!(
             player[player.len() - 4..],
             [Share, Report, SleepTimer, StatsForNerds]

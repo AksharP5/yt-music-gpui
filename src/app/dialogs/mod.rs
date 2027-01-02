@@ -567,11 +567,12 @@ impl Music {
     }
 
     pub(in crate::app) fn dismiss_order_toast(&mut self, cx: &mut Context<Self>) {
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| matches!(toast.action, Some(ToastAction::RestoreOrder { .. })))
-        {
+        if self.toast.as_ref().is_some_and(|toast| {
+            matches!(
+                toast.action,
+                Some(ToastAction::RestoreOrder { .. } | ToastAction::RestoreQueue(_))
+            )
+        }) {
             self.dismiss_toast(cx);
         }
     }
@@ -618,6 +619,15 @@ impl Music {
                 if self.library.queue.restore_order(&earlier) {
                     self.library.queue.radio_shuffle = radio_shuffle;
                     self.save_shuffle_after(crate::library::INPUT_SAVE_DELAY, cx);
+                    self.notify_playback(cx);
+                }
+                true
+            }
+            ToastAction::RestoreQueue(previous) => {
+                if self.library.queue.tracks.is_empty() {
+                    self.library.queue = *previous;
+                    self.position = 0.;
+                    self.save();
                     self.notify_playback(cx);
                 }
                 true
@@ -2509,6 +2519,7 @@ pub(in crate::app) enum ToastAction {
         earlier: SharedTracks,
         radio_shuffle: Option<RadioShuffle>,
     },
+    RestoreQueue(Box<crate::library::Queue>),
 }
 
 impl ToastAction {
@@ -2516,9 +2527,10 @@ impl ToastAction {
         match self {
             Self::RetryCaptions { .. } => "Retry",
             Self::AddDuplicate { .. } => "Add anyway",
-            Self::UnhideArtist { .. } | Self::RestoreCard { .. } | Self::RestoreOrder { .. } => {
-                "Undo"
-            }
+            Self::UnhideArtist { .. }
+            | Self::RestoreCard { .. }
+            | Self::RestoreOrder { .. }
+            | Self::RestoreQueue(_) => "Undo",
         }
     }
 }
