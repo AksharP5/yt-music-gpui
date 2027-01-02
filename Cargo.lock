@@ -6897,7 +6897,7 @@ dependencies = [
 
 [[package]]
 name = "yt-music-gpui"
-version = "0.2.109"
+version = "0.2.110"
 dependencies = [
  "anyhow",
  "async-channel",
