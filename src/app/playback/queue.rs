@@ -1046,6 +1046,18 @@ impl Music {
         self.notify_playback(cx);
     }
 
+    pub(in crate::app) fn dismiss_queue_with_undo(&mut self, cx: &mut Context<Self>) {
+        let previous = self.library.queue.clone();
+        self.clear_queue(cx);
+        if !previous.tracks.is_empty() {
+            self.show_action_toast(
+                "Queue dismissed",
+                ToastAction::RestoreQueue(Box::new(previous)),
+                cx,
+            );
+        }
+    }
+
     pub(in crate::app) fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
         self.library.autoplay = !self.library.autoplay;
         if self.library.autoplay {
