@@ -195,6 +195,35 @@ fn reopening_while_quitting_waits_for_the_previous_instance_lock() -> Result<()>
 }
 
 #[test]
+#[ignore = "requires a private session bus"]
+fn reopening_while_quitting_recovers_when_mpris_disconnects_mid_call() -> Result<()> {
+    super::isolate()?;
+    let lock = crate::auth::lock_instance()?;
+    let quitting = zbus::blocking::Connection::session()?;
+    quitting.request_name(NAME)?;
+
+    let second = std::thread::spawn(|| crate::wait_for_instance(Startup::Restore, None));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(quitting);
+    drop(lock);
+    let _lock = second.join().unwrap()?.expect("new instance owns the lock");
+    Ok(())
+}
+
+#[test]
+#[ignore = "mutates DBUS_SESSION_BUS_ADDRESS in its own test process"]
+fn reopening_while_quitting_waits_without_a_session_bus() -> Result<()> {
+    super::isolate()?;
+    unsafe { std::env::remove_var("DBUS_SESSION_BUS_ADDRESS") };
+    let lock = crate::auth::lock_instance()?;
+    let second = std::thread::spawn(|| crate::wait_for_instance(Startup::Restore, None));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(lock);
+    let _lock = second.join().unwrap()?.expect("new instance owns the lock");
+    Ok(())
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 #[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
 fn closing_the_window_keeps_playing_and_raise_opens_it_again() -> Result<()> {

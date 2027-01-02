@@ -125,10 +125,12 @@ fn absolute_paths(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
 
 /// A busy lock can mean a window is opening or the previous one is still closing.
 /// Return the lock if we take over, or None if the other window handled the launch.
-#[cfg(any(target_os = "linux", windows))]
 fn wait_for_instance(
     startup: app::Startup,
-    #[cfg_attr(windows, expect(unused_variables, reason = "links open only on Linux"))]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "links open only on Linux")
+    )]
     link: Option<&str>,
 ) -> anyhow::Result<Option<auth::InstanceLock>> {
     use std::time::{Duration, Instant};
@@ -136,21 +138,28 @@ fn wait_for_instance(
     const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
     // An existing window can't honor --connect and might expose a saved account for --guest.
     let activate = startup == app::Startup::Restore;
-    let timeout = if activate {
+    #[cfg(target_os = "linux")]
+    let (bus, bus_error) = if activate {
+        match zbus::blocking::connection::Builder::session()
+            .and_then(|builder| builder.method_timeout(REPLY_TIMEOUT).build())
+        {
+            Ok(bus) => (Some(bus), None),
+            Err(error) => (None, Some(error)),
+        }
+    } else {
+        (None, None)
+    };
+    #[cfg(target_os = "linux")]
+    let can_activate = bus.is_some();
+    #[cfg(target_os = "macos")]
+    let can_activate = activate && has_bundle_identifier();
+    #[cfg(windows)]
+    let can_activate = activate;
+    let timeout = if can_activate {
         // Right after the computer starts, a player can take this long to show its window.
         Duration::from_secs(15)
     } else {
         REPLY_TIMEOUT
-    };
-    #[cfg(target_os = "linux")]
-    let bus = if activate {
-        Some(
-            zbus::blocking::connection::Builder::session()?
-                .method_timeout(REPLY_TIMEOUT)
-                .build()?,
-        )
-    } else {
-        None
     };
     let deadline = Instant::now() + timeout;
     loop {
@@ -164,11 +173,19 @@ fn wait_for_instance(
         if activate && (os::raise_window() || notification_area::show_running()) {
             return Ok(None);
         }
+        #[cfg(target_os = "macos")]
+        if activate && reopen_running() {
+            return Ok(None);
+        }
         std::thread::sleep(Duration::from_millis(50));
         match auth::lock_instance() {
             Ok(lock) => return Ok(Some(lock)),
             Err(error) if auth::instance_running(&error) => {
                 if Instant::now() >= deadline {
+                    #[cfg(target_os = "linux")]
+                    if let Some(error) = bus_error {
+                        return Err(error.into());
+                    }
                     anyhow::bail!(match startup {
                         app::Startup::Restore => "Timed out waiting for the player to respond",
                         app::Startup::Guest => "Quit the player before using --guest",
@@ -179,6 +196,13 @@ fn wait_for_instance(
             Err(error) => return Err(error),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn has_bundle_identifier() -> bool {
+    objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .is_some()
 }
 
 /// Opens the running copy, which may live in another folder, the way Finder would, so it
@@ -278,7 +302,6 @@ fn main() {
     }
     let _instance = match auth::lock_instance() {
         Ok(lock) => lock,
-        #[cfg(any(target_os = "linux", windows))]
         Err(error) if auth::instance_running(&error) => {
             match wait_for_instance(startup, link.as_deref()) {
                 Ok(Some(lock)) => lock,
@@ -287,15 +310,6 @@ fn main() {
                     exit_on_startup_error(&cause.context("YouTube Music is already running"))
                 }
             }
-        }
-        // An existing window can't honor --connect and might expose a saved account for --guest.
-        #[cfg(target_os = "macos")]
-        Err(error)
-            if startup == app::Startup::Restore
-                && auth::instance_running(&error)
-                && reopen_running() =>
-        {
-            return;
         }
         Err(error) => exit_on_startup_error(&error),
     };

@@ -186,6 +186,18 @@ fn prevent_suspend() -> zbus::Result<Connection> {
     Ok(connection)
 }
 
+fn name_has_owner(bus: &Connection, name: &str) -> bool {
+    bus.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "NameHasOwner",
+        &(name,),
+    )
+    .and_then(|reply| reply.body().deserialize::<bool>())
+    .unwrap_or(true)
+}
+
 /// Hands the running instance a link, if any, and brings its window forward.
 /// False means no instance has registered the name yet.
 pub fn raise_running(bus: &Connection, link: Option<&str>) -> Result<bool> {
@@ -205,6 +217,7 @@ pub fn raise_running(bus: &Connection, link: Option<&str>) -> Result<bool> {
     match reply.map_err(fdo::Error::from) {
         Ok(_) => Ok(true),
         Err(fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)) => Ok(false),
+        Err(fdo::Error::NoReply(_)) if !name_has_owner(bus, NAME) => Ok(false),
         Err(fdo::Error::ZBus(zbus::Error::InputOutput(error))) => {
             Err(anyhow::Error::new(error).context("Could not activate the window"))
         }
