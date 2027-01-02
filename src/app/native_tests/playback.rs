@@ -5879,13 +5879,17 @@ fn dismissing_the_queue_offers_undo_that_restores_the_queue() -> Result<()> {
 
     super::navigation::check_cache_window(async |mut ui| {
         ui.update(|view, _, cx| {
+            super::isolate_playback(view);
             view.account = None;
             view.account_operation = None;
-            let (player, _requests) = crate::player::record_play_requests();
+            let (player, requests) = crate::player::record_play_requests();
             view.player = Some(player);
 
             let songs = crate::app::sync::tests::page(4, false).tracks();
+            let duration = (songs[1].id.clone(), 240.);
             view.library.queue.replace(songs, 1);
+            view.position = 150.;
+            view.measured_duration = Some(duration.clone());
             view.library.queue.playing_from = Some("Road trip".into());
 
             view.dismiss_queue_with_undo(cx);
@@ -5896,9 +5900,10 @@ fn dismissing_the_queue_offers_undo_that_restores_the_queue() -> Result<()> {
             );
             assert!(matches!(
                 view.toast.as_ref().and_then(|toast| toast.action.as_ref()),
-                Some(ToastAction::RestoreQueue(_))
+                Some(ToastAction::RestoreQueue { .. })
             ));
 
+            view.measured_duration = None;
             assert!(view.run_toast_action(cx));
             assert_eq!(view.library.queue.tracks.len(), 4);
             assert_eq!(view.library.queue.index, Some(1));
@@ -5907,6 +5912,11 @@ fn dismissing_the_queue_offers_undo_that_restores_the_queue() -> Result<()> {
                 Some("Road trip")
             );
             assert!(view.toast.is_none());
+            assert_eq!(view.seek_position(), 150.);
+            assert_eq!(view.measured_duration, Some(duration));
+            assert!(requests().is_empty());
+            view.toggle_play(cx);
+            assert_eq!(requests(), [(150., false)]);
         });
     })
 }
