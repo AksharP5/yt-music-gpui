@@ -120,6 +120,7 @@ impl Presence {
                     if a.title == *title
                         && a.artist == *artist
                         && a.cover.as_deref() == cover
+                        && (a.length > 0) == (length > 0)
                         && a.length.abs_diff(length) <= 1
                         && a.start.abs_diff(start) <= 1
             ) {
@@ -493,6 +494,39 @@ mod tests {
         let cleared = receive(&mut server)?;
         assert_eq!(cleared["args"].get("activity"), Some(&Value::Null));
         drop(presence);
+        task.join().unwrap()
+    }
+
+    #[test]
+    fn live_or_zero_duration_omits_end_timestamp() -> io::Result<()> {
+        let track: Track = serde_json::from_value(json!({
+            "id": "live0000001", "title": "24/7 Radio", "artist": "Station"
+        }))?;
+        let worker = Arc::new(Worker {
+            application_id: None,
+            wake: Waker::new()?,
+            state: Mutex::new(Desired::Clear),
+        });
+        let mut presence = Some(Presence(worker.clone()));
+        Presence::publish(&mut presence, None, &track, 45., 0., 1.);
+        let (mut client, mut server) = IpcStream::pair()?;
+        server.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let task = std::thread::spawn(move || worker.session(&mut client));
+        accept(&mut server)?;
+
+        let live = receive(&mut server)?;
+        let timestamps = &live["args"]["activity"]["timestamps"];
+        assert!(timestamps["start"].as_i64().is_some());
+        assert!(timestamps.get("end").is_none());
+
+        Presence::publish(&mut presence, None, &track, 45., 1., 1.);
+        let bounded = receive(&mut server)?;
+        let bounded_timestamps = &bounded["args"]["activity"]["timestamps"];
+        let start = bounded_timestamps["start"].as_i64().unwrap();
+        assert_eq!(bounded_timestamps["end"], start + 1);
+
+        drop(presence);
+        receive(&mut server)?;
         task.join().unwrap()
     }
 
