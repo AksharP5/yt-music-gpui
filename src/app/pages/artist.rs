@@ -208,47 +208,6 @@ fn biography_link_controls(
         .collect()
 }
 
-fn citation_bounds(layout: &TextLayout, range: Range<usize>) -> Vec<Bounds<Pixels>> {
-    let mut fragments = Vec::new();
-    let origin = layout.bounds().origin;
-    let height = layout.line_height();
-    let mut y = origin.y;
-    let mut line_start = 0;
-    for line in layout.line_layouts() {
-        let line_end = line_start + line.len();
-        if line_end > range.start && line_start < range.end {
-            let raw = &line.unwrapped_layout;
-            let mut fragment_start = 0;
-            let fragment_ends = line
-                .wrap_boundaries
-                .iter()
-                .map(|wrap| raw.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
-            for (row, fragment_end) in fragment_ends.chain([line.len()]).enumerate() {
-                let start = range.start.saturating_sub(line_start).max(fragment_start);
-                let end = (range.end - line_start).min(fragment_end);
-                if start < end {
-                    let left = raw.x_for_index(start);
-                    let right = raw.x_for_index(end);
-                    fragments.push(Bounds::new(
-                        point(
-                            origin.x + left.min(right) - raw.x_for_index(fragment_start),
-                            y + height * row,
-                        ),
-                        size((right - left).abs(), height),
-                    ));
-                }
-                fragment_start = fragment_end;
-            }
-        }
-        if line_end >= range.end {
-            break;
-        }
-        y += line.size(height).height;
-        line_start = line_end + 1;
-    }
-    fragments
-}
-
 /// The web clamps the open biography to 15 lines too, but cuts through the last one.
 const BIOGRAPHY_LINES: usize = 15;
 const BIOGRAPHY_LINE_HEIGHT: f32 = 20.;
@@ -522,30 +481,7 @@ impl Music {
                 .map(|index| {
                     let layout = layout.clone();
                     let range = links[index].0.clone();
-                    canvas(
-                        move |_, _, _| citation_bounds(&layout, range),
-                        move |_, fragments, window, _| {
-                            if !window.last_input_was_keyboard() {
-                                return;
-                            }
-                            for bounds in fragments {
-                                for (spread, radius, width, color) in
-                                    [(2., 5., 1., gpui::white()), (1., 4., 2., blue)]
-                                {
-                                    window.paint_quad(quad(
-                                        bounds.dilate(px(spread)),
-                                        px(radius),
-                                        gpui::transparent_black(),
-                                        px(width),
-                                        color,
-                                        BorderStyle::Solid,
-                                    ));
-                                }
-                            }
-                        },
-                    )
-                    .absolute()
-                    .inset_0()
+                    link_focus_ring(layout, range)
                 });
             let reveal = if focus_first_link {
                 handles
@@ -891,7 +827,7 @@ impl Music {
         .aria_level(1)
         .aria_label(self.page.title.clone())
         .min_w_0()
-        .truncate()
+        .one_line()
         .text_size(px(title_size))
         .line_height(relative(1.2))
         .font_weight(FontWeight::BOLD)
@@ -1111,7 +1047,7 @@ impl Music {
                 );
                 let fragments = outline
                     .as_ref()
-                    .map(|(range, _)| citation_bounds(&layout, range.clone()))
+                    .map(|(range, _)| text_range_bounds(&layout, range.clone()))
                     .unwrap_or_default();
                 if let Some((_, Some(focus))) = outline
                     && let Some(first) = fragments.first()
