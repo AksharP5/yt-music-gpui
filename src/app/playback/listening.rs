@@ -279,7 +279,7 @@ impl Music {
         time.sample(
             self.position,
             self.playback.is_advancing(),
-            f64::from(self.library.speed),
+            f64::from(self.playback_speed()),
             Instant::now(),
         );
         self.listening.restored = None;
@@ -296,6 +296,7 @@ impl Music {
 
     pub(super) fn sample_listening(&mut self, checkpoint: Checkpoint) {
         let live = self.plays_live();
+        let speed = self.playback_speed();
         let Some(active) = &mut self.listening.active else {
             return;
         };
@@ -303,7 +304,7 @@ impl Music {
         active.time.sample(
             self.position,
             self.playback.is_advancing(),
-            f64::from(self.library.speed),
+            f64::from(speed),
             Instant::now(),
         );
         if !matches!(checkpoint, Checkpoint::Periodic) || active.checkpoint.elapsed() >= CHECKPOINT

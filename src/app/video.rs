@@ -23,6 +23,7 @@ pub(super) struct FullscreenControls {
 }
 
 const HIDE_AFTER: Duration = Duration::from_secs(2);
+const DOUBLE_CLICK_LIMIT: Duration = Duration::from_secs(1);
 
 impl FullscreenControls {
     fn reveal(&mut self, now: Instant) -> bool {
@@ -198,7 +199,10 @@ impl Music {
             }))
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.focus, cx);
-                let clicked = std::mem::take(&mut view.media_clicked);
+                let clicked = view
+                    .media_clicked
+                    .take()
+                    .is_some_and(|at| at.elapsed() < DOUBLE_CLICK_LIMIT);
                 if thumb {
                     cx.stop_propagation();
                     view.set_sheet(false, cx);
@@ -214,7 +218,7 @@ impl Music {
                     view.toggle_video_fullscreen(window, cx);
                     return;
                 }
-                view.media_clicked = true;
+                view.media_clicked = Some(Instant::now());
                 let glyph = if view.playback.is_paused() {
                     "pause"
                 } else {

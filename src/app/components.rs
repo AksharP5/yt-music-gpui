@@ -14,6 +14,83 @@ pub(in crate::app) fn text_link_hover(
     window.use_keyed_state(id, cx, |_, _| None)
 }
 
+/// The web's keyboard focus ring around a link in text, drawn over that text.
+pub(in crate::app) fn link_focus_ring(
+    layout: TextLayout,
+    range: std::ops::Range<usize>,
+) -> impl IntoElement {
+    canvas(
+        move |_, _, _| text_range_bounds(&layout, range),
+        move |_, fragments, window, _| {
+            if !window.last_input_was_keyboard() {
+                return;
+            }
+            for bounds in fragments {
+                for (spread, radius, width, color) in [
+                    (2., 5., 1., gpui::white()),
+                    (1., 4., 2., rgb(0x3ea6ff).into()),
+                ] {
+                    window.paint_quad(quad(
+                        bounds.dilate(px(spread)),
+                        px(radius),
+                        gpui::transparent_black(),
+                        px(width),
+                        color,
+                        BorderStyle::Solid,
+                    ));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Where `range` of laid out text is on screen, one piece for each row it runs over.
+pub(in crate::app) fn text_range_bounds(
+    layout: &TextLayout,
+    range: std::ops::Range<usize>,
+) -> Vec<Bounds<Pixels>> {
+    let mut fragments = Vec::new();
+    let origin = layout.bounds().origin;
+    let height = layout.line_height();
+    let mut y = origin.y;
+    let mut line_start = 0;
+    for line in layout.line_layouts() {
+        let line_end = line_start + line.len();
+        if line_end > range.start && line_start < range.end {
+            let raw = &line.unwrapped_layout;
+            let mut fragment_start = 0;
+            let fragment_ends = line
+                .wrap_boundaries
+                .iter()
+                .map(|wrap| raw.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
+            for (row, fragment_end) in fragment_ends.chain([line.len()]).enumerate() {
+                let start = range.start.saturating_sub(line_start).max(fragment_start);
+                let end = (range.end - line_start).min(fragment_end);
+                if start < end {
+                    let left = raw.x_for_index(start);
+                    let right = raw.x_for_index(end);
+                    fragments.push(Bounds::new(
+                        point(
+                            origin.x + left.min(right) - raw.x_for_index(fragment_start),
+                            y + height * row,
+                        ),
+                        size((right - left).abs(), height),
+                    ));
+                }
+                fragment_start = fragment_end;
+            }
+        }
+        if line_end >= range.end {
+            break;
+        }
+        y += line.size(height).height;
+        line_start = line_end + 1;
+    }
+    fragments
+}
+
 pub(in crate::app) fn primary_text_links<T: 'static>(
     id: impl Into<ElementId>,
     text: StyledText,
@@ -72,6 +149,73 @@ pub(in crate::app) fn primary_text_links<T: 'static>(
                 follow(destination, cx);
             }
         })
+}
+
+/// [`primary_text_links`] that Tab reaches and scrolls to, one link for each of the `focus`
+/// handles.
+#[expect(clippy::too_many_arguments, reason = "each is a part of one text")]
+pub(in crate::app) fn keyboard_text_links<T: Clone + 'static>(
+    id: impl Into<ElementId>,
+    text: StyledText,
+    spoken: SharedString,
+    links: Vec<(std::ops::Range<usize>, T)>,
+    focus: Vec<FocusHandle>,
+    follow: impl Fn(&T, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id = id.into();
+    let layout = text.layout().clone();
+    let moved = keyboard_focus_moved((id.clone(), "focus"), window, cx).is_some();
+    let ring = focus
+        .iter()
+        .zip(&links)
+        .find(|(focus, _)| focus.is_focused(window))
+        .map(|(_, (range, _))| {
+            let (shown, range) = (layout.clone(), range.clone());
+            let reveal = canvas(
+                {
+                    let range = range.clone();
+                    move |_, window, _| {
+                        let rows = text_range_bounds(&shown, range).into_iter();
+                        if let Some(link) = rows.reduce(|link, row| link.union(&row))
+                            && moved
+                        {
+                            window.request_autoscroll(link.dilate(FOCUS_RING));
+                        }
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute();
+            [
+                reveal.into_any_element(),
+                link_focus_ring(layout, range).into_any_element(),
+            ]
+        });
+    let controls: Vec<_> = focus
+        .iter()
+        .zip(&links)
+        .enumerate()
+        .map(|(index, (focus, (range, link)))| {
+            let (link, follow) = (link.clone(), follow.clone());
+            div()
+                .id(("text-link", index))
+                .role(Role::Link)
+                .aria_label(spoken.get(range.clone()).unwrap_or_default().to_owned())
+                .track_focus(focus)
+                .absolute()
+                .size(px(0.))
+                .on_click(move |_, _, cx| follow(&link, cx))
+        })
+        .collect();
+    div()
+        .id((id.clone(), "links"))
+        .relative()
+        .child(primary_text_links(id, text, links, follow, window, cx).spoken(spoken))
+        .children(ring.into_iter().flatten())
+        .children(controls)
+        .into_any_element()
 }
 
 pub(in crate::app) trait PageLink: InteractiveElement + Sized {
@@ -968,6 +1112,32 @@ struct HintState {
 /// one, and as much again in case the frame that shows it comes late.
 const PRESS_HIDES_HINT: Duration = Duration::from_secs(1);
 
+pub(crate) trait OneLine: Styled + Sized {
+    /// Keeps text on one line, cut with an ellipsis. GPUI's `truncate` also hides what falls
+    /// outside the line's height, such as the dots below Arabic letters.
+    fn one_line(self) -> Self {
+        self.min_w_0().whitespace_nowrap().text_ellipsis()
+    }
+
+    /// Hides what runs past the sides, but not the marks above, below and after the letters.
+    fn clip_sides(self) -> Self {
+        self.overflow_hidden()
+            .py(TALL_LETTERS)
+            .my(-TALL_LETTERS)
+            .pr(LAST_MARK)
+            .mr(-LAST_MARK)
+    }
+}
+
+/// Room for the marks that Arabic or Thai letters carry outside the line's height.
+pub(in crate::app) const TALL_LETTERS: Pixels = px(6.);
+
+/// Room for a mark over the last letter. Fonts place some marks from where the letter ends, and
+/// GPUI leaves out a glyph that starts at the edge.
+pub(in crate::app) const LAST_MARK: Pixels = px(1.);
+
+impl<E: Styled> OneLine for E {}
+
 pub(crate) trait Hinted: Sized {
     /// Show `build`'s view as this control's tooltip, placed by [`HintPlacement`].
     fn anchored_tooltip<V: Render>(self, build: impl Fn(HintAnchor) -> V + 'static) -> Self;
@@ -1702,6 +1872,8 @@ pub(in crate::app) struct ClampedText {
     hanging: bool,
     /// Lines that read right to left start at the right edge.
     from_right: bool,
+    /// The lines past this many are hidden.
+    shown: usize,
 }
 
 impl ClampedText {
@@ -1711,6 +1883,7 @@ impl ClampedText {
             lines: Some(lines),
             hanging: false,
             from_right: false,
+            shown: usize::MAX,
         }
     }
 
@@ -1732,6 +1905,7 @@ impl ClampedText {
             lines: None,
             hanging: false,
             from_right: false,
+            shown: usize::MAX,
         }
     }
 
@@ -1750,6 +1924,11 @@ impl ClampedText {
             from_right: !ltr_mark(title).is_empty(),
             ..Self::new(format!("{title} "), lines)
         }
+    }
+
+    /// Hides the lines past the first `shown`, without an ellipsis.
+    pub(in crate::app) fn showing(self, shown: usize) -> Self {
+        Self { shown, ..self }
     }
 }
 
@@ -1771,6 +1950,8 @@ pub(in crate::app) struct ClampedLayout {
     line_height: Pixels,
     size: Size<Pixels>,
     lines: Vec<WrappedLine>,
+    /// Whether some lines are hidden.
+    cut: bool,
 }
 
 impl Element for ClampedText {
@@ -1798,7 +1979,7 @@ impl Element for ClampedText {
         // Only wrapped lines lose their trailing space. A single line must measure
         // the same text with or without a width, including spaces between credits.
         let right_to_left = max_lines.is_some() && reads_right_to_left(&text);
-        let (hanging, from_right) = (self.hanging, self.from_right);
+        let (hanging, from_right, shown) = (self.hanging, self.from_right, self.shown);
         let style = window.text_style();
         let id =
             window.request_measured_layout(Style::default(), move |known, available, window, _| {
@@ -1846,6 +2027,8 @@ impl Element for ClampedText {
                     size.height += line.height;
                     size.width = size.width.max(line.width).ceil();
                 }
+                let full_height = size.height;
+                size.height = full_height.min(line_height * shown as f32);
                 // Its lines have lost the space at their end, which others count.
                 let margin = if right_to_left { space } else { px(0.) };
                 size.width += margin;
@@ -1861,6 +2044,7 @@ impl Element for ClampedText {
                     line_height,
                     size,
                     lines: lines.into_vec(),
+                    cut: size.height < full_height,
                 };
                 size
             });
@@ -1898,15 +2082,18 @@ impl Element for ClampedText {
             size: size(bounds.size.width - layout.margin, bounds.size.height),
             ..bounds
         };
-        let mut origin = bounds.origin;
-        for line in &layout.lines {
-            if let Err(error) =
-                line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
-            {
-                eprintln!("Could not draw text: {error:#}");
+        let mask = layout.cut.then_some(ContentMask { bounds });
+        window.with_content_mask(mask, |window| {
+            let mut origin = bounds.origin;
+            for line in &layout.lines {
+                if let Err(error) =
+                    line.paint(origin, layout.line_height, align, Some(bounds), window, cx)
+                {
+                    eprintln!("Could not draw text: {error:#}");
+                }
+                origin.y += line.size(layout.line_height).height;
             }
-            origin.y += line.size(layout.line_height).height;
-        }
+        });
     }
 }
 

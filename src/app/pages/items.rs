@@ -309,12 +309,12 @@ impl RenderOnce for CardSubtitle {
 fn give_way_from_end(mut spans: Vec<AnyElement>) -> Option<AnyElement> {
     let mut line = spans.pop()?;
     while let Some(span) = spans.pop() {
-        let mut tail = div().flex().min_w_0().overflow_hidden().child(line);
+        let mut tail = div().flex().min_w_0().clip_sides().child(line);
         tail.style().flex_shrink = Some(1e9);
         line = div()
             .flex()
             .min_w_0()
-            .overflow_hidden()
+            .clip_sides()
             .child(span)
             .child(tail)
             .into_any_element();
@@ -376,12 +376,17 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
         .child(
             canvas(
                 move |bounds, window, cx| {
+                    // As layout rounds them.
+                    let above = window.pixel_snap(TALL_LETTERS);
+                    let after = window.pixel_snap(LAST_MARK);
                     let whole = whole_spans(&ends, bounds.size.width, ellipsis);
                     let start = whole.checked_sub(1).map_or(px(0.), |last| ends[last]);
                     let mut line = div()
                         .flex()
                         .size_full()
                         .overflow_hidden()
+                        .py(above)
+                        .pr(after)
                         .whitespace_nowrap()
                         .children(spans.into_iter().enumerate().map(|(index, span)| {
                             let span = div().child(span);
@@ -396,8 +401,9 @@ fn cut_line(spans: Vec<AnyElement>, ends: Vec<Pixels>, window: &Window) -> Div {
                         }))
                         .into_any_element();
                     line.prepaint_as_root(
-                        bounds.origin,
-                        bounds.size.map(AvailableSpace::Definite),
+                        bounds.origin - point(px(0.), above),
+                        gpui::size(bounds.size.width + after, bounds.size.height + above * 2.)
+                            .map(AvailableSpace::Definite),
                         window,
                         cx,
                     );
@@ -462,14 +468,14 @@ impl RenderOnce for CreditLine {
             div()
                 .flex()
                 .min_w_0()
-                .overflow_hidden()
+                .clip_sides()
                 .flex_shrink(1e9)
                 .child(head)
         });
         div()
             .flex()
             .min_w_0()
-            .overflow_hidden()
+            .clip_sides()
             .whitespace_nowrap()
             .children(head)
             .child(div().min_w_0().child(link))
@@ -479,7 +485,7 @@ impl RenderOnce for CreditLine {
 
 fn row_title(title: impl IntoElement, text: &str, size: f32, gap: f32, theme: Theme) -> Div {
     let line = div()
-        .truncate()
+        .one_line()
         .text_size(px(size))
         .line_height(relative(1.2))
         .font_weight(FontWeight::MEDIUM)
@@ -500,17 +506,16 @@ pub(in crate::app) fn card_title(title: &str, text_size: f32, artist: bool) -> D
         .text_size(px(text_size))
         .line_height(relative(1.2))
         .font_weight(FontWeight::MEDIUM)
-        // The web wraps a long title and hides what falls past two lines,
-        // without an ellipsis.
-        .max_h(px(text_size * 1.2 * 2.))
-        .overflow_hidden()
         .map(|line| {
-            if artist {
-                line.text_center()
-                    .child(wrapping_text(left_to_right(title.to_owned())))
+            // The web wraps a long title and hides what falls past two lines,
+            // without an ellipsis.
+            let text = if artist {
+                ClampedText::new(left_to_right(title.to_owned()), usize::MAX)
             } else {
-                line.child(ClampedText::hanging_title(title, usize::MAX))
-            }
+                ClampedText::hanging_title(title, usize::MAX)
+            };
+            line.when(artist, Styled::text_center)
+                .child(text.showing(2))
         })
 }
 
@@ -789,9 +794,9 @@ impl Music {
                 .items_center()
                 .gap(px(4.))
                 .child(explicit_mark())
-                .child(div().flex_1().min_w_0().truncate().child(text))
+                .child(div().flex_1().min_w_0().one_line().child(text))
         } else {
-            line.truncate().child(text)
+            line.one_line().child(text)
         };
         full_text(line.id("byline"), full, self.theme)
     }
@@ -814,14 +819,14 @@ impl Music {
             .grid_cols_max_content(2)
             .min_w_0()
             .gap(px(4.))
-            .child(div().truncate().child(self.linked_text(artist, cx)))
+            .child(div().one_line().child(self.linked_text(artist, cx)))
             .child(
                 div()
                     .flex()
                     .min_w_0()
                     .gap(px(4.))
                     .child(div().flex_shrink_0().child("•"))
-                    .child(div().truncate().child(self.linked_text(vec![album], cx))),
+                    .child(div().one_line().child(self.linked_text(vec![album], cx))),
             );
         let line = div()
             .min_w_0()
@@ -873,7 +878,7 @@ impl Music {
                 let text = left_to_right(run.label().to_owned());
                 let span = div()
                     .min_w_0()
-                    .truncate()
+                    .one_line()
                     .child(ClampedText::single_line(text.clone()));
                 let CreditRun::Link(link) = run else {
                     return CreditSpan {
@@ -1078,7 +1083,7 @@ impl Music {
         div().flex().child(
             self.song_play_target("song-title", index, ClampedText::single_line(title), cx)
                 .min_w_0()
-                .truncate(),
+                .one_line(),
         )
     }
 
@@ -1395,8 +1400,8 @@ impl Music {
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .max_w(drawn)
+                    .clip_sides()
+                    .max_w(drawn + LAST_MARK)
                     .when_some(separator_margin, |line, before| {
                         line.ml(before)
                             .child(div().flex_shrink_0().mr(after).child(separator))
@@ -1404,7 +1409,7 @@ impl Music {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
+                            .one_line()
                             .child(self.linked_text(runs.clone(), cx)),
                     ),
             );
@@ -2490,7 +2495,7 @@ impl Music {
                 let line = div()
                     .w(px((columns / 5. - 16.).max(0.)))
                     .flex_shrink_0()
-                    .truncate()
+                    .one_line()
                     .text_color(self.theme.muted)
                     .child(self.linked_text(runs, cx));
                 full_text(line.id(id), full, self.theme)
@@ -2518,7 +2523,7 @@ impl Music {
                             .flex()
                             .items_center()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(div().flex_1().min_w_0().truncate().map(|column| {
+                            .child(div().flex_1().min_w_0().one_line().map(|column| {
                                 if song && !selecting {
                                     column.child(self.song_title(index, shown.clone(), cx))
                                 } else {
@@ -2554,7 +2559,7 @@ impl Music {
                     .role(Role::Link)
                     .aria_label(title.clone())
                     .keyboard_control(self.theme)
-                    .truncate()
+                    .one_line()
                     .cursor_pointer()
                     .hover(|title| title.underline())
                     .child(ClampedText::single_line(shown.clone()))

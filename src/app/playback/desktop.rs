@@ -4,6 +4,7 @@ use super::super::*;
 
 impl Music {
     pub(in crate::app) fn publish_discord(&mut self) {
+        let speed = self.playback_speed();
         if !self.library.discord_presence {
             self.discord = None;
         } else if self.playback.is_advancing()
@@ -16,7 +17,7 @@ impl Music {
                 track,
                 self.position,
                 duration,
-                self.library.speed.into(),
+                speed.into(),
             );
         } else {
             crate::discord::Presence::clear(&mut self.discord);
@@ -48,7 +49,7 @@ impl Music {
             seeking: self.pending_seek.is_some(),
             advancing: self.playback.is_advancing() && self.pending_seek.is_none(),
             volume: self.library.effective_volume(),
-            rate: self.library.speed,
+            rate: self.playback_speed(),
             repeat: self.library.repeat,
             shuffle: self.shuffle_state(),
             can_play: self.player.is_some() && (!queue.tracks.is_empty() || resumable),
