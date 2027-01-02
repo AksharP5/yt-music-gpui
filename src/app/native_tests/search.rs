@@ -1941,6 +1941,28 @@ fn escape_or_tabbing_out_folds_the_narrow_search_field() -> anyhow::Result<()> {
         assert!(open(ui.cx), "The clear button is part of the field");
         ui.key("tab").await;
         assert!(!open(ui.cx), "Leaving the clear button must fold the field");
+
+        open_search(window, ui.cx).await;
+        type_with_suggestions(window, ui.cx).await;
+        ui.key("tab").await;
+        assert!(open(ui.cx));
+        ui.key("escape").await;
+        assert!(
+            !open(ui.cx),
+            "Escape on the clear button must fold the narrow field"
+        );
+
+        open_search(window, ui.cx).await;
+        type_with_suggestions(window, ui.cx).await;
+        ui.key("tab").await;
+        assert!(open(ui.cx));
+        mouse(window, ui.cx, 740., 300., true);
+        mouse(window, ui.cx, 740., 300., false);
+        ui.frame().await;
+        assert!(
+            !open(ui.cx),
+            "Clicking outside while the clear button is focused must fold the field"
+        );
     })
 }
 
