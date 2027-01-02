@@ -271,6 +271,8 @@ pub struct Music {
     seekable: bool,
     /// The playing track, when its video has captions.
     captions_track: Option<u64>,
+    caption_tracks: Vec<crate::player::CaptionTrack>,
+    active_caption: Option<usize>,
     live_track: Option<u64>,
     applied_speed: PlaybackSpeed,
     video: Option<VideoAttachment>,

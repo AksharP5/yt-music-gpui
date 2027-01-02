@@ -259,6 +259,7 @@ impl Music {
             equalizer: library.equalizer,
             audio_device: active_audio_device.clone(),
             captions: library.captions,
+            caption_language: library.caption_language.clone(),
             ..Default::default()
         }) {
             Ok(p) => (Some(p), None),
@@ -611,6 +612,8 @@ impl Music {
             discord: None,
             seekable: false,
             captions_track: None,
+            caption_tracks: Vec::new(),
+            active_caption: None,
             live_track: None,
             applied_speed: initial_speed,
             video: None,

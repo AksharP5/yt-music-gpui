@@ -726,33 +726,197 @@ impl<'a> Format<'a> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ResolvedCaption {
+    pub(super) track: super::CaptionTrack,
+    pub(super) url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ResolvedCaptions {
+    pub(super) tracks: Vec<ResolvedCaption>,
+    pub(super) default_index: Option<usize>,
+}
+
+fn base_language(code: &str) -> &str {
+    code.split(['-', '_']).next().unwrap_or(code)
+}
+
+impl ResolvedCaptions {
+    pub(super) fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
+    pub(super) fn public_tracks(&self) -> Vec<super::CaptionTrack> {
+        self.tracks
+            .iter()
+            .map(|entry| entry.track.clone())
+            .collect()
+    }
+
+    /// Picks the user's preferred language when available, otherwise matches the
+    /// web's English default: manual English, auto English, the video's default,
+    /// then the first track.
+    pub(super) fn select(&self, preferred: Option<&super::CaptionPreference>) -> Option<usize> {
+        if self.tracks.is_empty() {
+            return None;
+        }
+        if let Some(pref) = preferred.filter(|pref| !pref.language.trim().is_empty()) {
+            let code = pref.language.trim();
+            let exact = |entry: &ResolvedCaption| entry.track.language.eq_ignore_ascii_case(code);
+            let base = base_language(code);
+            let family = |entry: &ResolvedCaption| {
+                base_language(&entry.track.language).eq_ignore_ascii_case(base)
+            };
+            if let Some(index) = self
+                .tracks
+                .iter()
+                .position(|entry| exact(entry) && entry.track.auto == pref.auto)
+                .or_else(|| {
+                    self.tracks
+                        .iter()
+                        .position(|entry| exact(entry) && !entry.track.auto)
+                })
+                .or_else(|| self.tracks.iter().position(exact))
+                .or_else(|| {
+                    self.tracks
+                        .iter()
+                        .position(|entry| family(entry) && entry.track.auto == pref.auto)
+                })
+                .or_else(|| {
+                    self.tracks
+                        .iter()
+                        .position(|entry| family(entry) && !entry.track.auto)
+                })
+                .or_else(|| self.tracks.iter().position(family))
+            {
+                return Some(index);
+            }
+        }
+        let english = |entry: &ResolvedCaption| {
+            let code = entry.track.language.as_str();
+            code.eq_ignore_ascii_case("en")
+                || (code.len() > 3
+                    && code.as_bytes()[..2].eq_ignore_ascii_case(b"en")
+                    && code.as_bytes()[2] == b'-')
+        };
+        self.tracks
+            .iter()
+            .position(|entry| english(entry) && !entry.track.auto)
+            .or_else(|| self.tracks.iter().position(english))
+            .or_else(|| {
+                self.default_index
+                    .filter(|&index| index < self.tracks.len())
+            })
+            .or(Some(0))
+    }
+
+    pub(super) fn select_url(
+        &self,
+        preferred: Option<&super::CaptionPreference>,
+    ) -> Option<(usize, &str)> {
+        let index = self.select(preferred)?;
+        Some((index, self.tracks[index].url.as_str()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn single(url: impl Into<String>) -> Self {
+        Self {
+            tracks: vec![ResolvedCaption {
+                track: super::CaptionTrack {
+                    language: "en".into(),
+                    label: "English".into(),
+                    auto: false,
+                },
+                url: url.into(),
+            }],
+            default_index: Some(0),
+        }
+    }
+}
+
 pub(super) struct Selection {
     pub(super) urls: Vec<String>,
     pub(super) gain_db: f64,
-    pub(super) captions: Option<String>,
+    pub(super) captions: ResolvedCaptions,
 }
 
-/// The caption track the web turns on for an English viewer: English
-/// captions, then English auto-generated ones, then the video's default
-/// track, then the first one. `renderer` is the player response's
-/// `playerCaptionsTracklistRenderer`.
-pub(super) fn captions(renderer: &Value) -> Option<String> {
-    let tracks = renderer["captionTracks"].as_array()?;
-    let english = |track: &&Value| {
-        track["languageCode"]
-            .as_str()
-            .is_some_and(|code| code == "en" || code.starts_with("en-"))
+fn caption_label(track: &Value, language: &str, auto: bool) -> String {
+    let raw = track["name"]["simpleText"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            track["name"]["runs"].as_array().map(|runs| {
+                runs.iter()
+                    .filter_map(|run| run["text"].as_str())
+                    .collect::<String>()
+            })
+        })
+        .unwrap_or_default();
+    let trimmed = raw.trim();
+    let mut label = if trimmed.is_empty() {
+        language.to_owned()
+    } else {
+        trimmed.to_owned()
     };
-    let default = renderer["audioTracks"][0]["defaultCaptionTrackIndex"]
+    if auto && !label.to_ascii_lowercase().contains("auto") {
+        label.push_str(" (auto)");
+    }
+    label
+}
+
+/// Parses every validated timedtext caption track from `playerCaptionsTracklistRenderer`.
+pub(super) fn caption_tracks(renderer: &Value) -> ResolvedCaptions {
+    let Some(raw_tracks) = renderer["captionTracks"].as_array() else {
+        return ResolvedCaptions::default();
+    };
+    let raw_default = renderer["audioTracks"][0]["defaultCaptionTrackIndex"]
         .as_u64()
-        .and_then(|index| tracks.get(usize::try_from(index).ok()?));
-    tracks
-        .iter()
-        .find(|track| english(track) && track["kind"] != "asr")
-        .or_else(|| tracks.iter().find(english))
-        .or(default)
-        .or(tracks.first())
-        .and_then(|track| caption_url(track["baseUrl"].as_str()?))
+        .and_then(|index| usize::try_from(index).ok());
+    let mut tracks: Vec<ResolvedCaption> = Vec::new();
+    let mut default_index = None;
+    for (raw_index, track) in raw_tracks.iter().enumerate() {
+        let Some(url) = track["baseUrl"].as_str().and_then(caption_url) else {
+            continue;
+        };
+        let language = track["languageCode"].as_str().unwrap_or("").trim();
+        if language.is_empty() {
+            continue;
+        }
+        let auto = track["kind"] == "asr";
+        if let Some(existing) = tracks
+            .iter()
+            .position(|entry| entry.track.language == language && entry.track.auto == auto)
+        {
+            if raw_default == Some(raw_index) {
+                default_index = Some(existing);
+            }
+            continue;
+        }
+        let index = tracks.len();
+        if raw_default == Some(raw_index) {
+            default_index = Some(index);
+        }
+        tracks.push(ResolvedCaption {
+            track: super::CaptionTrack {
+                language: language.to_owned(),
+                label: caption_label(track, language, auto),
+                auto,
+            },
+            url,
+        });
+    }
+    ResolvedCaptions {
+        tracks,
+        default_index,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn captions(renderer: &Value) -> Option<String> {
+    caption_tracks(renderer)
+        .select_url(None)
+        .map(|(_, url)| url.to_owned())
 }
 
 /// mpv fetches captions itself, so only YouTube's timedtext endpoint is
@@ -879,7 +1043,7 @@ fn select_live(
     Ok(Selection {
         urls,
         gain_db: 0.,
-        captions: captions(&player["captions"]["playerCaptionsTracklistRenderer"]),
+        captions: caption_tracks(&player["captions"]["playerCaptionsTracklistRenderer"]),
     })
 }
 
@@ -945,7 +1109,7 @@ pub(super) fn select(
     let selection = |urls, audio: &Format| Selection {
         urls,
         gain_db: normalization_gain(&player["playerConfig"]["audioConfig"], audio.raw),
-        captions: captions(&player["captions"]["playerCaptionsTracklistRenderer"]),
+        captions: caption_tracks(&player["captions"]["playerCaptionsTracklistRenderer"]),
     };
     if let Some(video) = video {
         if let Some(video) = formats.iter().rev().find(|format| {
@@ -1182,8 +1346,76 @@ pub(super) mod tests {
                 false
             )
             .unwrap()
-            .captions,
+            .captions
+            .select_url(None)
+            .map(|(_, url)| url.to_owned()),
             Some(vtt("en", ""))
+        );
+        // Preferred language chooses manual over auto and matches base language families.
+        let multi = caption_tracks(&renderer(
+            vec![
+                json!({
+                    "baseUrl": format!("{base}&lang=ja"),
+                    "languageCode": "ja",
+                    "name": {"simpleText": "Japanese"},
+                }),
+                json!({
+                    "baseUrl": format!("{base}&lang=es-419&kind=asr"),
+                    "languageCode": "es-419",
+                    "kind": "asr",
+                    "name": {"simpleText": "Spanish"},
+                }),
+                json!({
+                    "baseUrl": format!("{base}&lang=en"),
+                    "languageCode": "en",
+                    "name": {"simpleText": "English"},
+                }),
+            ],
+            0,
+        ));
+        assert_eq!(multi.tracks.len(), 3);
+        assert_eq!(multi.tracks[1].track.label, "Spanish (auto)");
+        let pref = |language: &str, auto: bool| crate::player::CaptionPreference {
+            language: language.into(),
+            auto,
+        };
+        assert_eq!(
+            multi.select_url(Some(&pref("ja", false))).map(|(i, _)| i),
+            Some(0)
+        );
+        assert_eq!(
+            multi.select_url(Some(&pref("es", false))).map(|(i, _)| i),
+            Some(1)
+        );
+        assert_eq!(
+            multi.select_url(Some(&pref("fr", false))).map(|(i, _)| i),
+            Some(2)
+        );
+        // Choosing an auto-generated track is honored even when a manual track shares the language.
+        let both_en = caption_tracks(&renderer(
+            vec![
+                json!({
+                    "baseUrl": format!("{base}&lang=en"),
+                    "languageCode": "en",
+                    "name": {"simpleText": "English"},
+                }),
+                json!({
+                    "baseUrl": format!("{base}&lang=en&kind=asr"),
+                    "languageCode": "en",
+                    "kind": "asr",
+                    "name": {"simpleText": "English (auto-generated)"},
+                }),
+            ],
+            0,
+        ));
+        assert_eq!(both_en.select_url(None).map(|(i, _)| i), Some(0));
+        assert_eq!(
+            both_en.select_url(Some(&pref("en", true))).map(|(i, _)| i),
+            Some(1)
+        );
+        assert_eq!(
+            both_en.select_url(Some(&pref("en", false))).map(|(i, _)| i),
+            Some(0)
         );
     }
 

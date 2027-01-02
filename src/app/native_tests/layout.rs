@@ -2342,6 +2342,66 @@ fn chaptered_episode_seek_hover_shows_clamped_chapter_preview() -> anyhow::Resul
 
 #[test]
 #[ignore = "requires a native window and isolated guest data"]
+fn caption_track_chooser_selects_and_remembers_language() -> anyhow::Result<()> {
+    use crate::player::{CaptionPreference, CaptionTrack, PlayerEvent};
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, win, cx| {
+            super::isolate_playback(view);
+            win.resize(size(px(1200.), px(700.)));
+            view.library.queue.replace(page(1, false).tracks(), 0);
+            view.library.video = true;
+            view.library.captions = false;
+            view.active_id = Some(1);
+            view.captions_track = Some(1);
+            view.playback = Playback::Loaded {
+                paused: true,
+                buffering: false,
+            };
+            view.player_event(
+                PlayerEvent::CaptionTracks {
+                    track_id: 1,
+                    tracks: vec![
+                        CaptionTrack {
+                            language: "en".into(),
+                            label: "English".into(),
+                            auto: false,
+                        },
+                        CaptionTrack {
+                            language: "ja".into(),
+                            label: "Japanese".into(),
+                            auto: false,
+                        },
+                    ],
+                    active: Some(0),
+                },
+                cx,
+            );
+            assert!(view.has_caption_choices());
+            view.open_overlay(Overlay::CaptionTracks, win, cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert!(matches!(view.overlay_kind(), Some(Overlay::CaptionTracks)));
+        });
+        let expected = CaptionPreference {
+            language: "ja".into(),
+            auto: false,
+        };
+        ui.update(|view, win, cx| {
+            view.close_overlay(win, cx);
+            view.set_caption_language(Some(expected.clone()), Some("Japanese"), cx);
+        });
+        ui.frame().await;
+        ui.update(|view, _, _| {
+            assert_eq!(view.library.caption_language.as_ref(), Some(&expected));
+            assert!(view.library.captions);
+        });
+    })
+}
+
+#[test]
+#[ignore = "requires a native window and isolated guest data"]
 fn captions_toggle_directly_from_compact_and_full_player_bars() -> anyhow::Result<()> {
     check_cache_window(async |mut ui| {
         ui.update(|view, _, _| {

@@ -125,8 +125,8 @@ pub(super) struct ResolvedStream {
     pub(super) available: Option<SystemTime>,
     /// A live video's sound. mpv can't join two streams it can't seek in one EDL.
     pub(super) live_audio: Option<String>,
-    /// A validated timedtext URL. Only video streams keep one: captions draw over the video.
-    pub(super) captions: Option<String>,
+    /// Validated timedtext caption tracks. Only video streams keep them: captions draw over video.
+    pub(super) captions: native::ResolvedCaptions,
 }
 
 impl ResolvedStream {
@@ -212,7 +212,7 @@ impl ResolvedStream {
             expires,
             available,
             live_audio,
-            captions: None,
+            captions: native::ResolvedCaptions::default(),
         })
     }
 
@@ -228,7 +228,11 @@ impl ResolvedStream {
     }
 
     pub(super) fn select(key: StreamKey, selection: native::Selection) -> Result<Self> {
-        let captions = key.video.and(selection.captions);
+        let captions = if key.video.is_some() {
+            selection.captions
+        } else {
+            native::ResolvedCaptions::default()
+        };
         let stream = Self::parse(
             key,
             selection.urls.join("\n").as_bytes(),

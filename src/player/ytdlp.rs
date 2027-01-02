@@ -394,7 +394,7 @@ impl WarmResolver {
                             (Some(urls), _) => Ok(native::Selection {
                                 urls,
                                 gain_db,
-                                captions: native::captions(&captions),
+                                captions: native::caption_tracks(&captions),
                             }),
                             (None, Some(ResolverFailure::Connection)) => {
                                 Err(ConnectionFailed.into())

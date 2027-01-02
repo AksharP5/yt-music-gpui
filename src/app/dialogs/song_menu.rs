@@ -25,6 +25,7 @@ pub(in crate::app) enum SongAction {
     Album,
     Artist,
     Credits,
+    CaptionTracks,
     Share,
     Report,
     SleepTimer,
@@ -53,6 +54,8 @@ pub(in crate::app) struct MenuPlace<'a> {
     pub move_down: bool,
     /// Whether a podcast episode has saved or current playback progress to clear.
     pub has_progress: bool,
+    /// Whether the currently playing video offers multiple caption tracks.
+    pub has_caption_tracks: bool,
     /// The current browse page's id, so menus skip links back to the same page.
     pub current_page: Option<&'a str>,
 }
@@ -125,6 +128,7 @@ pub(in crate::app) fn song_actions(track: &Track, place: MenuPlace<'_>) -> Vec<S
         playable(album, Album),
         playable(artist, Artist),
         (!details.unavailable && track.credits_id().is_some()).then_some(Credits),
+        (place.current && place.player && place.has_caption_tracks).then_some(CaptionTracks),
         playable(true, Share),
         playable(place.queued || place.player, Report),
         place.current.then_some(SleepTimer),
@@ -162,6 +166,7 @@ impl SongAction {
             Self::Artist if track.details.episode.is_some() => ("menu-artist", "Go to creator"),
             Self::Artist => ("menu-artist", "Go to artist"),
             Self::Credits => ("menu-credits", "View song credits"),
+            Self::CaptionTracks => ("menu-captions", "Caption track"),
             Self::Share => ("menu-share", "Share"),
             Self::Report => ("menu-report", "Report"),
             Self::SleepTimer => ("menu-sleep", "Sleep timer"),
@@ -304,6 +309,7 @@ impl SongMenu {
                 window,
                 cx,
             ),
+            CaptionTracks => view.open_overlay(Overlay::CaptionTracks, window, cx),
             Share => view.share_track(track, window, cx),
             Report if view.account.is_none() => {
                 view.open_sign_in_prompt(SignInPrompt::Report, window, cx)
@@ -409,6 +415,7 @@ impl Music {
                 move_up: playlist.as_ref().is_some_and(|row| row.moves[0].is_some()),
                 move_down: playlist.as_ref().is_some_and(|row| row.moves[1].is_some()),
                 has_progress,
+                has_caption_tracks: self.has_caption_choices(),
                 current_page,
             },
         );

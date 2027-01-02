@@ -122,7 +122,7 @@ def report_player_response(ydl):
                 if not renderer.get('captionTracks') or any(map(needs_po_token, renderer['captionTracks'])):
                     continue
                 return {
-                    'captionTracks': [{name: track.get(name) for name in ('baseUrl', 'languageCode', 'kind')}
+                    'captionTracks': [{name: track.get(name) for name in ('baseUrl', 'languageCode', 'kind', 'name')}
                                       for track in renderer['captionTracks']],
                     'audioTracks': [{'defaultCaptionTrackIndex': track.get('defaultCaptionTrackIndex')}
                                     for track in renderer.get('audioTracks') or []][:1],

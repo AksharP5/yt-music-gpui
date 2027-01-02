@@ -102,6 +102,7 @@ pub(in crate::app) enum Overlay {
         links: Vec<(std::ops::Range<usize>, reqwest::Url, FocusHandle)>,
     },
     Chapters(Box<Track>),
+    CaptionTracks,
     Track {
         track: Track,
         index: Option<usize>,
@@ -877,10 +878,17 @@ impl Music {
             }
             cx.notify();
         }
-        if matches!(self.overlay_kind(), Some(Overlay::Chapters(_))) {
-            // Child 0 holds the header and close button; child 1 is the episode title;
-            // chapter rows start at child 2.
-            let item = if next == 0 { 0 } else { next + 1 };
+        if matches!(
+            self.overlay_kind(),
+            Some(Overlay::Chapters(_) | Overlay::CaptionTracks)
+        ) {
+            let item = if next == 0 {
+                0
+            } else if matches!(self.overlay_kind(), Some(Overlay::Chapters(_))) {
+                next + 1
+            } else {
+                next
+            };
             self.overlay_scroll.scroll_to_item(item);
             cx.notify();
         }
@@ -1112,6 +1120,7 @@ impl Music {
                 "menu-report" => Some("menu-report"),
                 "menu-episode" | "menu-chapters" => Some("description"),
                 "menu-reset-progress" => Some("history"),
+                "menu-captions" => Some("captions"),
                 _ => None,
             },
             _ => None,
@@ -1398,6 +1407,7 @@ impl Music {
                 self.description_dialog(title.as_deref(), text, links, window, cx)
             }
             Overlay::Chapters(track) => self.chapters_dialog(track, window, cx),
+            Overlay::CaptionTracks => self.caption_tracks_dialog(window, cx),
             Overlay::NoKeyring(session) => self.no_keyring_dialog(session, window, cx),
             Overlay::DeletePlaylist { id } => self.confirm_dialog(
                 Some("Delete playlist"),
@@ -1766,6 +1776,72 @@ impl Music {
                 }))
         });
         self.backdrop("Chapters", body.children(chapters).into_any_element(), cx)
+    }
+
+    fn caption_tracks_dialog(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let body = self.dialog_body("Caption track", window, cx);
+        let auto_selected = self.library.caption_language.is_none();
+        let automatic = div()
+            .id("caption-track-auto")
+            .role(Role::Button)
+            .aria_label("Automatic")
+            .keyboard_control_on(self.theme, self.theme.panel)
+            .py(px(12.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .text_size(px(14.))
+            .cursor_pointer()
+            .hover(|style| style.bg(self.theme.raised))
+            .child(div().flex_1().min_w_0().child("Automatic"))
+            .when(auto_selected, |row| {
+                row.child(icon("check", 18., self.theme.text))
+            })
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.close_overlay(window, cx);
+                view.set_caption_language(None, None, cx);
+            }));
+        let tracks = self
+            .caption_tracks
+            .iter()
+            .enumerate()
+            .map(|(index, track)| {
+                let selected = !auto_selected && self.active_caption == Some(index);
+                let preference = crate::player::CaptionPreference {
+                    language: track.language.clone(),
+                    auto: track.auto,
+                };
+                let label = track.label.clone();
+                div()
+                    .id(("caption-track", index))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .keyboard_control_on(self.theme, self.theme.panel)
+                    .py(px(12.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .text_size(px(14.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(self.theme.raised))
+                    .child(div().flex_1().min_w_0().child(label.clone()))
+                    .when(selected, |row| {
+                        row.child(icon("check", 18., self.theme.text))
+                    })
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.close_overlay(window, cx);
+                        view.set_caption_language(Some(preference.clone()), Some(&label), cx);
+                    }))
+            });
+        self.backdrop(
+            "Caption track",
+            body.child(automatic).children(tracks).into_any_element(),
+            cx,
+        )
     }
 
     fn no_keyring_dialog(
