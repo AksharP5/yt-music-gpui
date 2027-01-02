@@ -241,7 +241,7 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
             view.refresh_playlist_metadata(
                 "renewed",
                 Vec::new(),
-                Some("old-occurrence".into()),
+                vec!["old-occurrence".into()],
                 Some("occurrence-0"),
                 cx,
             );
@@ -257,7 +257,7 @@ fn renewed_session_preserves_loaded_rows_and_can_continue_them() -> Result<()> {
                     .any(|refresh| refresh.id == "renewed"
                         && refresh.readback == crate::app::sync::PlaylistReadback::Failed)
             );
-            view.refresh_playlist_metadata("old-other", Vec::new(), None, None, cx);
+            view.refresh_playlist_metadata("old-other", Vec::new(), Vec::new(), None, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             assert!(matches!(metadata.query, Query::PlaylistMetadata(_)));
             renew(view, next.clone(), &commands, window, cx);

@@ -1,7 +1,7 @@
 //! Shared Music state and module wiring.
 
 use crate::{
-    account::{self, Connection, Effect, Mutation, Privacy, Section},
+    account::{self, Connection, Effect, Mutation, PlaylistEntry, Privacy, Section},
     artwork::Artwork,
     assets::roboto,
     auth::{self, Operation, Session, SharedSession},

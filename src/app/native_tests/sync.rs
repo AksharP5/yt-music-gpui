@@ -2,7 +2,7 @@
 use super::navigation::{check_cache_window, confirm, deliver_page as deliver, reply};
 use crate::app::sync::tests::{page, response};
 use crate::{
-    account::{self, Connection, Effect, Mutation},
+    account::{self, Connection, Effect, Mutation, PlaylistEntry},
     app::{
         CatalogResult, CatalogTarget, Job, Music, Overlay, PendingNavigation, Query, Route, Startup,
     },
@@ -74,8 +74,10 @@ fn check_two_page_playlist(
 fn remove_row(id: &str, row: usize) -> Mutation {
     Mutation::RemoveFromPlaylist {
         id: id.into(),
-        video_id: format!("{row:011}"),
-        set_video_id: format!("occurrence-{row}"),
+        entries: vec![PlaylistEntry {
+            video_id: format!("{row:011}"),
+            set_video_id: format!("occurrence-{row}"),
+        }],
     }
 }
 
@@ -394,9 +396,11 @@ fn submit_playlist_edit(
         }
         PlaylistEdit::Remove(row) => (
             Mutation::RemoveFromPlaylist {
-                video_id: recording(row),
                 id: id.into(),
-                set_video_id: format!("occurrence-{row}"),
+                entries: vec![PlaylistEntry {
+                    video_id: recording(row),
+                    set_video_id: format!("occurrence-{row}"),
+                }],
             },
             Effect::Changed,
         ),
@@ -1840,7 +1844,7 @@ fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
                     cx,
                 );
                 let older_guide = view.catalog_requests.pending.try_recv().unwrap();
-                view.refresh_playlist_metadata("alpha", Vec::new(), None, None, cx);
+                view.refresh_playlist_metadata("alpha", Vec::new(), Vec::new(), None, cx);
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 deliver(view, metadata, Ok(playlist(2, false, "2 tracks")), cx);
                 assert_eq!(view.sidebar_playlists[0].subtitle, "2 tracks");
@@ -1868,7 +1872,7 @@ fn playlist_guide_replay_ends_with_its_read() -> Result<()> {
                         continue;
                     }
                 }
-                view.refresh_playlist_metadata("alpha", Vec::new(), None, None, cx);
+                view.refresh_playlist_metadata("alpha", Vec::new(), Vec::new(), None, cx);
                 let metadata = view.catalog_requests.pending.try_recv().unwrap();
                 deliver(view, metadata, Ok(playlist(1, false, "1 track")), cx);
                 view.request(Query::SidebarPlaylists, cx);
@@ -1920,17 +1924,15 @@ fn playlist_refreshes_expire_cached_pages_and_cancel_deleted_playlists() -> Resu
             assert_eq!(view.rows.len(), 1);
             assert_eq!(view.page.header.as_ref().unwrap().stats, "1 track");
 
-            view.refresh_playlist_metadata("alpha", Vec::new(), None, None, cx);
+            view.refresh_playlist_metadata("alpha", Vec::new(), Vec::new(), None, cx);
             let metadata = view.catalog_requests.pending.try_recv().unwrap();
             deliver(view, metadata, Ok(fresh), cx);
             assert!(view.forward_page.as_ref().unwrap().fetched_at.is_none(), "Metadata alone cannot certify the active page's full rows for caching");
 
-            confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"alpha".into(), video_id:video_id.into(), set_video_id:"added-occurrence".into(),
-            }, cx);
+            confirm(view, window, Mutation::RemoveFromPlaylist { id: "alpha".into(), entries: vec![PlaylistEntry { video_id: video_id.into(), set_video_id: "added-occurrence".into() }] }, cx);
             let deleted_read = view.catalog_requests.pending.try_recv().unwrap();
-            view.refresh_playlist_metadata("beta", Vec::new(), None, None, cx);
-            view.refresh_playlist_metadata("gamma", Vec::new(), None, None, cx);
+            view.refresh_playlist_metadata("beta", Vec::new(), Vec::new(), None, cx);
+            view.refresh_playlist_metadata("gamma", Vec::new(), Vec::new(), None, cx);
             confirm(view, window, Mutation::DeletePlaylist { id:"beta".into() }, cx);
             assert_eq!(view.sync.playlist_refreshes.iter().map(|refresh| refresh.id.as_str()).collect::<Vec<_>>(), ["alpha", "gamma"], "Deleting a queued playlist removes only that work");
             assert_eq!(view.catalog_requests.generations[CatalogTarget::PlaylistMetadata as usize].load(Ordering::Relaxed), deleted_read.id);
@@ -1975,9 +1977,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             assert!(view.catalog_requests.pending.is_empty(), "A move coalesces behind the in-flight read");
             view.account_event(added_row(view, "alpha", "00000000001", "new-occurrence", true), Some(window), cx);
             assert!(view.catalog_requests.pending.is_empty(), "An addition coalesces behind the in-flight read");
-            confirm(view, window, Mutation::RemoveFromPlaylist {
-                id:"alpha".into(), video_id:"00000000001".into(), set_video_id:"new-occurrence".into(),
-            }, cx);
+            confirm(view, window, Mutation::RemoveFromPlaylist { id: "alpha".into(), entries: vec![PlaylistEntry { video_id: "00000000001".into(), set_video_id: "new-occurrence".into() }] }, cx);
             assert!(view.catalog_requests.pending.is_empty());
             deliver(view, older_alpha, Err("Superseded metadata failure".into()), cx);
             let alpha = view.catalog_requests.pending.try_recv().unwrap();
@@ -2015,7 +2015,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             let loaded = view.page.clone();
             reply(view, loaded, cx);
 
-            view.refresh_playlist_metadata("alpha", Vec::new(), None, None, cx);
+            view.refresh_playlist_metadata("alpha", Vec::new(), Vec::new(), None, cx);
             let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).find(|job| job.query.target()==CatalogTarget::PlaylistMetadata).unwrap();
             view.error = Some("A newer save failed".into());
             deliver(view, job, Err("Older details refresh failed".into()), cx);
@@ -2023,7 +2023,7 @@ fn playlist_refreshes_keep_independent_edits_and_scope_failures() -> Result<()> 
             assert!(view.sync.playlist_metadata_error.is_none());
 
             view.error = None;
-            view.refresh_playlist_metadata("alpha", Vec::new(), None, None, cx);
+            view.refresh_playlist_metadata("alpha", Vec::new(), Vec::new(), None, cx);
             let job = std::iter::from_fn(|| view.catalog_requests.pending.try_recv().ok()).find(|job| job.query.target()==CatalogTarget::PlaylistMetadata).unwrap();
             deliver(view, job, Err("Details refresh failed".into()), cx);
             assert_eq!(view.error.as_deref(), Some("Details refresh failed"));
@@ -2086,6 +2086,38 @@ fn playlist_removal_deselects_only_the_removed_copy() -> Result<()> {
 
 #[test]
 #[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
+fn selected_songs_leave_your_own_playlist_in_one_edit() -> Result<()> {
+    check_playlist(|view, window, cx| {
+        let (commands, sent) = async_channel::unbounded();
+        view.account_commands = commands;
+        view.navigate(Route::Browse(BrowseLink::new("VLalpha", "Alpha")), cx);
+        reply(view, playlist_snapshot(&[0, 1, 50], 3, false), cx);
+        let songs = view.page.tracks();
+        view.toggle_selected(&songs[0], cx);
+        view.toggle_selected(&songs[2], cx);
+        assert_eq!(
+            view.selection_actions(cx).len(),
+            3,
+            "Only the playlist's owner can remove songs"
+        );
+
+        view.page.editable = true;
+        assert_eq!(view.selection_actions(cx).len(), 4);
+        view.remove_selection(cx);
+        assert!(view.selected_songs.is_empty());
+        let account::Command::Apply { mutation, .. } = sent.try_recv().unwrap() else {
+            panic!("Expected a playlist edit");
+        };
+        assert!(sent.is_empty());
+        confirm(view, window, *mutation, cx);
+        let left = view.page.tracks();
+        assert_eq!(left.len(), 1);
+        assert!(left[0].same_playlist_entry(&songs[1]));
+    })
+}
+
+#[test]
+#[ignore = "requires desktop, private D-Bus and isolated runtime/data; synthetic accounts only"]
 fn an_open_song_menu_stays_beside_its_song_when_rows_move() -> Result<()> {
     use crate::app::{OverlayPlacement, pages::items::track_menu};
 
@@ -2131,7 +2163,7 @@ fn playlist_edits_refresh_details_without_replacing_loaded_songs() -> Result<()>
             view.revalidate_page(cx);
             let older_page = view.catalog_requests.pending.try_recv().unwrap();
             let track = view.page.tracks()[0].clone();
-            let removal = Mutation::RemoveFromPlaylist { id:"synthetic".into(), video_id:track.id, set_video_id:"occurrence-0".into() };
+            let removal = Mutation::RemoveFromPlaylist { id: "synthetic".into(), entries: vec![PlaylistEntry { video_id: track.id, set_video_id: "occurrence-0".into() }] };
             assert!(view.mutate(removal.clone(), cx));
             assert!(matches!(commands.try_recv().unwrap(), account::Command::Apply { .. }));
             confirm(view, window, removal, cx);

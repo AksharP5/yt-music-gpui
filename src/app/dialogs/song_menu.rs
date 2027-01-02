@@ -251,12 +251,13 @@ impl SongMenu {
                     return;
                 };
                 let id = playlist.id.clone();
-                let set_video_id = details.set_video_id.clone().unwrap_or_default();
+                let Some(entry) = PlaylistEntry::of(track) else {
+                    return;
+                };
                 let mutation = if action == RemoveFromPlaylist {
                     Mutation::RemoveFromPlaylist {
                         id,
-                        video_id: track.id.clone(),
-                        set_video_id,
+                        entries: vec![entry],
                     }
                 } else {
                     let Some(before) = &playlist.moves[usize::from(action == MoveDown)] else {
@@ -264,7 +265,7 @@ impl SongMenu {
                     };
                     Mutation::MoveInPlaylist {
                         id,
-                        set_video_id,
+                        set_video_id: entry.set_video_id,
                         before: before.clone(),
                     }
                 };

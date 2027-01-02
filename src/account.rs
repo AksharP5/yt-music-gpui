@@ -169,8 +169,7 @@ pub enum Mutation {
     },
     RemoveFromPlaylist {
         id: String,
-        video_id: String,
-        set_video_id: String,
+        entries: Vec<PlaylistEntry>,
     },
     MoveInPlaylist {
         id: String,
@@ -216,6 +215,22 @@ pub struct HomeCard {
     pub item: Item,
     pub shelf: String,
     pub index: usize,
+}
+
+/// One copy of a song in a playlist, which can hold the same song more than once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    pub video_id: String,
+    pub set_video_id: String,
+}
+
+impl PlaylistEntry {
+    pub fn of(track: &Track) -> Option<Self> {
+        Some(Self {
+            video_id: track.id.clone(),
+            set_video_id: track.details.set_video_id.clone()?,
+        })
+    }
 }
 
 impl Mutation {
@@ -1394,14 +1409,18 @@ impl Catalog {
                     json!({"playlistId":playlist_id(id),"actions":actions}),
                 )
             }
-            Mutation::RemoveFromPlaylist {
-                id,
-                video_id,
-                set_video_id,
-            } => (
-                "browse/edit_playlist",
-                json!({"playlistId":playlist_id(id),"actions":[{"action":"ACTION_REMOVE_VIDEO","removedVideoId":video_id,"setVideoId":set_video_id}]}),
-            ),
+            Mutation::RemoveFromPlaylist { id, entries } => {
+                let actions: Vec<_> = entries
+                    .iter()
+                    .map(|entry| {
+                        json!({"action":"ACTION_REMOVE_VIDEO","removedVideoId":entry.video_id,"setVideoId":entry.set_video_id})
+                    })
+                    .collect();
+                (
+                    "browse/edit_playlist",
+                    json!({"playlistId":playlist_id(id),"actions":actions}),
+                )
+            }
             Mutation::MoveInPlaylist {
                 id,
                 set_video_id,
@@ -1794,14 +1813,21 @@ mod tests {
         let shared = auth::shared(Some(synthetic_session()));
         let expected = shared.read().unwrap().clone().unwrap();
         let catalog = Catalog::new().unwrap().for_session(Some(expected.clone()));
-        for (mutation, action) in [
+        for (mutation, actions) in [
             (
                 Mutation::RemoveFromPlaylist {
                     id: "PLedited".into(),
-                    video_id: "abcdefghijk".into(),
-                    set_video_id: "later-occurrence".into(),
+                    entries: ["first", "second"]
+                        .map(|copy| PlaylistEntry {
+                            video_id: "abcdefghijk".into(),
+                            set_video_id: copy.into(),
+                        })
+                        .into(),
                 },
-                "ACTION_REMOVE_VIDEO",
+                json!([
+                    {"action":"ACTION_REMOVE_VIDEO","removedVideoId":"abcdefghijk","setVideoId":"first"},
+                    {"action":"ACTION_REMOVE_VIDEO","removedVideoId":"abcdefghijk","setVideoId":"second"}
+                ]),
             ),
             (
                 Mutation::MoveInPlaylist {
@@ -1809,7 +1835,11 @@ mod tests {
                     set_video_id: "later-occurrence".into(),
                     before: Some("another-later-occurrence".into()),
                 },
-                "ACTION_MOVE_VIDEO_BEFORE",
+                json!([{
+                    "action":"ACTION_MOVE_VIDEO_BEFORE",
+                    "setVideoId":"later-occurrence",
+                    "movedSetVideoIdSuccessor":"another-later-occurrence"
+                }]),
             ),
         ] {
             for status in [
@@ -1824,8 +1854,7 @@ mod tests {
                     |endpoint, body| {
                         assert_eq!(endpoint, "browse/edit_playlist");
                         assert_eq!(body["playlistId"], "PLedited");
-                        assert_eq!(body["actions"][0]["setVideoId"], "later-occurrence");
-                        assert_eq!(body["actions"][0]["action"], action);
+                        assert_eq!(body["actions"], actions);
                         Ok(json!({"status":status}))
                     },
                 );

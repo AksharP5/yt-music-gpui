@@ -133,9 +133,32 @@ impl Music {
         self.show_toast(toast, cx);
     }
 
+    /// Takes the selected songs out of the playlist being shown, when it can be edited.
+    fn selection_removal(&self) -> Option<Mutation> {
+        if self.account.is_none() || !self.page.editable {
+            return None;
+        }
+        Some(Mutation::RemoveFromPlaylist {
+            id: self.route.collection_browse_id(true)?.to_owned(),
+            entries: self
+                .selected_songs
+                .iter()
+                .map(PlaylistEntry::of)
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    pub(in crate::app) fn remove_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(removal) = self.selection_removal()
+            && self.mutate(removal, cx)
+        {
+            self.clear_selection(cx);
+        }
+    }
+
     /// The toolbar's More actions menu.
-    pub(in crate::app) fn selection_actions(&self, cx: &Context<Self>) -> [AnyElement; 3] {
-        [
+    pub(in crate::app) fn selection_actions(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut actions = vec![
             self.menu_action(
                 "menu-playlist",
                 "Save to playlist",
@@ -148,7 +171,16 @@ impl Music {
             self.menu_action("menu-enqueue", "Add to queue", cx, |view, _, cx| {
                 view.queue_selection(cx)
             }),
-        ]
+        ];
+        if self.selection_removal().is_some() {
+            actions.push(self.menu_action(
+                "menu-remove-occurrence",
+                "Remove from playlist",
+                cx,
+                |view, _, cx| view.remove_selection(cx),
+            ));
+        }
+        actions
     }
 
     /// The web's toolbar, centered 32px above the bottom of the page:
