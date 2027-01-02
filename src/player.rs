@@ -237,6 +237,22 @@ pub struct PlayOptions {
     pub full_lookup: bool,
 }
 
+/// A caption language available for the playing video.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptionTrack {
+    pub language: String,
+    pub label: String,
+    pub auto: bool,
+}
+
+/// Remembered caption choice, distinguishing manual and auto-generated tracks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptionPreference {
+    pub language: String,
+    #[serde(default)]
+    pub auto: bool,
+}
+
 /// A sound output mpv can play to. mpv finds it again by `name`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioDevice {
@@ -255,6 +271,7 @@ pub struct PlayerOptions {
     pub audio_output: Option<String>,
     pub audio_device: Option<String>,
     pub captions: bool,
+    pub caption_language: Option<CaptionPreference>,
 }
 
 impl Default for PlayerOptions {
@@ -270,6 +287,7 @@ impl Default for PlayerOptions {
             audio_output: None,
             audio_device: None,
             captions: false,
+            caption_language: None,
         }
     }
 }
@@ -331,6 +349,11 @@ pub enum PlayerEvent {
         track_id: u64,
         seekable: bool,
     },
+    CaptionTracks {
+        track_id: u64,
+        tracks: Vec<CaptionTrack>,
+        active: Option<usize>,
+    },
     CaptionsFailed {
         track_id: u64,
     },
@@ -377,6 +400,7 @@ enum PlayerCommand {
     },
     Pause(bool),
     Captions(bool),
+    CaptionLanguage(Option<CaptionPreference>),
     FollowCue(Option<std::ops::Range<f64>>),
     Stats(bool),
     Seek(SeekRequest),
@@ -691,6 +715,10 @@ impl Player {
     }
     pub fn set_captions(&self, enabled: bool) -> Result<()> {
         self.send(PlayerCommand::Captions(enabled))
+    }
+
+    pub fn set_caption_language(&self, language: Option<CaptionPreference>) -> Result<()> {
+        self.send(PlayerCommand::CaptionLanguage(language))
     }
     /// Report a position as soon as playback leaves the currently displayed cue.
     pub fn follow_cue(&self, cue: Option<std::ops::Range<f64>>) -> Result<()> {
@@ -2345,7 +2373,11 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 loaded: true,
                 current: Some(1),
                 desired: Some(1),
-                captions: [(1, captions.to_str().unwrap().to_owned())].into(),
+                captions: [(
+                    1,
+                    native::ResolvedCaptions::single(captions.to_str().unwrap()),
+                )]
+                .into(),
                 ..Default::default()
             };
             for (second, enabled) in [(0, true), (1, false), (1, true), (1, false), (2, true)] {
@@ -2353,9 +2385,11 @@ os.kill(os.getpid(), signal.SIGSTOP)
                 state.apply_captions(&mut socket)?;
                 if second == 0 {
                     // The first seek can finish before mpv has opened the VTT.
-                    let id = state
+                    let (id, _) = state
                         .caption_request
-                        .expect("CC must start a subtitle load");
+                        .as_ref()
+                        .expect("CC must start a subtitle load")
+                        .clone();
                     let deadline = Instant::now() + Duration::from_secs(5);
                     loop {
                         let reply = socket.read_message(deadline)?;

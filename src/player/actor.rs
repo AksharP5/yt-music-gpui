@@ -291,6 +291,7 @@ pub(super) fn run(
     let mut actor = Actor {
         state: PlaybackState {
             captions_enabled: options.captions,
+            caption_language: options.caption_language,
             ..PlaybackState::default()
         },
         connection,
@@ -333,6 +334,13 @@ pub(super) fn run(
                 Ok(PlayerCommand::Captions(enabled)) => {
                     actor.state.captions_enabled = enabled;
                     actor.state.apply_captions(&mut actor.connection)?;
+                }
+                Ok(PlayerCommand::CaptionLanguage(language)) => {
+                    actor.state.caption_language = language;
+                    actor.state.apply_captions(&mut actor.connection)?;
+                    if let Some(track_id) = actor.state.loaded_track() {
+                        actor.state.emit_caption_tracks(track_id, actor.events);
+                    }
                 }
                 Ok(PlayerCommand::FollowCue(cue)) => {
                     actor.state.cue = cue;
@@ -680,6 +688,7 @@ impl Actor<'_> {
                     captions: state.captions.contains_key(&track_id),
                     live: state.live.contains(&track_id),
                 });
+                state.emit_caption_tracks(track_id, self.events);
                 if state.buffering {
                     let _ = self.events.send_blocking(PlayerEvent::Buffering {
                         track_id,
@@ -2228,7 +2237,7 @@ pub(super) mod tests {
             expires: SystemTime::now() + Duration::from_secs(600),
             available: None,
             live_audio: None,
-            captions: None,
+            captions: crate::player::native::ResolvedCaptions::default(),
         };
         actor.next = NextTrack::Resolved {
             target: track_2,
@@ -2298,7 +2307,7 @@ pub(super) mod tests {
             expires: SystemTime::now() + Duration::from_secs(600),
             available: None,
             live_audio: None,
-            captions: Some(captions.into()),
+            captions: crate::player::native::ResolvedCaptions::single(captions),
         };
         actor.next = NextTrack::Resolved { target, stream };
         actor.append_prepared().unwrap();
@@ -2444,7 +2453,7 @@ pub(super) mod tests {
             expires: SystemTime::now() + Duration::from_secs(600),
             available: None,
             live_audio: None,
-            captions: None,
+            captions: crate::player::native::ResolvedCaptions::default(),
         };
         actor.next = NextTrack::Resolved { target, stream };
         actor.append_prepared().unwrap();
@@ -2556,7 +2565,7 @@ pub(super) mod tests {
                 expires: SystemTime::now() + Duration::from_secs(600),
                 available: None,
                 live_audio: None,
-                captions: None,
+                captions: crate::player::native::ResolvedCaptions::default(),
             },
         };
         actor
@@ -2624,7 +2633,7 @@ pub(super) mod tests {
                 expires: SystemTime::now() + Duration::from_secs(600),
                 available: Some(SystemTime::now() + Duration::from_secs(5)),
                 live_audio: None,
-                captions: None,
+                captions: crate::player::native::ResolvedCaptions::default(),
             }),
         });
         actor
@@ -2692,7 +2701,7 @@ pub(super) mod tests {
             expires: expire - Duration::from_secs(60),
             available: None,
             live_audio: None,
-            captions: None,
+            captions: crate::player::native::ResolvedCaptions::default(),
         });
         actor
             .play(
@@ -2747,7 +2756,7 @@ pub(super) mod tests {
             expires: SystemTime::now() + Duration::from_secs(hours * 60 * 60),
             available: None,
             live_audio: None,
-            captions: None,
+            captions: crate::player::native::ResolvedCaptions::default(),
         };
         let target = |id: &str, track_id| PreparedTarget {
             lane: ResolverLane::Fast,
@@ -2887,7 +2896,7 @@ pub(super) mod tests {
                     expires: SystemTime::now() + Duration::from_secs(6 * 60 * 60),
                     available: Some(SystemTime::now() + hold),
                     live_audio: None,
-                    captions: None,
+                    captions: crate::player::native::ResolvedCaptions::default(),
                 },
             };
             if skipped {
@@ -2977,7 +2986,7 @@ pub(super) mod tests {
                     expires: SystemTime::now() + Duration::from_secs(6 * 60 * 60),
                     available: None,
                     live_audio: None,
-                    captions: None,
+                    captions: crate::player::native::ResolvedCaptions::default(),
                 },
             };
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -3063,7 +3072,7 @@ pub(super) mod tests {
                 expires: SystemTime::now() + Duration::from_secs(600),
                 available: None,
                 live_audio: None,
-                captions: None,
+                captions: crate::player::native::ResolvedCaptions::default(),
             },
         };
         actor.stats = Some(StatsPoll {

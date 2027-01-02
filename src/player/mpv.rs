@@ -873,15 +873,21 @@ pub(super) struct PlaybackState {
     pub(super) accepted_seek_target: Option<f64>,
     pub(super) position_observer: u64,
     pub(super) position_clock: PositionClock,
-    /// Caption URLs of the loaded and upcoming tracks, by track ID.
-    pub(super) captions: HashMap<u64, String>,
+    /// Caption tracks of the loaded and upcoming tracks, by track ID.
+    pub(super) captions: HashMap<u64, super::native::ResolvedCaptions>,
+    /// Preferred caption track, or `None` for the automatic default.
+    pub(super) caption_language: Option<super::CaptionPreference>,
     /// Which of the loaded and upcoming tracks stream live.
     pub(super) live: HashSet<u64>,
     /// Where in its rewind window the loaded live stream started playing.
     pub(super) live_origin: Option<f64>,
     pub(super) captions_enabled: bool,
-    /// Kept until the download fails or mpv drops the file, so toggling CC reuses it.
-    pub(super) caption_request: Option<i64>,
+    /// In-flight `sub-add` request ID and its URL, serialized so switches never race in mpv.
+    pub(super) caption_request: Option<(i64, String)>,
+    /// Caption URL confirmed loaded on the active file, removed before loading a replacement.
+    pub(super) caption_loaded: Option<String>,
+    /// Set when a completed/failed in-flight download leaves a newer caption choice waiting.
+    pub(super) caption_sync_needed: bool,
     /// Cleared once we've returned the detached decoder's freed memory.
     pub(super) video_detached_at: Option<Instant>,
     pub(super) video_recovery: VideoRecovery,
@@ -1109,7 +1115,7 @@ impl PlaybackState {
             };
             connection.pause(target, self.pause_revision)?;
         }
-        if need_metadata {
+        if need_metadata || std::mem::take(&mut self.caption_sync_needed) {
             self.apply_captions(connection)?;
         }
         Ok(())
@@ -1158,8 +1164,8 @@ impl PlaybackState {
         let kept = |id: &u64| *id != track_id && keep.contains(&Some(*id));
         self.captions.retain(|id, _| kept(id));
         self.live.retain(kept);
-        if let Some(url) = &stream.captions {
-            self.captions.insert(track_id, url.clone());
+        if !stream.captions.is_empty() {
+            self.captions.insert(track_id, stream.captions.clone());
         }
         if stream.is_live() {
             self.live.insert(track_id);
@@ -1170,16 +1176,43 @@ impl PlaybackState {
         self.current.is_some_and(|id| self.live.contains(&id))
     }
 
+    fn wanted_caption_url(&self) -> Option<&str> {
+        let track_id = self.loaded_track()?;
+        self.captions
+            .get(&track_id)?
+            .select_url(self.caption_language.as_ref())
+            .map(|(_, url)| url)
+    }
+
+    pub(super) fn emit_caption_tracks(
+        &self,
+        track_id: u64,
+        events: &async_channel::Sender<PlayerEvent>,
+    ) {
+        if let Some(caps) = self.captions.get(&track_id)
+            && caps.tracks.len() > 1
+        {
+            let _ = events.send_blocking(PlayerEvent::CaptionTracks {
+                track_id,
+                tracks: caps.public_tracks(),
+                active: caps.select(self.caption_language.as_ref()),
+            });
+        }
+    }
+
     /// Show or hide captions on the loaded file. mpv fetches the track the
     /// first time they show, so a video watched without them never loads it.
     pub(super) fn apply_captions(&mut self, connection: &mut MpvConnection) -> Result<()> {
         if self.captions_enabled
             && self.caption_request.is_none()
-            && let Some(track_id) = self.loaded_track()
-            && let Some(url) = self.captions.get(&track_id)
+            && let Some(url) = self.wanted_caption_url().map(str::to_owned)
+            && self.caption_loaded.as_deref() != Some(url.as_str())
         {
-            self.caption_request =
-                Some(connection.async_command(json!(["sub-add", url, "select"]))?);
+            if self.caption_loaded.take().is_some() {
+                connection.command(json!(["sub-remove"]), None)?;
+            }
+            let id = connection.async_command(json!(["sub-add", &url, "select"]))?;
+            self.caption_request = Some((id, url));
         }
         connection.command(
             json!(["set_property", "sub-visibility", self.captions_enabled]),
@@ -1421,14 +1454,27 @@ impl PlaybackState {
             }
             return;
         }
-        if self.caption_request == Some(request_id) {
-            if value["error"] != "success" {
-                self.caption_request = None;
-                if self.captions_enabled
-                    && let Some(track_id) = self.loaded_track()
-                {
-                    let _ = events.send_blocking(PlayerEvent::CaptionsFailed { track_id });
+        if self
+            .caption_request
+            .as_ref()
+            .is_some_and(|(id, _)| *id == request_id)
+        {
+            let Some((_, url)) = self.caption_request.take() else {
+                return;
+            };
+            let wanted = self.wanted_caption_url();
+            let superseded = wanted != Some(url.as_str());
+            if value["error"] == "success" {
+                self.caption_loaded = Some(url);
+                if self.captions_enabled && superseded {
+                    self.caption_sync_needed = true;
                 }
+            } else if self.captions_enabled && superseded {
+                self.caption_sync_needed = true;
+            } else if self.captions_enabled
+                && let Some(track_id) = self.loaded_track()
+            {
+                let _ = events.send_blocking(PlayerEvent::CaptionsFailed { track_id });
             }
             return;
         }
@@ -1464,6 +1510,9 @@ impl PlaybackState {
             Some("start-file") => {
                 self.video_recovery = VideoRecovery::Idle;
                 self.file_active = true;
+                self.caption_request = None;
+                self.caption_loaded = None;
+                self.caption_sync_needed = false;
                 self.advancing_to = None;
                 self.loaded = false;
                 self.seekable = false;
@@ -1495,6 +1544,8 @@ impl PlaybackState {
                 self.loaded = true;
                 self.metadata_requested = false;
                 self.caption_request = None;
+                self.caption_loaded = None;
+                self.caption_sync_needed = false;
                 self.reset_telemetry();
                 if self.video_detached_at.take().is_some() {
                     release_freed_memory();
@@ -1505,6 +1556,7 @@ impl PlaybackState {
                     captions: self.captions.contains_key(&track_id),
                     live: self.live.contains(&track_id),
                 });
+                self.emit_caption_tracks(track_id, events);
                 if self.seekable {
                     let _ = events.send_blocking(PlayerEvent::Seekable {
                         track_id,
@@ -3327,7 +3379,7 @@ pub(super) mod tests {
             expires: SystemTime::now() + Duration::from_secs(60),
             available: None,
             live_audio: None,
-            captions: Some(captions.into()),
+            captions: crate::player::native::ResolvedCaptions::single(captions),
         };
         let mut playback = Playback::new(PlaybackState {
             desired: Some(2),
@@ -3391,12 +3443,119 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn switching_caption_language_replaces_loaded_subtitle_without_reloading_video() {
+        let en = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&fmt=vtt";
+        let ja = "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=ja&fmt=vtt";
+        let (socket, mut mpv) = IpcStream::pair().unwrap();
+        mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut connection = MpvConnection::new(socket);
+        let mut playback = Playback::with_loaded_track(true);
+        playback.state.metadata_requested = true;
+        playback.state.captions.insert(
+            1,
+            crate::player::native::ResolvedCaptions {
+                tracks: vec![
+                    crate::player::native::ResolvedCaption {
+                        track: crate::player::CaptionTrack {
+                            language: "en".into(),
+                            label: "English".into(),
+                            auto: false,
+                        },
+                        url: en.into(),
+                    },
+                    crate::player::native::ResolvedCaption {
+                        track: crate::player::CaptionTrack {
+                            language: "ja".into(),
+                            label: "Japanese".into(),
+                            auto: false,
+                        },
+                        url: ja.into(),
+                    },
+                ],
+                default_index: Some(0),
+            },
+        );
+        let mut drain = || {
+            let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+            while let Ok(count @ 1..) = mpv.read(&mut chunk) {
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice::<Value>(line).unwrap()["command"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        // 1. Start downloading English; switch to Japanese BEFORE English finishes.
+        // No premature sub-remove or concurrent sub-add may be sent while English is in flight.
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut connection).unwrap();
+        let first_req = playback.state.caption_request.as_ref().unwrap().0;
+        playback.state.caption_language = Some(crate::player::CaptionPreference {
+            language: "ja".into(),
+            auto: false,
+        });
+        playback.state.apply_captions(&mut connection).unwrap();
+        assert_eq!(
+            drain(),
+            [
+                json!(["sub-add", en, "select"]),
+                json!(["set_property", "sub-visibility", true]),
+                json!(["set_property", "sub-visibility", true]),
+            ]
+        );
+
+        // 2. Once English completes, read_messages removes it and fetches Japanese cleanly.
+        connection.pending =
+            format!("{{\"request_id\":{first_req},\"error\":\"success\"}}\n").into_bytes();
+        playback
+            .state
+            .read_messages(&mut connection, &playback.events)
+            .unwrap();
+        let second_req = playback.state.caption_request.as_ref().unwrap().0;
+        assert_ne!(first_req, second_req);
+        assert_eq!(
+            drain(),
+            [
+                json!(["sub-remove"]),
+                json!(["sub-add", ja, "select"]),
+                json!(["set_property", "sub-visibility", true]),
+            ]
+        );
+
+        // 3. Once Japanese completes, caption_loaded settles on Japanese and toggling CC reuses it.
+        connection.pending =
+            format!("{{\"request_id\":{second_req},\"error\":\"success\"}}\n").into_bytes();
+        playback
+            .state
+            .read_messages(&mut connection, &playback.events)
+            .unwrap();
+        assert_eq!(playback.state.caption_loaded.as_deref(), Some(ja));
+        assert!(playback.state.caption_request.is_none());
+        playback.state.captions_enabled = false;
+        playback.state.apply_captions(&mut connection).unwrap();
+        playback.state.captions_enabled = true;
+        playback.state.apply_captions(&mut connection).unwrap();
+        assert_eq!(
+            drain(),
+            [
+                json!(["set_property", "sub-visibility", false]),
+                json!(["set_property", "sub-visibility", true]),
+            ]
+        );
+    }
+
+    #[test]
     fn a_failed_caption_download_can_retry_without_reloading_the_video() {
         let (socket, mut mpv) = IpcStream::pair().unwrap();
         mpv.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let mut connection = MpvConnection::new(socket);
         let mut playback = Playback::with_loaded_track(true);
-        playback.state.captions.insert(1, "captions.vtt".into());
+        playback.state.captions.insert(
+            1,
+            crate::player::native::ResolvedCaptions::single("captions.vtt"),
+        );
         playback.state.captions_enabled = true;
         playback.state.apply_captions(&mut connection).unwrap();
         let download = socket_message(&mut mpv);
@@ -3862,7 +4021,10 @@ pub(super) mod tests {
             entries: HashMap::from([(10, 1)]),
             paused: true,
             pause_sync: PauseSync::AfterLoad { target: true },
-            captions: HashMap::from([(1, captions.into())]),
+            captions: HashMap::from([(
+                1,
+                crate::player::native::ResolvedCaptions::single(captions),
+            )]),
             captions_enabled: true,
             ..Default::default()
         });
@@ -3943,7 +4105,7 @@ pub(super) mod tests {
                 json!({"command": ["get_property", "duration"], "request_id": id(1)}),
                 json!({"command": ["set_property", "pause", true]}),
                 json!({"command": ["get_property", "pause"], "request_id": id(3)}),
-                json!({"command": ["sub-add", captions, "select"], "async": true, "request_id": playback.state.caption_request.unwrap()}),
+                json!({"command": ["sub-add", captions, "select"], "async": true, "request_id": playback.state.caption_request.as_ref().unwrap().0}),
                 json!({"command": ["set_property", "sub-visibility", true]}),
             ]
         );

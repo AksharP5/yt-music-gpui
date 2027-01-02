@@ -1388,6 +1388,8 @@ impl Music {
             self.position = start;
         }
         self.captions_track = None;
+        self.caption_tracks.clear();
+        self.active_caption = None;
         self.buffered = None;
         self.buffered_redraw = None;
         self.audio_output_reopen = None;
@@ -1546,6 +1548,18 @@ impl Music {
                 }
                 return;
             }
+            PlayerEvent::CaptionTracks {
+                track_id,
+                tracks,
+                active,
+            } if Some(track_id) == self.active_id => {
+                self.caption_tracks = tracks;
+                self.active_caption = active;
+                if matches!(self.overlay_kind(), Some(Overlay::CaptionTracks)) {
+                    cx.notify();
+                }
+                return;
+            }
             PlayerEvent::CaptionsFailed { track_id }
                 if self.wants_captions(track_id)
                     && self
@@ -1646,6 +1660,8 @@ impl Music {
                     return;
                 }
                 self.captions_track = captions.then_some(track_id);
+                self.caption_tracks.clear();
+                self.active_caption = None;
                 self.live_track = live.then_some(track_id);
                 self.sync_playback_speed();
                 self.age_restricted = None;

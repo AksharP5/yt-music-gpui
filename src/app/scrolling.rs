@@ -993,6 +993,7 @@ impl Music {
             | Overlay::SongText { .. }
             | Overlay::Description { .. }
             | Overlay::Chapters(_)
+            | Overlay::CaptionTracks
             | Overlay::NoKeyring(_) => Some(Scroller::Div(self.overlay_scroll.clone())),
             _ => None,
         }

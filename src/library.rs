@@ -238,6 +238,9 @@ pub struct Library {
     pub video_quality: VideoQuality,
     /// Whether captions show over videos that have them, as the web's CC button sets.
     pub captions: bool,
+    /// Preferred caption language code, or `None` for YouTube's default choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption_language: Option<crate::player::CaptionPreference>,
     pub discord_presence: bool,
     /// Plays stay out of the guest History and out of the account's YouTube history.
     pub pause_history: bool,
@@ -278,6 +281,7 @@ impl Default for Library {
             video: false,
             video_quality: VideoQuality::default(),
             captions: false,
+            caption_language: None,
             discord_presence: false,
             restricted_mode: false,
             location: None,
@@ -1489,6 +1493,7 @@ struct Preferences {
     video: bool,
     video_quality: VideoQuality,
     captions: bool,
+    caption_language: Option<crate::player::CaptionPreference>,
     discord_presence: bool,
     restricted_mode: bool,
     location: Option<Location>,
@@ -1511,6 +1516,7 @@ impl From<&Library> for Preferences {
             video: library.video,
             video_quality: library.video_quality,
             captions: library.captions,
+            caption_language: library.caption_language.clone(),
             discord_presence: library.discord_presence,
             restricted_mode: library.restricted_mode,
             location: library.location,
@@ -1534,6 +1540,7 @@ impl Preferences {
         library.video = self.video;
         library.video_quality = self.video_quality;
         library.captions = self.captions;
+        library.caption_language = self.caption_language;
         library.discord_presence = self.discord_presence;
         library.restricted_mode = self.restricted_mode;
         library.location = self.location;

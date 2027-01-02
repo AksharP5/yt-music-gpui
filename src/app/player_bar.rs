@@ -518,6 +518,33 @@ impl Music {
         self.library.video && self.captions_track.is_some() && self.captions_track == self.active_id
     }
 
+    pub(in crate::app) fn has_caption_choices(&self) -> bool {
+        self.has_captions() && self.caption_tracks.len() > 1
+    }
+
+    pub(in crate::app) fn set_caption_language(
+        &mut self,
+        language: Option<crate::player::CaptionPreference>,
+        label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.library.caption_language = language.clone();
+        // Set the language before enabling captions so mpv never starts loading
+        // the default track first and racing against the chosen track.
+        self.player_command(|player| player.set_caption_language(language));
+        if !self.library.captions {
+            self.library.captions = true;
+            self.player_command(|player| player.set_captions(true));
+        }
+        self.save_preferences();
+        if let Some(label) = label {
+            self.show_toast(format!("Captions: {label}"), cx);
+        } else {
+            self.show_toast("Captions: Automatic", cx);
+        }
+        self.notify_playback(cx);
+    }
+
     pub(in crate::app) fn wants_captions(&self, track_id: u64) -> bool {
         self.active_id == Some(track_id) && self.library.captions && self.has_captions()
     }
@@ -1319,6 +1346,15 @@ impl Music {
             self.theme,
             cx,
             |view, _, cx| view.toggle_captions(cx),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|view, _, window, cx| {
+                if view.has_caption_choices() {
+                    cx.stop_propagation();
+                    view.open_overlay(Overlay::CaptionTracks, window, cx);
+                }
+            }),
         )
     }
 
