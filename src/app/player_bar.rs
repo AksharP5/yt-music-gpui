@@ -1016,6 +1016,50 @@ impl Music {
                                             })),
                                     )
                                 })
+                                .when(
+                                    self.sleep_choice()
+                                        != crate::app::playback::sleep::SleepChoice::Off,
+                                    |d| {
+                                        let label = self.sleep_label();
+                                        d.child(
+                                            div()
+                                                .id("sleep-timer-indicator")
+                                                .role(Role::Button)
+                                                .aria_label(format!("Sleep timer: {label}"))
+                                                .icon_keyboard_control()
+                                                .px(px(6.))
+                                                .py(px(2.))
+                                                .rounded(px(4.))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.))
+                                                .text_size(px(12.))
+                                                .text_color(rgb(0xaaaaaa))
+                                                .cursor_pointer()
+                                                .hover(|d| {
+                                                    d.bg(hover_fill()).text_color(theme.text)
+                                                })
+                                                .hint("Sleep timer", theme)
+                                                .child(icon(
+                                                    "menu-sleep",
+                                                    14.,
+                                                    rgb(0xaaaaaa).into(),
+                                                ))
+                                                .child(label)
+                                                .on_click(cx.listener(|view, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    view.open_overlay(
+                                                        Overlay::Settings,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                    view.settings_section =
+                                                        SettingsSection::Playback;
+                                                    view.settings_listed = false;
+                                                })),
+                                        )
+                                    },
+                                )
                             })
                     })
                     .child(div().flex_1().min_w_0().flex().justify_center().child({
