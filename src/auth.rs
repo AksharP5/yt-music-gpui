@@ -1077,7 +1077,6 @@ fn require_ram_backed(runtime: &Path) -> Result<()> {
 const ALREADY_RUNNING: &str =
     "YouTube Music is already running. Close its window before opening another instance.";
 
-#[cfg(any(target_os = "linux", windows))]
 pub fn instance_running(error: &anyhow::Error) -> bool {
     error
         .chain()

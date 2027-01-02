@@ -178,6 +178,24 @@ fn wait_for_instance(
     }
 }
 
+/// Opens the running copy, which may live in another folder, the way Finder would, so it
+/// shows its window. Returns false if no other copy of this app is running.
+#[cfg(target_os = "macos")]
+fn reopen_running() -> bool {
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+    use objc2_foundation::NSBundle;
+
+    let Some(identifier) = NSBundle::mainBundle().bundleIdentifier() else {
+        return false;
+    };
+    let own = NSRunningApplication::currentApplication().processIdentifier();
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
+        .iter()
+        .filter(|app| app.processIdentifier() != own)
+        .find_map(|app| app.bundleURL())
+        .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+}
+
 fn main() {
     #[cfg(windows)]
     os::attach_parent_console();
@@ -266,6 +284,15 @@ fn main() {
                     exit_on_startup_error(&cause.context("YouTube Music is already running"))
                 }
             }
+        }
+        // An existing window can't honor --connect and might expose a saved account for --guest.
+        #[cfg(target_os = "macos")]
+        Err(error)
+            if startup == app::Startup::Restore
+                && auth::instance_running(&error)
+                && reopen_running() =>
+        {
+            return;
         }
         Err(error) => exit_on_startup_error(&error),
     };
