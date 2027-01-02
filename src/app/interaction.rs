@@ -30,6 +30,7 @@ pub(in crate::app) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Go to Library", "gl"),
             ("Go to Settings", "g,"),
             ("Search", "/ or CTRL/CMD + k"),
+            ("Find in playlist", "CTRL/CMD + f"),
             ("Back", "ALT + left arrow or mouse back"),
             ("Forward", "ALT + right arrow or mouse forward"),
         ],
@@ -507,6 +508,17 @@ impl Music {
                 self.close_overlay(window, cx);
                 self.open_search(window, cx);
             }
+            cx.stop_propagation();
+            return;
+        }
+        if secondary
+            && key == "f"
+            && !self.player_open
+            && !self.is_player_fullscreen(window)
+            && self.can_find_in_playlist()
+        {
+            self.close_overlay(window, cx);
+            self.open_playlist_find(window, cx);
             cx.stop_propagation();
             return;
         }
