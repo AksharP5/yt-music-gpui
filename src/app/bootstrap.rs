@@ -677,6 +677,7 @@ impl Music {
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             window_handle: None,
             window_visible: false,
+            reopen_after_close: false,
             mini_player: None,
             opening_mini: None,
             window_bounds: None,

@@ -514,6 +514,15 @@ fn close_mini(music: &Entity<Music>, cx: &mut App) {
 /// player.
 pub(in crate::app) fn show_window(music: Entity<Music>, cx: &mut App) {
     if let Some(window) = music.read(cx).window_handle {
+        if music
+            .read(cx)
+            .video
+            .as_ref()
+            .is_some_and(VideoAttachment::is_closing)
+        {
+            music.update(cx, |music, _| music.reopen_after_close = true);
+            return;
+        }
         if music.read(cx).opening_mini.is_some() {
             close_mini(&music, cx);
             music.update(cx, |_, cx| cx.notify());
@@ -562,9 +571,7 @@ pub(in crate::app) fn window_should_close(window: &mut Window, cx: &mut App) -> 
             .is_none_or(|video| video.close(window, cx))
     });
     #[cfg(windows)]
-    if close {
-        crate::os::unmark_app_window(window);
-    }
+    crate::os::unmark_app_window(window);
     close
 }
 
@@ -620,6 +627,11 @@ impl Music {
         self.fullscreen_controls = None;
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
+        }
+        if std::mem::take(&mut self.reopen_after_close) {
+            let music = cx.entity();
+            cx.defer(move |cx| show_window(music, cx));
+            return;
         }
         if self.mini_player.is_none() {
             self.enter_background(cx);
