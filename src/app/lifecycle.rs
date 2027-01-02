@@ -732,12 +732,14 @@ impl Music {
                         cx.update(|cx| show_window(music, cx));
                     }
                     Request::Quit => cx.update(|cx| cx.quit()),
-                    Request::Lost => {
+                    Request::Replace => {
                         let _ = music.update(cx, |music, cx| {
-                            if music.window_handle.is_none() && music.mini_player.is_none() {
+                            music.notification_icon = None;
+                            let windowless =
+                                music.window_handle.is_none() && music.mini_player.is_none();
+                            if !music.show_icon(cx) && windowless {
                                 cx.quit();
                             }
-                            music.notification_icon = None;
                         });
                     }
                 }
