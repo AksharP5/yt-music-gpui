@@ -58,7 +58,7 @@ pub(super) struct PlayerBar {
     seek_hover: Option<SeekHover>,
     pub(super) seek: SliderStop,
     pub(super) volume: SliderStop,
-    volume_hovered: bool,
+    pub(super) volume_hovered: bool,
     pub(super) volume_level_visible: bool,
     volume_fade: VolumeFade,
     #[cfg(test)]
@@ -144,6 +144,22 @@ impl PlayerBar {
             })
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn has_seek_hover(&self) -> bool {
+        self.seek_hover.is_some()
+    }
+
+    pub(super) fn reset_transient_state(&mut self) {
+        self.controls_expanded = false;
+        self.seek_hover = None;
+        self.volume_hovered = false;
+        self.volume_fade = VolumeFade {
+            start: Instant::now(),
+            from: 0.,
+            to: 0.,
+        };
+    }
+
     pub(super) fn new(music: Entity<Music>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&music, |_, _, cx| cx.notify());
         Self {
@@ -174,10 +190,16 @@ impl Render for PlayerBar {
             self.renders += 1;
         }
         let width = f32::from(window.viewport_size().width);
+        if width < MOBILE_BELOW {
+            self.seek_hover = None;
+        }
         if width >= COMPACT_BELOW {
             self.controls_expanded = false;
         }
         let expanded = self.controls_expanded && width < COMPACT_BELOW;
+        if width < COMPACT_BELOW && !expanded {
+            self.volume_hovered = false;
+        }
         let focus = self.controls_focus.clone();
         let hover = self.seek_hover.map(|hover| hover.at);
         self.volume.refresh(window);
@@ -945,6 +967,7 @@ impl Music {
                                     {
                                         view.player_bar.update(cx, |bar, cx| {
                                             bar.controls_expanded = false;
+                                            bar.volume_hovered = false;
                                             window.focus(&bar.controls_focus, cx);
                                             cx.notify();
                                         });
@@ -1278,6 +1301,7 @@ impl Music {
                     cx.listener(|view, _, _, cx| {
                         view.player_bar.update(cx, |bar, cx| {
                             bar.controls_expanded = false;
+                            bar.volume_hovered = false;
                             cx.notify();
                         });
                     }),
