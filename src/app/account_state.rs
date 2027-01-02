@@ -814,6 +814,12 @@ impl Music {
         }
     }
 
+    /// Whether the listener is typing a search or opening a page, which a late reply must not
+    /// interrupt by opening its own.
+    fn going_elsewhere(&self, cx: &App) -> bool {
+        self.search.read(cx).is_open() || self.pending_navigation.is_some()
+    }
+
     pub(in crate::app) fn account_event(
         &mut self,
         event: account::Event,
@@ -1338,7 +1344,9 @@ impl Music {
                                     Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                     cx,
                                 );
-                                if self.overlay.is_none()
+                                if self.going_elsewhere(cx) {
+                                    self.show_toast("Playlist created", cx);
+                                } else if self.overlay.is_none()
                                     && let Mutation::CreatePlaylist { title, .. } = &mutation
                                 {
                                     let route = Route::Browse(BrowseLink::new(
@@ -1431,7 +1439,7 @@ impl Music {
                                         Query::Revalidate(Box::new(Query::SidebarPlaylists)),
                                         cx,
                                     );
-                                    if showing {
+                                    if showing && !self.going_elsewhere(cx) {
                                         self.navigate(Route::Library(Section::Playlists), cx);
                                     }
                                 }
