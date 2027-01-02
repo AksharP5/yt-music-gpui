@@ -137,11 +137,11 @@ impl Track {
             return None;
         }
         // Music videos and uploads have no credits, so the web's menus leave the entry out.
-        let video = self.details.video;
-        self.details
-            .credits_id
-            .clone()
-            .or_else(|| (!video && valid_video_id(&self.id)).then(|| format!("MPTC{}", self.id)))
+        let watch = self.details.watch.as_deref();
+        let has_credits = !self.details.video && !watch.is_some_and(WatchTarget::is_upload);
+        self.details.credits_id.clone().or_else(|| {
+            (has_credits && valid_video_id(&self.id)).then(|| format!("MPTC{}", self.id))
+        })
     }
 }
 
@@ -194,6 +194,10 @@ impl WatchTarget {
     }
     pub(crate) fn video_id(&self) -> Option<&str> {
         self.video_id.as_deref()
+    }
+
+    fn is_upload(&self) -> bool {
+        self.music_video_type.as_deref() == Some("MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK")
     }
 
     pub(super) fn is_video(&self) -> bool {

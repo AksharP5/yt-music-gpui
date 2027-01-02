@@ -129,6 +129,26 @@ fn album_rows_inherit_artist_and_cover_before_reaching_the_queue() {
 }
 
 #[test]
+fn uploaded_songs_offer_no_credits() {
+    let credits = |kind: &str| {
+        let watch = json!({
+            "videoId":"abcdefghijk",
+            "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":kind}}
+        });
+        parsed_track(&json!({"musicResponsiveListItemRenderer":{
+            "playlistItemData":{"videoId":"abcdefghijk"},
+            "title":{"runs":[{"text":"Song","navigationEndpoint":{"watchEndpoint":watch}}]}
+        }}))
+        .credits_id()
+    };
+    assert_eq!(credits("MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"), None);
+    assert_eq!(
+        credits("MUSIC_VIDEO_TYPE_ATV").as_deref(),
+        Some("MPTCabcdefghijk")
+    );
+}
+
+#[test]
 fn signed_out_album_rows_play_the_song_their_credits_name() {
     let row = |id: &str, kind: &str, credits: Option<&str>| {
         json!({"musicResponsiveListItemRenderer":{
