@@ -6939,6 +6939,8 @@ dependencies = [
  "tempfile",
  "unicode-bidi",
  "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus",
