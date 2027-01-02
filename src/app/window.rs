@@ -1158,6 +1158,19 @@ impl Render for Music {
                 .size_full(),
             )
             .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| {
+                    if view.search_open {
+                        cx.defer_in(window, |view, window, cx| {
+                            if view.search_open && !view.search.read(cx).has_focus(window, cx) {
+                                view.search.update(cx, |search, cx| search.close(cx));
+                                view.close_narrow_search(cx);
+                            }
+                        });
+                    }
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(Self::mouse_history),
             )

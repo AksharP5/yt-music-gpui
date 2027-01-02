@@ -122,7 +122,7 @@ pub struct SearchBox {
     requested: Option<Instant>,
     /// The request waiting out the rest of THROTTLE; replacing or dropping it cancels it.
     trailing: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<SearchBoxEvent> for SearchBox {}
@@ -167,9 +167,16 @@ impl SearchBox {
                     cx.emit(SearchBoxEvent::Blur);
                 }
             });
+        let clear_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         let blur = cx.on_blur(&focus, window, |view, window, cx| {
             view.close(cx);
             // Tiling can deactivate the window without moving focus out of Search.
+            if view.back && !view.has_focus(window, cx) {
+                cx.emit(SearchBoxEvent::Collapse);
+            }
+        });
+        let clear_blur = cx.on_blur(&clear_focus, window, |view, window, cx| {
+            view.close(cx);
             if view.back && !view.has_focus(window, cx) {
                 cx.emit(SearchBoxEvent::Collapse);
             }
@@ -192,7 +199,7 @@ impl SearchBox {
             open: false,
             back: false,
             search_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            clear_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            clear_focus,
             artwork: None,
             rating: None,
             dropdown_bounds: None,
@@ -202,7 +209,7 @@ impl SearchBox {
             jobs,
             requested: None,
             trailing: None,
-            _subscriptions: [subscription, blur, activation],
+            _subscriptions: [subscription, blur, clear_blur, activation],
         }
     }
 
@@ -464,9 +471,10 @@ impl SearchBox {
     }
 
     /// Close the suggestions and put the typed text back, keeping the suggestions.
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         self.cancel_requests();
         self.open = false;
+        self.hovered = None;
         self.select(None, cx);
         cx.notify();
     }
@@ -1149,6 +1157,15 @@ impl SearchBox {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified()
+            && self.clear_focus.is_focused(window)
+        {
+            self.close(cx);
+            cx.emit(SearchBoxEvent::Blur);
+            cx.stop_propagation();
+            return;
+        }
         let rows = self.suggestions.len();
         if !self.open
             || rows == 0
