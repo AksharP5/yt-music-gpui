@@ -366,6 +366,8 @@ pub struct Music {
     /// playing, and the next window shows the same state.
     window_handle: Option<AnyWindowHandle>,
     window_visible: bool,
+    /// Reopen the main window as soon as the closing window finishes detaching video.
+    reopen_after_close: bool,
     /// Where the last window was, for the next one.
     window_bounds: Option<WindowBounds>,
     /// The window shown in place of the main one while it is shrunk to the mini player.

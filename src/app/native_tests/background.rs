@@ -846,3 +846,82 @@ fn the_mini_player_takes_the_windows_place_and_gives_it_back() -> Result<()> {
     })
     .map(drop)
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires an isolated native desktop, private D-Bus and libmpv; local streams and null audio"]
+fn reopening_while_video_detaches_opens_a_fresh_window_instead_of_quitting() -> Result<()> {
+    use crate::app::{close_window, show_window};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().to_owned();
+    expect_quit("Reopen during video close", move |cx, armed| {
+        let window = open(cx, &path);
+        cx.spawn(async move |cx| {
+            let music = window.entity(cx).unwrap();
+            let first_id = window.window_id();
+            until(cx, "the first song playing", |cx| {
+                playing(&music, cx, SONGS[0])
+            })
+            .await;
+            music.update(cx, |view, cx| view.toggle_play(cx));
+            until(cx, "playback paused", |cx| {
+                music.read_with(cx, |view, _| view.playback.is_paused())
+            })
+            .await;
+
+            // Hold video cleanup open while closing the paused main window.
+            let release = music.read_with(cx, |view, _| {
+                view.video
+                    .as_ref()
+                    .expect("window has a video attachment")
+                    .defer_close_for_test()
+            });
+            cx.update_window(window.into(), |_, window, cx| close_window(window, cx))
+                .unwrap();
+            assert!(music.read_with(cx, |view, _| {
+                view.video
+                    .as_ref()
+                    .is_some_and(crate::player::VideoAttachment::is_closing)
+            }));
+
+            // Reopen arrives before video cleanup finishes.
+            cx.update(|cx| show_window(music.clone(), cx));
+            assert!(music.read_with(cx, |view, _| view.reopen_after_close));
+
+            // Finish video cleanup: the old window closes and a fresh main window opens.
+            drop(release);
+            until(cx, "a fresh main window after deferred close", |cx| {
+                music.read_with(cx, |view, _| {
+                    view.window_handle
+                        .is_some_and(|handle| handle.window_id() != first_id)
+                })
+            })
+            .await;
+
+            // Toggling mini player with a pending video detach can be cancelled cleanly.
+            let second = music.read_with(cx, |view, _| view.window_handle).unwrap();
+            let release = music.read_with(cx, |view, _| {
+                view.video
+                    .as_ref()
+                    .expect("reopened window has a video attachment")
+                    .defer_close_for_test()
+            });
+            cx.update(|cx| crate::app::mini_player::toggle(music.clone(), cx));
+            until(cx, "mini player waits for video detach", |cx| {
+                music.read_with(cx, |view, _| view.opening_mini.is_some())
+            })
+            .await;
+            cx.update(|cx| show_window(music.clone(), cx));
+            assert!(music.read_with(cx, |view, _| {
+                view.opening_mini.is_none() && view.mini_player.is_none()
+            }));
+            drop(release);
+
+            armed.set(Some(Instant::now()));
+            cx.update_window(second, |_, window, cx| close_window(window, cx))
+                .unwrap();
+        })
+    })
+    .map(drop)
+}

@@ -66,16 +66,17 @@ pub(super) fn toggle(music: Entity<Music>, cx: &mut App) {
             show_window(music, cx);
             return;
         }
-        if view.library.queue.current().is_none() {
+        if view.library.queue.current().is_none()
+            || view.video.as_ref().is_some_and(VideoAttachment::is_closing)
+        {
             return;
         }
-        // Mapping the layer while the main window waits for video cleanup
-        // gives keyboard focus back to the window that's about to disappear.
-        if cx.compositor_name() == "Wayland"
-            && let Some(ready) = view
-                .video
-                .as_ref()
-                .and_then(VideoAttachment::detach_for_close)
+        // Wait for video cleanup before opening the mini player so the closing main window
+        // does not overlap with it or race against a quick expand.
+        if let Some(ready) = view
+            .video
+            .as_ref()
+            .and_then(VideoAttachment::detach_for_close)
         {
             let weak = music.downgrade();
             let switch = cx.spawn(async move |cx| {
@@ -107,7 +108,8 @@ fn switch_to_mini(music: &Entity<Music>, cx: &mut App) {
     let close = move |cx: &mut App| {
         let _ = main.update(cx, |_, window, cx| close_window(window, cx));
     };
-    if view.opening_mini.is_some()
+    if cx.compositor_name() == "Wayland"
+        && view.opening_mini.is_some()
         && let Some(mini) = &view.mini_player
     {
         // Process keys queued during layer creation before the frame that

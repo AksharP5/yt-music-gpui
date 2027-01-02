@@ -944,6 +944,18 @@ impl VideoAttachment {
         })
     }
 
+    /// Whether this window is waiting for video cleanup to finish before closing.
+    pub fn is_closing(&self) -> bool {
+        self.closing.get()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn defer_close_for_test(&self) -> async_channel::Sender<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.cleanup.borrow_mut().push(rx);
+        tx
+    }
+
     /// Returns whether the window can close now; otherwise it closes once cleanup drains.
     pub fn close(&self, window: &mut Window, cx: &mut App) -> bool {
         if self.closing.replace(true) {
