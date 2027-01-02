@@ -4,8 +4,8 @@
 use crate::{
     auth::Session,
     catalog::{
-        BrowseLink, Catalog, Continuation, PastedLink, entries, external_url, find, link_start,
-        preformatted_text, text, thumbnail,
+        BrowseLink, Catalog, Continuation, ORIGIN, PastedLink, PlaylistTarget, entries,
+        external_url, find, link_start, preformatted_text, text, thumbnail, valid_video_id,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -540,14 +540,33 @@ fn comment_link(label: &str, command: &Value) -> Option<CommentLink> {
     if let Some(url) = command.pointer("/urlEndpoint/url") {
         return external_url(url).map(CommentLink::Web);
     }
-    if PastedLink::parse(label).is_some() {
+    let truncated = label.ends_with("...") || label.ends_with('…');
+    if !truncated && PastedLink::parse(label).is_some() {
         return Some(CommentLink::YouTube(label.to_owned()));
     }
-    let watch = command.get("watchEndpoint")?;
-    Some(CommentLink::Timestamp {
-        video_id: watch["videoId"].as_str()?.to_owned(),
-        seconds: link_start(watch, label)?,
-    })
+    let Some(watch) = command.get("watchEndpoint") else {
+        return PastedLink::parse(label).map(|_| CommentLink::YouTube(label.to_owned()));
+    };
+    let video_id = watch["videoId"].as_str().filter(|id| valid_video_id(id))?;
+    if let Some(seconds) = link_start(watch, label) {
+        return Some(CommentLink::Timestamp {
+            video_id: video_id.to_owned(),
+            seconds,
+        });
+    }
+    if watch.get("startTimeSeconds").is_some() {
+        return None;
+    }
+    let url = match watch["playlistId"].as_str().filter(|list| {
+        PlaylistTarget::from_navigation(
+            &json!({"watchEndpoint": {"videoId": video_id, "playlistId": list}}),
+        )
+        .is_some()
+    }) {
+        Some(list) => format!("{ORIGIN}/watch?v={video_id}&list={list}"),
+        None => format!("{ORIGIN}/watch?v={video_id}"),
+    };
+    Some(CommentLink::YouTube(url))
 }
 
 /// Links in an older comment's text runs.
@@ -726,6 +745,10 @@ mod tests {
                     CommentLink::Web("https://example.com/live".parse().unwrap())
                 ),
                 (
+                    "4:10".to_owned(),
+                    CommentLink::YouTube("https://music.youtube.com/watch?v=another-vid".into())
+                ),
+                (
                     "https://youtu.be/P0rCiKggBHI\r".to_owned(),
                     CommentLink::YouTube("https://youtu.be/P0rCiKggBHI".into())
                 ),
@@ -734,6 +757,107 @@ mod tests {
         assert_eq!(
             labeled(&legacy.comments[0].comment),
             [("0:00".to_owned(), moment(0))]
+        );
+    }
+
+    #[test]
+    fn watch_endpoint_links_recover_truncated_and_schemeless_youtube_urls() {
+        let watch = |endpoint: Value| json!({"watchEndpoint": endpoint});
+
+        let schemeless = comment_link(
+            "youtube.com/watch?v=P0rCiKggBHI",
+            &watch(json!({"videoId": "P0rCiKggBHI"})),
+        );
+        assert_eq!(
+            schemeless,
+            Some(CommentLink::YouTube(
+                "https://music.youtube.com/watch?v=P0rCiKggBHI".into()
+            ))
+        );
+        let Some(CommentLink::YouTube(url)) = schemeless else {
+            panic!("expected YouTube link");
+        };
+        assert_eq!(
+            PastedLink::parse(&url),
+            Some(PastedLink::Song {
+                video_id: "P0rCiKggBHI".into(),
+                start: None,
+            })
+        );
+
+        assert_eq!(
+            comment_link(
+                "https://youtu.be/P0r...",
+                &watch(json!({"videoId": "P0rCiKggBHI"})),
+            ),
+            Some(CommentLink::YouTube(
+                "https://music.youtube.com/watch?v=P0rCiKggBHI".into()
+            ))
+        );
+
+        let playlist = comment_link(
+            "https://www.youtube.com/watch?v=P0rCiKggBHI&list=PL...",
+            &watch(json!({"videoId": "P0rCiKggBHI", "playlistId": "PLabc_-1"})),
+        );
+        assert_eq!(
+            playlist,
+            Some(CommentLink::YouTube(
+                "https://music.youtube.com/watch?v=P0rCiKggBHI&list=PLabc_-1".into()
+            ))
+        );
+        let Some(CommentLink::YouTube(playlist_url)) = playlist else {
+            panic!("expected playlist YouTube link");
+        };
+        assert!(matches!(
+            PastedLink::parse(&playlist_url),
+            Some(PastedLink::Queue(target))
+                if target.request() == json!({"videoId": "P0rCiKggBHI", "playlistId": "PLabc_-1"})
+        ));
+
+        // Invalid playlist IDs are dropped while keeping the valid video link, matching PastedLink::parse.
+        assert_eq!(
+            comment_link(
+                "https://youtu.be/P0r...",
+                &watch(json!({"videoId": "P0rCiKggBHI", "playlistId": "../account"})),
+            ),
+            Some(CommentLink::YouTube(
+                "https://music.youtube.com/watch?v=P0rCiKggBHI".into()
+            ))
+        );
+
+        // Invalid video IDs and malformed startTimeSeconds stay unlinked.
+        assert_eq!(
+            comment_link(
+                "https://youtu.be/bad...",
+                &watch(json!({"videoId": "short"})),
+            ),
+            None
+        );
+        assert_eq!(
+            comment_link(
+                "3:08",
+                &watch(json!({"videoId": "P0rCiKggBHI", "startTimeSeconds": -1})),
+            ),
+            None
+        );
+
+        // Explicit timestamps stay Timestamp links.
+        assert_eq!(
+            comment_link("0:00", &watch(json!({"videoId": "P0rCiKggBHI"})),),
+            Some(CommentLink::Timestamp {
+                video_id: "P0rCiKggBHI".into(),
+                seconds: 0,
+            })
+        );
+        assert_eq!(
+            comment_link(
+                "3:08",
+                &watch(json!({"videoId": "P0rCiKggBHI", "startTimeSeconds": 188})),
+            ),
+            Some(CommentLink::Timestamp {
+                video_id: "P0rCiKggBHI".into(),
+                seconds: 188,
+            })
         );
     }
 
