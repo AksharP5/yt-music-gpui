@@ -12,7 +12,7 @@ const STALL: Duration = Duration::from_secs(3);
 const RESUME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Counts time the computer spent asleep, which `Instant` and timers leave out.
-fn waited(since: SystemTime) -> Duration {
+pub(super) fn waited(since: SystemTime) -> Duration {
     since.elapsed().unwrap_or_default()
 }
 

@@ -232,6 +232,13 @@ fn the_current_songs_number_or_art_pauses_and_resumes_in_place() -> anyhow::Resu
                     assert!(requests().is_empty(), "The song must not restart");
                 });
             }
+            ui.second_click(button);
+            ui.update(|view, _, _| {
+                assert!(
+                    !view.playback.is_paused(),
+                    "A double-click must not pause the song its first click played"
+                );
+            });
         }
     })
 }

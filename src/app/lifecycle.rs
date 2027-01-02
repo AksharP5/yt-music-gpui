@@ -279,8 +279,8 @@ pub(in crate::app) struct Screen {
     pub visible_bounds: Bounds<Pixels>,
 }
 
-/// The saved window on its display, sized to fit it, or `None` when that display is
-/// gone or the window's center is off it.
+/// The saved window on its display, or `None` when that display is gone or the window's center
+/// is off it. Where the window is larger than the display now is, it fills the display.
 pub(in crate::app) fn reopened_window(
     saved: &SavedWindow,
     screens: &[Screen],
@@ -288,12 +288,15 @@ pub(in crate::app) fn reopened_window(
     let screen = screens
         .iter()
         .find(|screen| saved.display.as_ref() == Some(&screen.uuid))?;
-    let size = saved
-        .bounds
-        .size
-        .min(&screen.visible_bounds.size)
-        .max(&WINDOW_MIN_SIZE);
-    let bounds = Bounds::new(saved.bounds.origin, size);
+    let visible = screen.visible_bounds;
+    let Bounds { mut origin, size } = saved.bounds;
+    if size.width > visible.size.width {
+        origin.x = visible.left();
+    }
+    if size.height > visible.size.height {
+        origin.y = visible.top();
+    }
+    let bounds = Bounds::new(origin, size.min(&visible.size).max(&WINDOW_MIN_SIZE));
     screen
         .bounds
         .contains(&bounds.center())
@@ -324,10 +327,24 @@ pub(in crate::app) fn screens(cx: &App) -> Vec<Screen> {
                 id: display.id(),
                 uuid: display.uuid().ok()?.to_string(),
                 bounds: display.bounds(),
-                visible_bounds: display.visible_bounds(),
+                visible_bounds: room_for_window(display.visible_bounds()),
             })
         })
         .collect()
+}
+
+/// The part of a display that a window's bounds can fill. Windows adds its frame around them,
+/// half above and half below, which could leave the title bar above the top of the display.
+fn room_for_window(visible: Bounds<Pixels>) -> Bounds<Pixels> {
+    #[cfg(windows)]
+    let visible = {
+        let frame = px(crate::os::frame_height());
+        Bounds::new(
+            visible.origin + point(px(0.), frame / 2.),
+            size(visible.size.width, visible.size.height - frame),
+        )
+    };
+    visible
 }
 
 pub(in crate::app) fn read_saved_window(directory: &Path, file: &str) -> Option<SavedWindow> {
@@ -397,13 +414,9 @@ pub(super) fn desktop_size(size: Size<Pixels>) -> Size<Pixels> {
 
 fn centered(cx: &App) -> WindowBounds {
     let preferred = size(px(1320.), px(860.));
-    // GPUI fits the bounds to the screen, then Windows adds its frame, half above them and
-    // half below, which left the title bar above the top of a smaller screen.
     #[cfg(windows)]
     let preferred = cx.primary_display().map_or(preferred, |display| {
-        let visible = display.visible_bounds().size;
-        let frame = px(crate::os::frame_height());
-        preferred.min(&size(visible.width, visible.height - frame))
+        preferred.min(&room_for_window(display.visible_bounds()).size)
     });
     WindowBounds::Windowed(centered_bounds(preferred, cx))
 }
