@@ -592,6 +592,9 @@ impl Music {
         self.window_visible = visible;
         if !visible {
             self.screen_awake = None;
+            self.buffered_redraw = None;
+        } else if self.active_id.is_some() || self.library.queue.current().is_some() {
+            self.redraw_position(true, cx);
         }
         self.sync_lyric_range();
         if self.stats_open {

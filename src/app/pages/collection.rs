@@ -271,7 +271,7 @@ impl Music {
                                     .scroll_to(gpui::ListOffset::default());
                             }
                         }
-                        cx.notify();
+                        view.content_view.update(cx, |_, cx| cx.notify());
                     }
                     InputEvent::Blur => view.close_playlist_find(window, cx),
                     InputEvent::Submit => {}
@@ -304,7 +304,7 @@ impl Music {
             _subscription: subscription,
         });
         self.rebuild_rows();
-        cx.notify();
+        self.content_view.update(cx, |_, cx| cx.notify());
     }
 
     pub(in crate::app) fn close_playlist_find(
@@ -315,7 +315,7 @@ impl Music {
         if self.playlist_find.take().is_some() {
             self.rebuild_rows();
             window.focus(&self.focus, cx);
-            cx.notify();
+            self.content_view.update(cx, |_, cx| cx.notify());
         }
     }
 
