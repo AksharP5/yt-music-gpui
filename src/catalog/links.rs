@@ -106,15 +106,20 @@ impl PastedLink {
 /// The start a link asks for: plain seconds, or a time such as `1h2m3s`.
 fn start_seconds(mut time: &str) -> Option<u32> {
     let mut seconds = 0_u32;
+    let mut parsed = false;
     for (unit, length) in [('h', 3600), ('m', 60)] {
         if let Some((count, rest)) = time.split_once(unit) {
             seconds = seconds.checked_add(count.parse::<u32>().ok()?.checked_mul(length)?)?;
             time = rest;
+            parsed = true;
         }
     }
-    let rest = time.trim_end_matches('s');
+    if time.is_empty() {
+        return parsed.then_some(seconds);
+    }
+    let rest = time.strip_suffix('s').unwrap_or(time);
     if rest.is_empty() {
-        return Some(seconds);
+        return None;
     }
     seconds.checked_add(rest.parse().ok()?)
 }
@@ -213,8 +218,17 @@ mod tests {
                 Some(90.),
             ),
             ("https://youtu.be/kTJczUoc26U?si=x&t=90", Some(90.)),
+            ("https://youtu.be/kTJczUoc26U?t=45s", Some(45.)),
+            ("https://youtu.be/kTJczUoc26U?t=0", Some(0.)),
+            ("https://youtu.be/kTJczUoc26U?t=0s", Some(0.)),
             ("https://youtu.be/kTJczUoc26U?t=1m30s", Some(90.)),
             ("https://youtu.be/kTJczUoc26U?t=1h2m", Some(3720.)),
+            ("https://youtu.be/kTJczUoc26U?t=1h2m3s", Some(3723.)),
+            ("https://youtu.be/kTJczUoc26U?t=", None),
+            ("https://youtu.be/kTJczUoc26U?t=s", None),
+            ("https://youtu.be/kTJczUoc26U?t=ssss", None),
+            ("https://youtu.be/kTJczUoc26U?t=30ss", None),
+            ("https://youtu.be/kTJczUoc26U?t=1ms", None),
             ("https://youtu.be/kTJczUoc26U?t=4000000000h", None),
             ("https://youtu.be/kTJczUoc26U?t=soon", None),
             (
