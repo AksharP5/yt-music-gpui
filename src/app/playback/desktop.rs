@@ -10,7 +10,8 @@ impl Music {
         } else if self.playback.is_advancing()
             && let Some(track) = self.library.queue.current()
         {
-            let duration = transport::track_duration(track, self.measured_duration.as_ref());
+            let duration =
+                discord_duration(track, self.measured_duration.as_ref(), self.plays_live());
             crate::discord::Presence::publish(
                 &mut self.discord,
                 self.library.discord_application_id,
@@ -145,5 +146,38 @@ impl Music {
             // Bootstrap handles these outside Music.
             Event::Raise | Event::Quit => {}
         }
+    }
+}
+
+fn discord_duration(track: &Track, measured: Option<&(String, f64)>, live: bool) -> f64 {
+    if live {
+        0.
+    } else {
+        transport::track_duration(track, measured)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discord_duration;
+    use crate::catalog::Track;
+
+    #[test]
+    fn live_broadcasts_publish_zero_duration_to_discord() {
+        let track = Track {
+            id: "live0000001".into(),
+            title: "24/7 Radio".into(),
+            artist: "Station".into(),
+            album: None,
+            duration: Some(3600),
+            thumbnail: None,
+            details: Default::default(),
+        };
+        let measured = (track.id.clone(), 420.5);
+
+        assert_eq!(discord_duration(&track, Some(&measured), true), 0.);
+        assert_eq!(discord_duration(&track, None, true), 0.);
+        assert_eq!(discord_duration(&track, Some(&measured), false), 420.5);
+        assert_eq!(discord_duration(&track, None, false), 3600.);
     }
 }

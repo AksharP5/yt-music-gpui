@@ -927,7 +927,9 @@ impl Music {
 
     pub(in crate::app) fn sync_lyric_range(&mut self) {
         let range = self.visible_lyric_range();
-        self.player_command(|player| player.follow_cue(range));
+        background_player_command(self.player.as_ref(), &mut self.error, |player| {
+            player.follow_cue(range)
+        });
     }
 
     /// The song that plays when the current one ends.
@@ -995,8 +997,8 @@ impl Music {
             state != PreparationState::Playing
                 || self.sleep_choice() != sleep::SleepChoice::EndOfTrack
         });
-        if let Some(player) = &self.player
-            && let Err(error) = player.prepare_next(
+        background_player_command(self.player.as_ref(), &mut self.error, |player| {
+            player.prepare_next(
                 prepared.map(|(track, _)| track.id.as_str()),
                 PlayOptions {
                     quality: self.library.quality,
@@ -1005,9 +1007,7 @@ impl Music {
                     ..Default::default()
                 },
             )
-        {
-            self.error.get_or_insert_with(|| error.to_string());
-        }
+        });
     }
 
     pub(in crate::app) fn set_audio_quality(
@@ -1837,6 +1837,18 @@ impl Music {
     }
 }
 
+fn background_player_command(
+    player: Option<&Player>,
+    error: &mut Option<String>,
+    command: impl FnOnce(&Player) -> anyhow::Result<()>,
+) {
+    if let Some(player) = player
+        && let Err(failure) = command(player)
+    {
+        error.get_or_insert_with(|| failure.to_string());
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreparationState {
     Playing,
@@ -2193,5 +2205,26 @@ mod tests {
         let (state, sync) = state.sync(true, false, t0 + Duration::from_millis(100));
         assert_eq!(state, VideoFullscreen::Off);
         assert!(!sync.toggle_window && !sync.request_frame);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_lyric_range_preserves_existing_error_when_player_stops() {
+        use super::background_player_command;
+
+        let (player, receiver) = crate::player::tests::record_stops();
+        drop(receiver);
+
+        let mut error = Some("Primary playback error".to_owned());
+        background_player_command(Some(&player), &mut error, |player| {
+            player.follow_cue(Some(1.0..5.0))
+        });
+        assert_eq!(error.as_deref(), Some("Primary playback error"));
+
+        let mut empty = None;
+        background_player_command(Some(&player), &mut empty, |player| {
+            player.follow_cue(Some(1.0..5.0))
+        });
+        assert!(empty.is_some());
     }
 }
