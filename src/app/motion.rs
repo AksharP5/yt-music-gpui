@@ -11,9 +11,29 @@ pub(super) fn follow_system(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 pub(super) fn follow_system(cx: &mut App) {
-    cx.set_reduce_motion(
-        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
-    );
+    use block2::RcBlock;
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
+    use objc2_foundation::{NSNotification, NSOperationQueue};
+    use std::ptr::NonNull;
+
+    let reduce = || NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    cx.set_reduce_motion(reduce());
+    let app = cx.to_async();
+    let changed = RcBlock::new(move |_: NonNull<NSNotification>| {
+        app.update(|cx| cx.set_reduce_motion(reduce()));
+    });
+    // SAFETY: The main queue runs the block on this thread, which owns the app. The center
+    // keeps the block for the life of the process.
+    unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &changed,
+            );
+    }
 }
 
 #[cfg(windows)]
