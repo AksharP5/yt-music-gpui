@@ -5118,6 +5118,42 @@ fn hidden_window_and_non_visual_events_skip_idle_redraws() -> Result<()> {
             "Seekable and background AudioDevices must not redraw any view"
         );
 
+        ui.update(|music, window, cx| {
+            music.open_overlay(Overlay::Settings, window, cx);
+            if let Some(overlay) = &mut music.overlay {
+                overlay.kind = Overlay::SettingChoices(
+                    crate::app::SettingMenu::AudioDevice,
+                    None,
+                    std::rc::Rc::default(),
+                );
+            }
+            cx.notify();
+        });
+        ui.frame().await;
+        let picker_open = counts!();
+        ui.update(|music, _, cx| {
+            music.player_event(
+                PlayerEvent::AudioDevices(vec![
+                    AudioDevice {
+                        name: "pulse/sink".into(),
+                        description: "Speakers".into(),
+                    },
+                    AudioDevice {
+                        name: "pulse/headset".into(),
+                        description: "Headset".into(),
+                    },
+                ]),
+                cx,
+            );
+        });
+        ui.frame().await;
+        assert!(
+            counts!().0 > picker_open.0,
+            "AudioDevices arriving while the Audio output picker is open must redraw it"
+        );
+        ui.update(|music, window, cx| music.close_overlay(window, cx));
+        ui.frame().await;
+
         ui.update(|music, _, cx| music.set_window_visible(false, cx));
         ui.frame().await;
         let hidden = counts!();
