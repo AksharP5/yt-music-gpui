@@ -4396,6 +4396,27 @@ fn timed_lyrics_follow_the_playing_line_until_the_user_scrolls() -> Result<()> {
                 "Following resumes from the clicked line"
             );
         });
+
+        key(ui.window, ui.cx, "home").await;
+        let sync = ui.update(|music, _, _| {
+            let list = &music.player_page.lyrics_follow.list;
+            assert_eq!(list.logical_scroll_top(), gpui::ListOffset::default());
+            list.viewport_bounds().bottom_right() - point(px(60.), px(26.))
+        });
+        ui.click(sync, gpui::MouseButton::Left);
+        ui.frame().await;
+        ui.update(|music, _, _| {
+            assert!(
+                music.player_page.lyrics_follow.list.logical_scroll_top()
+                    != gpui::ListOffset::default(),
+                "Sync lyrics returns to the playing line"
+            );
+            assert_eq!(music.playback_position(), 30.5);
+        });
+        assert!(
+            play_requests().is_empty(),
+            "Sync lyrics must not play the line under it"
+        );
     })
 }
 
