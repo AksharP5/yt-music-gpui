@@ -140,7 +140,7 @@ impl PlaylistRefresh {
     fn merge(
         &mut self,
         additions: Vec<Arc<Track>>,
-        removal: Option<String>,
+        removals: Vec<String>,
         rows: Option<PlaylistRows>,
         moved: bool,
     ) {
@@ -153,7 +153,7 @@ impl PlaylistRefresh {
         }
         self.moved |= moved;
         self.edits.add(additions);
-        if let Some(removal) = removal {
+        for removal in removals {
             self.edits.remove(removal);
         }
     }
@@ -677,7 +677,9 @@ fn patch_item(item: &mut Item, mutation: &Mutation) {
             {
                 patch_track(Arc::make_mut(current), mutation)
             }
-            Mutation::RemoveFromPlaylist { video_id, .. } if current.id == *video_id => {
+            Mutation::RemoveFromPlaylist { entries, .. }
+                if entries.iter().any(|entry| entry.video_id == current.id) =>
+            {
                 patch_track(Arc::make_mut(current), mutation)
             }
             _ => {}
@@ -716,8 +718,9 @@ fn patch_track(current: &mut Track, mutation: &Mutation) {
                 .set_library_from(&track.details, Some(*save));
         }
         Mutation::EpisodeForLater { track, save } if current.id == track.id => save_episode(*save),
-        Mutation::RemoveFromPlaylist { id, video_id, .. }
-            if id.trim_start_matches("VL") == "SE" && current.id == *video_id =>
+        Mutation::RemoveFromPlaylist { id, entries }
+            if id.trim_start_matches("VL") == "SE"
+                && entries.iter().any(|entry| entry.video_id == current.id) =>
         {
             save_episode(false)
         }
@@ -731,11 +734,13 @@ fn patch_rows(page: &mut Page, route: &Route, mutation: &Mutation) -> bool {
     let episodes = route.collection_browse_id(true) == Some("VLSE");
     let songs = matches!(route, Route::Library(Section::Songs));
     match mutation {
-        Mutation::RemoveFromPlaylist {
-            id, set_video_id, ..
-        } if matches_playlist(route, id) => {
-            page.playlist_edits.remove(set_video_id.clone());
-            return remove_playlist_rows(&mut page.shelves, |id| id == set_video_id);
+        Mutation::RemoveFromPlaylist { id, entries } if matches_playlist(route, id) => {
+            for entry in entries {
+                page.playlist_edits.remove(entry.set_video_id.clone());
+            }
+            return remove_playlist_rows(&mut page.shelves, |id| {
+                entries.iter().any(|entry| entry.set_video_id == id)
+            });
         }
         Mutation::DeletePlaylist { id } if matches_playlist(route, id) => {
             page.playlist_edits = PlaylistEdits::default();
@@ -1342,7 +1347,7 @@ impl Music {
             self.restore_page_anchor(&anchor);
             self.overlay_ratings();
         }
-        self.refresh_playlist_metadata(id, sources, None, None, cx);
+        self.refresh_playlist_metadata(id, sources, Vec::new(), None, cx);
     }
 
     fn playlist_rows_snapshot(&self, id: &str, moved: Option<&str>) -> Option<PlaylistRows> {
@@ -1360,7 +1365,7 @@ impl Music {
         &mut self,
         id: &str,
         additions: Vec<Arc<Track>>,
-        removal: Option<String>,
+        removals: Vec<String>,
         moved: Option<&str>,
         cx: &mut Context<Self>,
     ) {
@@ -1383,7 +1388,7 @@ impl Music {
             .unwrap_or(refreshes.len());
         refresh.readback = PlaylistReadback::Queued;
         refresh.account_generation = self.account_generation;
-        refresh.merge(additions, removal, rows, moved.is_some());
+        refresh.merge(additions, removals, rows, moved.is_some());
         refreshes.insert(index, refresh);
         self.request_playlist_metadata(cx);
     }
@@ -1620,13 +1625,12 @@ impl Music {
         {
             patch_item(item, mutation);
         }
-        if let Mutation::RemoveFromPlaylist {
-            id, set_video_id, ..
-        } = mutation
+        if let Mutation::RemoveFromPlaylist { id, entries } = mutation
             && matches_playlist(&self.route, id)
         {
-            self.selected_songs
-                .retain(|track| track.details.set_video_id.as_ref() != Some(set_video_id));
+            self.selected_songs.retain(|track| {
+                !PlaylistEntry::of(track).is_some_and(|entry| entries.contains(&entry))
+            });
         }
         for refresh in &mut self.sync.playlist_refreshes {
             if let Some(order) = &mut refresh.rows {
@@ -1939,7 +1943,7 @@ pub(super) mod tests {
         needs_refresh, patch_page,
     };
     use crate::{
-        account::Mutation,
+        account::{Mutation, PlaylistEntry},
         app::Route,
         catalog::{BrowseLink, Collection, Item, Page, Rating, Shelf, ShelfLayout, Track},
     };
@@ -2521,8 +2525,10 @@ pub(super) mod tests {
             &route,
             &Mutation::RemoveFromPlaylist {
                 id: "playlist".into(),
-                video_id: "00000000000".into(),
-                set_video_id: "occurrence-400".into(),
+                entries: vec![PlaylistEntry {
+                    video_id: "00000000000".into(),
+                    set_video_id: "occurrence-400".into(),
+                }],
             },
         );
         assert_eq!(loaded.tracks().len(), 499);
@@ -2774,8 +2780,10 @@ pub(super) mod tests {
             assert_eq!(
                 pages(Mutation::RemoveFromPlaylist {
                     id: id.into(),
-                    video_id: song.id.clone(),
-                    set_video_id: "occ-1".into(),
+                    entries: vec![PlaylistEntry {
+                        video_id: song.id.clone(),
+                        set_video_id: "occ-1".into()
+                    }]
                 }),
                 ["VLPLmine"]
             );
@@ -2843,8 +2851,10 @@ pub(super) mod tests {
             for mutation in [
                 Mutation::RemoveFromPlaylist {
                     id: id.into(),
-                    video_id: song.id.clone(),
-                    set_video_id: "occ-1".into(),
+                    entries: vec![PlaylistEntry {
+                        video_id: song.id.clone(),
+                        set_video_id: "occ-1".into(),
+                    }],
                 },
                 Mutation::MoveInPlaylist {
                     id: id.into(),
@@ -2870,8 +2880,10 @@ pub(super) mod tests {
             for mutation in [
                 Mutation::RemoveFromPlaylist {
                     id: id.into(),
-                    video_id: song.id.clone(),
-                    set_video_id: "occ-1".into(),
+                    entries: vec![PlaylistEntry {
+                        video_id: song.id.clone(),
+                        set_video_id: "occ-1".into(),
+                    }],
                 },
                 Mutation::MoveInPlaylist {
                     id: id.into(),
@@ -3021,8 +3033,10 @@ pub(super) mod tests {
                 &mped_route,
                 &Mutation::RemoveFromPlaylist {
                     id: se_id.into(),
-                    video_id: episode.id.clone(),
-                    set_video_id: "occ-1".into(),
+                    entries: vec![PlaylistEntry {
+                        video_id: episode.id.clone(),
+                        set_video_id: "occ-1".into(),
+                    }],
                 },
             );
             assert_eq!(

@@ -2,7 +2,7 @@
 use super::account::{connection, session};
 use super::render::wait_for_presented_frame;
 use crate::{
-    account::{self, Effect, Mutation, Section},
+    account::{self, Effect, Mutation, PlaylistEntry, Section},
     app::{
         CatalogRequests, CatalogResult, CatalogTarget, Destination, Music, Overlay,
         PendingNavigation, Query, Route, Search, Startup,
@@ -456,8 +456,10 @@ fn history_buttons_restore_visited_pages() -> Result<()> {
                 window,
                 Mutation::RemoveFromPlaylist {
                     id: "back".into(),
-                    set_video_id: "occurrence-149".into(),
-                    video_id: format!("{:011}", 149),
+                    entries: vec![PlaylistEntry {
+                        video_id: format!("{:011}", 149),
+                        set_video_id: "occurrence-149".into(),
+                    }],
                 },
                 cx,
             );
@@ -907,8 +909,10 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
         view.account_commands = commands;
         let remove = |video: &str| Mutation::RemoveFromPlaylist {
             id: "VLPLquick".into(),
-            video_id: video.into(),
-            set_video_id: format!("{video}-occurrence"),
+            entries: vec![PlaylistEntry {
+                video_id: video.into(),
+                set_video_id: format!("{video}-occurrence"),
+            }],
         };
         assert!(view.mutate(remove("first"), cx));
         assert!(
@@ -927,10 +931,10 @@ fn quick_edits_to_one_playlist_are_sent_in_order() -> Result<()> {
             let Ok(account::Command::Apply { mutation, .. }) = pending.try_recv() else {
                 return None;
             };
-            let Mutation::RemoveFromPlaylist { video_id, .. } = *mutation else {
+            let Mutation::RemoveFromPlaylist { entries, .. } = *mutation else {
                 panic!("Expected a playlist removal")
             };
-            Some(video_id)
+            Some(entries[0].video_id.clone())
         };
         assert_eq!(sent(&pending).as_deref(), Some("first"));
         assert!(pending.is_empty(), "Both later edits wait for the first");
@@ -1625,8 +1629,10 @@ fn playlist_edits_and_account_switches_keep_stale_pages_off_disk() -> Result<()>
             window,
             Mutation::RemoveFromPlaylist {
                 id: "PLedited".into(),
-                video_id,
-                set_video_id: "occurrence".into(),
+                entries: vec![PlaylistEntry {
+                    video_id,
+                    set_video_id: "occurrence".into(),
+                }],
             },
             cx,
         );
@@ -2618,7 +2624,7 @@ fn native_navigation_reuses_pages_and_preserves_account_isolation() -> Result<()
                 reply(view, page("Revisited playlist", "fresh-tail"), cx);
                 assert_eq!(view.rows.len(), 100, "Forward refresh replaces expired continuation pages");
                 view.navigate(Route::Explore, cx);
-                confirm(view, window, Mutation::RemoveFromPlaylist { id: "VLcached".into(), set_video_id: "occurrence-0".into(), video_id: "00000000000".into() }, cx);
+                confirm(view, window, Mutation::RemoveFromPlaylist { id: "VLcached".into(), entries: vec![PlaylistEntry { video_id: "00000000000".into(), set_video_id: "occurrence-0".into() }] }, cx);
                 view.navigate(playlist.clone(), cx);
                 assert!(view.page_loading(), "A playlist with invalidated order or continuations must be evicted");
                 assert!(view.catalog_requests.is_loading(CatalogTarget::Page));
@@ -2733,8 +2739,10 @@ fn back_owns_each_visits_loaded_page_and_ignores_forward_cache() -> Result<()> {
             window,
             Mutation::RemoveFromPlaylist {
                 id: "snapshots".into(),
-                set_video_id: "occurrence-149".into(),
-                video_id: format!("{:011}", 149),
+                entries: vec![PlaylistEntry {
+                    video_id: format!("{:011}", 149),
+                    set_video_id: "occurrence-149".into(),
+                }],
             },
             cx,
         );

@@ -1405,13 +1405,14 @@ impl Music {
                             }
                             Effect::Changed => {
                                 match &mutation {
-                                    Mutation::RemoveFromPlaylist {
-                                        id, set_video_id, ..
-                                    } => {
+                                    Mutation::RemoveFromPlaylist { id, entries } => {
                                         self.refresh_playlist_metadata(
                                             id,
                                             Vec::new(),
-                                            Some(set_video_id.clone()),
+                                            entries
+                                                .iter()
+                                                .map(|entry| entry.set_video_id.clone())
+                                                .collect(),
                                             None,
                                             cx,
                                         );
@@ -1422,7 +1423,7 @@ impl Music {
                                         self.refresh_playlist_metadata(
                                             id,
                                             Vec::new(),
-                                            None,
+                                            Vec::new(),
                                             Some(set_video_id),
                                             cx,
                                         );
