@@ -1487,6 +1487,9 @@ impl Music {
             })
             .collect::<Vec<_>>();
         let menu = matches!(self.overlay_kind(), Some(Overlay::CommentSort));
+        if !menu {
+            self.clear_video_cover_slot(VideoCoverSlot::CommentSort, window);
+        }
         let sort_bounds = state.sort_bounds.clone();
         let rows = state.list.clone();
         let timer_fired = state.image_timer_fired.clone();
@@ -1540,6 +1543,7 @@ impl Music {
                             .child(
                                 div()
                                     .id("comments-sort-menu")
+                                    .relative()
                                     .role(Role::Menu)
                                     .aria_label("Sort comments")
                                     .track_focus(&self.overlay_focus)
@@ -1551,6 +1555,10 @@ impl Music {
                                     .bg(rgb(0x282828))
                                     .shadow_lg()
                                     .occlude()
+                                    .child(Self::video_cover_slot_canvas(
+                                        VideoCoverSlot::CommentSort,
+                                        cx.weak_entity(),
+                                    ))
                                     .children(sorts.into_iter().map(
                                         |(index, label, selected, subtitle)| {
                                             div()

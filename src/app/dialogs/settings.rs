@@ -1206,6 +1206,7 @@ impl Music {
         if let Some(Overlay::ClearHistory(_)) = self.overlay_kind() {
             overlay = overlay.child(
                 self.dismiss_layer(Self::close_settings_menu, cx)
+                    .on_children_prepainted(self.covers_video())
                     .occlude()
                     .bg(gpui::black().opacity(0.4))
                     .flex()

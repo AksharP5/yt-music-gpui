@@ -71,7 +71,13 @@ impl Music {
 
     /// The full guide drawn over the dimmed window, as the web opens it below 936px.
     pub(in crate::app) fn guide_drawer(&self, height: f32, cx: &Context<Self>) -> AnyElement {
+        let covers = self.covers_video();
+        let dimmed = self.player_page.video_dimmed.clone();
         div()
+            .on_children_prepainted(move |bounds, window, cx| {
+                dimmed.set(true);
+                covers(bounds, window, cx);
+            })
             .id("guide-drawer")
             .absolute()
             .inset_0()

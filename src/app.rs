@@ -98,7 +98,7 @@ pub(crate) use play_count::{ColumnWidths, whole_play_count, without_play_count};
 use playback::queue::adopt_watch_queue;
 use playback::*;
 use player_bar::PlayerBar;
-use player_page::PlayerPage;
+use player_page::{PlayerPage, VideoCoverSlot};
 use read_ahead::{Destination, ReadAhead};
 use right_to_left::*;
 pub(crate) use right_to_left::{direction_mark, editor_rows};

@@ -765,11 +765,17 @@ impl Music {
         let search = cx.new(|cx| SearchBox::new(draft, window, cx));
         let weak = cx.weak_entity();
         let ratings = weak.clone();
+        let dropdown = weak.clone();
         search.update(cx, |search, cx| {
             search.set_artwork(Box::new(move |url, size, cx| {
                 weak.update(cx, |music, _| music.artwork.get(url, size))
                     .ok()
                     .flatten()
+            }));
+            search.set_dropdown_bounds(Rc::new(move |bounds, window, cx| {
+                let _ = dropdown.update(cx, |music, _| {
+                    music.set_video_cover_slot(VideoCoverSlot::SearchSuggestions, bounds, window);
+                });
             }));
             search.set_rating(Box::new(move |track, cx| {
                 let Some(music) = ratings.upgrade() else {

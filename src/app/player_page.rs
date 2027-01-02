@@ -105,6 +105,20 @@ impl LyricsFollow {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum VideoCoverSlot {
+    SeekPreview,
+    SearchSuggestions,
+    Toast,
+    DraggedRow,
+    CommentSort,
+    MobileError,
+}
+
+impl VideoCoverSlot {
+    pub(in crate::app) const COUNT: usize = 6;
+}
+
 pub(in crate::app) struct PlayerPage {
     tab: PlayerTab,
     worker: song_text::Worker,
@@ -159,8 +173,8 @@ pub(in crate::app) struct PlayerPage {
     /// The parts of the video the stacked page has scrolled under the header or the
     /// player bar, as of its last frame.
     pub(in crate::app) video_clip: Rc<std::cell::RefCell<Vec<Bounds<Pixels>>>>,
-    /// Where the seek bar shows the time under the pointer, as of the player bar's last frame.
-    pub(in crate::app) seek_preview: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Bounds reported by cached child views that can paint over the native video surface.
+    pub(in crate::app) video_cover_slots: [Rc<Cell<Option<Bounds<Pixels>>>>; VideoCoverSlot::COUNT],
     /// Whether the video's last frame showed the buttons in its corner.
     pub(in crate::app) media_buttons_shown: bool,
     /// The pointer can leave the full-screen window even while playback is paused.
@@ -261,7 +275,7 @@ impl PlayerPage {
             sheet_open: false,
             sheet_slide: None,
             video_clip: Rc::default(),
-            seek_preview: Rc::default(),
+            video_cover_slots: std::array::from_fn(|_| Rc::default()),
             media_buttons_shown: false,
             pointer_out: false,
             pulse: None,

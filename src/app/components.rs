@@ -2307,8 +2307,7 @@ pub(in crate::app) struct SeekPreview {
     /// How far along the bar the pointer is.
     pub at: f32,
     pub label: String,
-    /// Filled with where the label shows.
-    pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub music: WeakEntity<Music>,
 }
 
 /// The player bar's progress line: 2 px at rest, 4 px while hovered, dragged or
@@ -2377,14 +2376,22 @@ pub(in crate::app) fn seek_bar(
                         .group_hover("player-bar", |knob| knob.visible())
                 }),
         )
-        .when_some(preview, |bar, SeekPreview { at, label, bounds }| {
+        .when_some(preview, |bar, SeekPreview { at, label, music }| {
             // A zero-width anchor at the pointer centers the label on it. Like the web's, it
             // stays at least 30px inside either edge while the time follows the pointer.
             let center = (at * width).clamp(30., (width - 30.).max(30.));
             bar.child(
                 div()
                     .absolute()
-                    .on_children_prepainted(move |label, _, _| bounds.set(label.first().copied()))
+                    .on_children_prepainted(move |label, window, cx| {
+                        let _ = music.update(cx, |view, _| {
+                            view.set_video_cover_slot(
+                                VideoCoverSlot::SeekPreview,
+                                label.first().copied(),
+                                window,
+                            );
+                        });
+                    })
                     .bottom(px(25.))
                     .left(px(center))
                     .w_0()
