@@ -2438,12 +2438,13 @@ impl Music {
         match result.result {
             Ok(mut page) => {
                 let revalidate = explicit_revalidate || (!append && self.sync.page_from_disk);
-                if !append {
-                    self.sync.page_from_disk = false;
-                    let inner_reload = matches!(
+                let inner_reload = !append
+                    && matches!(
                         &result.job.query,
                         Query::Revalidate(inner) if matches!(inner.as_ref(), Query::Reload(_))
                     );
+                if !append {
+                    self.sync.page_from_disk = false;
                     if matches!(result.job.query, Query::Reload(_)) {
                         self.sync.page_custom_reload = true;
                     } else if !inner_reload {
@@ -2452,7 +2453,9 @@ impl Music {
                     page.custom_reload = self.sync.page_custom_reload;
                 }
                 // Sorting an artist's Show all table can return the underlying playlist's cover.
-                if matches!(result.job.query, Query::Reload(_)) && self.song_table() {
+                if (matches!(result.job.query, Query::Reload(_)) || inner_reload)
+                    && self.song_table()
+                {
                     page.header = None;
                     page.title = self.page.title.clone();
                 }

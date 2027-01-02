@@ -3504,6 +3504,77 @@ fn library_refresh_keeps_the_selected_order_and_its_continuation() -> Result<()>
     })
 }
 
+#[test]
+#[ignore = "requires an isolated desktop; synthetic sorted song table"]
+fn revalidating_a_sorted_song_table_keeps_the_playlist_cover_hidden() -> Result<()> {
+    use crate::catalog::SortChoice;
+
+    check_cache_window(async |mut ui| {
+        ui.update(|view, _, cx| {
+            let route = Route::Browse(BrowseLink::new("VLOLAK_artist_songs", "Songs"));
+            view.navigate(route, cx);
+            let sort_az = super::session_cursor(view, "sort-az");
+            let sort_default = super::session_cursor(view, "sort-default");
+            let mut initial = crate::app::sync::tests::page(3, false);
+            initial.title = "Songs".into();
+            initial.header = None;
+            initial.playlist_sort = vec![
+                SortChoice {
+                    label: "Default".into(),
+                    selected: true,
+                    reload: None,
+                },
+                SortChoice {
+                    label: "A to Z".into(),
+                    selected: false,
+                    reload: Some(sort_az.clone()),
+                },
+            ];
+            reply(view, initial, cx);
+            assert!(view.song_table());
+
+            let mut sorted = crate::app::sync::tests::page(3, false);
+            sorted.title = "Playlist".into();
+            sorted.header = crate::catalog::parse_page(
+                &serde_json::json!({"header":{"musicResponsiveHeaderRenderer":{
+                    "title":{"simpleText":"Playlist"}
+                }},"contents":[]}),
+                "Playlist",
+            )
+            .unwrap()
+            .header;
+            sorted.playlist_sort = vec![
+                SortChoice {
+                    label: "Default".into(),
+                    selected: false,
+                    reload: Some(sort_default),
+                },
+                SortChoice {
+                    label: "A to Z".into(),
+                    selected: true,
+                    reload: Some(sort_az.clone()),
+                },
+            ];
+
+            view.request(Query::Reload(sort_az), cx);
+            assert!(matches!(reply(view, sorted.clone(), cx), Query::Reload(_)));
+            assert!(view.page.header.is_none());
+            assert_eq!(view.page.title, "Songs");
+
+            view.reload_current_page(cx);
+            assert!(matches!(
+                reply(view, sorted, cx),
+                Query::Revalidate(inner) if matches!(inner.as_ref(), Query::Reload(_))
+            ));
+            assert!(
+                view.page.header.is_none(),
+                "revalidating a sorted song table must not restore the underlying playlist cover"
+            );
+            assert_eq!(view.page.title, "Songs");
+        });
+    })
+}
+
 const COVERS: [(&str, &str, &str); 5] = [
     (
         "Road trip",
